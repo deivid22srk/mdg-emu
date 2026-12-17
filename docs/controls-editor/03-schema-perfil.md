@@ -38,7 +38,8 @@ import/export SAF. `version` ausente = v1 (migrar).
         "sensitivity": 1.0,
         "tapClick": true,
         "twoFingerRightClick": true,
-        "analogLevel": 1.0
+        "analogLevel": 1.0,
+        "axis": 0
       }
     }
   ]

@@ -210,6 +210,44 @@ class ControlsEngineTest {
         assertEquals(emptyMap<Int, Boolean>(), finais.filterValues { it }) // nada preso (E-20)
     }
 
+    // ---- C1-02: stick direito alimenta o eixo 1 ----
+    @Test
+    fun stick_direito_alimenta_o_eixo_1() {
+        val rec = Recorder()
+        val e = ControlsEngine(
+            listOf(btn("rs", BindingTarget.GAMEPAD, 0, type = ControlElementType.STICK, options = ElementOptions(axis = 1))),
+            rec,
+        )
+        e.onDown(1, 0.5f, 0.5f)
+        e.onMove(1, 0.5f + 0.09f, 0.5f)
+        assertEquals(1, rec.axes.last().first)
+        e.onUp(1)
+        assertEquals(1, rec.axes.last().first)
+    }
+
+    // ---- C1-04: roda/movimento de mouse não vazam como botão ----
+    @Test
+    fun mouse_roda_e_movimento_usam_os_canais_certos() {
+        val rec = Recorder()
+        val bindings = listOf(
+            ControlBinding(BindingTarget.MOUSE, 5, "WHEEL+"),
+            ControlBinding(BindingTarget.MOUSE, 7, "MOVE+"),
+        )
+        val e = ControlsEngine(
+            listOf(btn("m", BindingTarget.MOUSE, 0, bindings = bindings, holdMs = 0)),
+            rec, nowMs = { rec.now },
+        )
+        e.onDown(1, 0.5f, 0.5f)
+        assertEquals(emptyList<Pair<Int, Boolean>>(), rec.mouse.filter { it.second }) // nada como botão
+        assertEquals(listOf(1), rec.wheels)
+        e.tick()
+        assertTrue(rec.moves.any { it.second < 0 }) // movimento "para cima" pelo tick
+        val n = rec.moves.size
+        e.onUp(1)
+        e.tick()
+        assertEquals(n, rec.moves.size) // solto: tick não move mais
+    }
+
     // ---- E-20: ciclo de vida ----
     @Test
     fun releaseAll_neutraliza_tudo() {

@@ -88,6 +88,8 @@ data class ElementOptions(
     val twoFingerRightClick: Boolean = true,
     /** Faixa/trigger: nível de curso (reservado p/ gatilho analógico). */
     val analogLevel: Float = 1f,
+    /** Stick: qual eixo o elemento alimenta (0 = esquerdo, 1 = direito). */
+    val axis: Int = 0,
 )
 
 /**
@@ -610,6 +612,7 @@ private fun encodeElement(element: ControlElement): JSONObject = JSONObject().ap
         put("tc", element.options.tapClick)
         put("t2", element.options.twoFingerRightClick)
         put("al", element.options.analogLevel.toDouble())
+        if (element.options.axis != 0) put("ax", element.options.axis)
     })
     put("b", JSONArray().apply {
         element.bindings.forEach { put(encodeBinding(it)) }
@@ -655,6 +658,7 @@ private fun decodeElement(raw: JSONObject?): ControlElement? {
                     tapClick = op?.optBoolean("tc", true) ?: true,
                     twoFingerRightClick = op?.optBoolean("t2", true) ?: true,
                     analogLevel = op?.optDouble("al", 1.0)?.toFloat()?.coerceIn(0.25f, 1f) ?: 1f,
+                    axis = (op?.optInt("ax", 0) ?: 0).coerceIn(0, 1),
                 )
             },
         )

@@ -69,6 +69,8 @@ class ControlsEngine(
     private val pendingRelease = HashMap<String, Long>()
     /** toggles ligados: elementId → bindings pressionados pelo toggle. */
     private val toggledOn = HashMap<String, List<Pair<Int, BindingTarget>>>()
+    /** bindings de MOVIMENTO de mouse segurados (códigos 7..10). */
+    private val heldMove = HashSet<Int>()
     /** rastro do modo Testar. */
     val trace = ArrayDeque<TriggeredBinding>()
 
@@ -164,6 +166,18 @@ class ControlsEngine(
 
     /** Solta holds vencidos (chamar por frame — barato: mapa quase vazio). */
     fun tick() {
+        // Movimento de mouse segurado (C1-04): passo por tick ~20 ms.
+        if (heldMove.isNotEmpty()) {
+            val (dx, dy) = heldMove.fold(0 to 0) { (ax, ay), code ->
+                when (code) {
+                    7 -> ax to (ay - 14)
+                    8 -> ax to (ay + 14)
+                    9 -> (ax - 14) to ay
+                    else -> (ax + 14) to ay
+                }
+            }
+            listener.onMouseMove(dx, dy)
+        }
         if (pendingRelease.isEmpty()) return
         val t = nowMs()
         val due = pendingRelease.entries.filter { it.value <= t }
@@ -177,6 +191,7 @@ class ControlsEngine(
 
     /** Neutraliza TUDO (ciclo de vida: pause/foco/perfil — E-20). */
     fun releaseAll() {
+        heldMove.clear()
         gestures.keys.toList().forEach { onUp(it) }
         for ((id, _) in pendingRelease) {
             val el = elementsById[id] ?: continue
@@ -200,7 +215,17 @@ class ControlsEngine(
             when (b.target) {
                 BindingTarget.GAMEPAD -> listener.onPadButton(b.code, pressed)
                 BindingTarget.KEYBOARD -> listener.onKey(b.code, pressed)
-                BindingTarget.MOUSE -> listener.onMouseButton(b.code, pressed)
+                BindingTarget.MOUSE -> when (b.code) {
+                    // Roda e movimento (C1-04): roda é pulso no press;
+                    // movimento direcional fica "segurando" e o tick
+                    // traduz em passos de mouse até soltar.
+                    5 -> if (pressed) listener.onMouseWheel(1)
+                    6 -> if (pressed) listener.onMouseWheel(-1)
+                    in 7..10 -> {
+                        if (pressed) heldMove.add(b.code) else heldMove.remove(b.code)
+                    }
+                    else -> listener.onMouseButton(b.code, pressed)
+                }
             }
             record(TriggeredBinding(elementId, b.target, b.code, b.label, pressed))
         }
@@ -318,7 +343,8 @@ class ControlsEngine(
         }
     }
 
-    private fun stickIndex(el: ControlElement): Int = if (el.id.endsWith("rs") || el.label == "R") 1 else 0
+    /** Eixo do stick (C1-02): explícito em [ElementOptions.axis], 0/1. */
+    private fun stickIndex(el: ControlElement): Int = el.options.axis.coerceIn(0, 1)
 
     private fun moveTrackpad(g: Gesture, el: ControlElement, x: Float, y: Float) {
         val dx = x - g.lastX

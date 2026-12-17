@@ -134,7 +134,7 @@ fun templateProfile(templateId: String, name: String): ControlProfile? {
                 element("xb-start", ControlElementType.BUTTON, 0.55f, 0.30f, "▶", listOf(binding(pad, 9, "START"))),
                 element("xb-back", ControlElementType.BUTTON, 0.45f, 0.30f, "◀", listOf(binding(pad, 10, "BACK"))),
                 element("xb-ls", ControlElementType.STICK, 0.15f, 0.70f, "L", emptyList(), scale = 2.16f, options = ElementOptions(deadzone = 0.15f)),
-                element("xb-rs", ControlElementType.STICK, 0.62f, 0.82f, "R", emptyList(), scale = 2.16f),
+                element("xb-rs", ControlElementType.STICK, 0.62f, 0.82f, "R", emptyList(), scale = 2.16f, options = ElementOptions(axis = 1)),
                 element("xb-dp", ControlElementType.D_PAD, 0.35f, 0.75f, "", emptyList(), scale = 3f, options = ElementOptions(dpad8 = true)),
             ),
         )

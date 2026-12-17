@@ -70,9 +70,6 @@ import com.mdgemu.GameRuntimeState
 import com.mdgemu.GameErrorKind
 import com.mdgemu.R
 import com.mdgemu.data.ControlMode
-import com.mdgemu.data.DEFAULT_GAMEPAD_PROFILE_ID
-import com.mdgemu.data.DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID
-import com.mdgemu.data.DEFAULT_KEYBOARD_PROFILE_ID
 import com.mdgemu.data.PadOutputMode
 import com.mdgemu.data.Dik
 import com.mdgemu.data.CpuMode
@@ -371,16 +368,17 @@ fun GameScreen(
             if (settings.touchControlsEnabled &&
                 (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
             ) {
-                // Renderer único (E-01, ADR D4): perfil CUSTOMIZADO com
-                // elementos visíveis desenha no MESMO composable do editor.
-                // Perfis default seguem no overlay legado (caminho provado
-                // — sem regressão; ver relatório da rodada 1).
+                // Renderer único (E-01, ADR D4): o MESMO composable do
+                // editor desenha QUALQUER perfil com elementos visíveis
+                // (padrões incluídos — C1-01 da rodada 1 do Crítico).
+                // C1-01 (rodada 1 do Crítico): TODOS os perfis com
+                // elementos visíveis — inclusive os padrão — passam a
+                // usar o renderer único; editar o perfil padrão agora
+                // afeta o jogo de verdade. Sem elementos visíveis,
+                // cai no overlay legado.
                 val profileElements = run {
                     val p = effective.controlProfile
-                    val isDefault = p.id == DEFAULT_GAMEPAD_PROFILE_ID ||
-                        p.id == DEFAULT_KEYBOARD_PROFILE_ID ||
-                        p.id == DEFAULT_KEYBOARD_AS_GAMEPAD_PROFILE_ID
-                    if (!isDefault && p.elements.any { it.visible }) p.elements else null
+                    if (p.elements.any { it.visible }) p.elements else null
                 }
                 if (profileElements != null) {
                     val engineListener = remember(viewModel) {

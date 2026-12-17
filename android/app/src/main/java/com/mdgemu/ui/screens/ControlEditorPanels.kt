@@ -181,6 +181,9 @@ fun ElementPropertiesSheet(
                 }
             }
             if (draft.type == ControlElementType.STICK) {
+                optionSwitch(stringResourceRightAxis(), draft.options.axis == 1) {
+                    draft = draft.copy(options = draft.options.copy(axis = if (it) 1 else 0))
+                }
                 optionSwitch(stringResourceFloating(), draft.options.floating) { v ->
                     draft = draft.copy(options = draft.options.copy(floating = v))
                 }
@@ -452,6 +455,7 @@ private fun Spacer10() = androidx.compose.foundation.layout.Spacer(Modifier.size
 @Composable private fun stringResourceToggle(): String = androidx.compose.ui.res.stringResource(com.mdgemu.R.string.control_prop_toggle)
 @Composable private fun stringResourceHold(): String = androidx.compose.ui.res.stringResource(com.mdgemu.R.string.control_prop_hold)
 @Composable private fun stringResourceEightDir(): String = androidx.compose.ui.res.stringResource(com.mdgemu.R.string.control_prop_eight_dir)
+@Composable private fun stringResourceRightAxis(): String = androidx.compose.ui.res.stringResource(com.mdgemu.R.string.control_prop_right_axis)
 @Composable private fun stringResourceFloating(): String = androidx.compose.ui.res.stringResource(com.mdgemu.R.string.control_prop_floating)
 @Composable private fun stringResourceDigital(): String = androidx.compose.ui.res.stringResource(com.mdgemu.R.string.control_prop_digital)
 @Composable private fun stringResourceDeadzone(): String = androidx.compose.ui.res.stringResource(com.mdgemu.R.string.control_prop_deadzone)

@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.foundation.clickable
@@ -30,6 +32,7 @@ import com.mdgemu.ui.controls.ControlsEngine
 import com.mdgemu.ui.controls.EngineListener
 import com.mdgemu.ui.controls.ControlElementsLayer
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -278,7 +281,7 @@ fun ControlEditorScreen(
                                         ControlElementType.BUTTON,
                                         typeButtonLabel,
                                     )
-                                    onProfileChange(profile.withAddedElement(element))
+                                    mutate(profile.withAddedElement(element))
                                     onOpenElement(element.id)
                                 },
                             )
@@ -290,7 +293,7 @@ fun ControlEditorScreen(
                                         ControlElementType.STICK,
                                         typeStickLabel,
                                     )
-                                    onProfileChange(profile.withAddedElement(element))
+                                    mutate(profile.withAddedElement(element))
                                     onOpenElement(element.id)
                                 },
                             )
@@ -348,10 +351,10 @@ fun ControlEditorScreen(
                         }
                     }
                     IconButton(onClick = ::undo, enabled = history.canUndo) {
-                        Text(
-                            text = "↶",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = if (history.canUndo) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = stringResource(R.string.control_editor_undo),
+                            tint = if (history.canUndo) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -359,10 +362,10 @@ fun ControlEditorScreen(
                         )
                     }
                     IconButton(onClick = ::redo, enabled = history.canRedo) {
-                        Text(
-                            text = "↷",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = if (history.canRedo) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = stringResource(R.string.control_editor_redo),
+                            tint = if (history.canRedo) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -387,9 +390,9 @@ fun ControlEditorScreen(
                         )
                     }
                     IconButton(onClick = { listOpen = true }) {
-                        Text(
-                            text = "☰",
-                            style = MaterialTheme.typography.titleMedium,
+                        Icon(
+                            Icons.Filled.FormatListBulleted,
+                            contentDescription = stringResource(R.string.control_editor_element_list),
                         )
                     }
                     IconButton(onClick = { gridOn = !gridOn }) {
@@ -494,7 +497,7 @@ fun ControlEditorScreen(
                 dragPositions = dragPositions - id
                 val element = profile.elements.firstOrNull { it.id == id }
                 if (drag != null && element != null) {
-                    onProfileChange(
+                    mutate(
                         profile.withElement(element.movedBy(drag.x, drag.y).snapped()),
                     )
                 }
@@ -505,7 +508,7 @@ fun ControlEditorScreen(
             onNudgeElement = { id, dx, dy ->
                 val element = profile.elements.firstOrNull { it.id == id }
                 if (element != null) {
-                    onProfileChange(profile.withElement(element.movedBy(dx, dy)))
+                    mutate(profile.withElement(element.movedBy(dx, dy)))
                 }
             },
             modifier = Modifier.fillMaxSize().padding(inner).navigationBarsPadding(),
