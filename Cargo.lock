@@ -87,6 +87,7 @@ dependencies = [
  "emu-mem",
  "emu-pe",
  "emu-platform",
+ "emu-state",
  "emu-vfs",
 ]
 

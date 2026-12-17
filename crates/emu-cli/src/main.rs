@@ -19,6 +19,7 @@ fn main() {
         "headless-frame" => cmd_headless_frame(&args),
         "mem-info" => cmd_mem_info(),
         "run" => cmd_run(&args),
+        "save-state-info" => cmd_save_state_info(&args),
         _ => {
             usage();
             Ok(())
@@ -38,6 +39,9 @@ fn usage() {
     println!("  emu run ARQUIVO.exe           executa um PE (M3)");
     println!("  emu run DISCO.iso|.cue|.bin   monta o disco; EMU_SETUP=1 roda o instalador, EMU_EXE=<exe no disco> roda um exe exato");
     println!("  EMU_MOUSE_SCRIPT=arquivo      roteiro de mouse cronometrado (ms op args: move/abs/down/up/wheel)");
+    println!("  emu save-state-info ARQUIVO.mgst  valida e lista os componentes de um savestate");
+    println!("  EMU_LOAD_STATE=arquivo.mgst   carrega o savestate antes de rodar (após start/GPU)");
+    println!("  EMU_SAVE_STATE=arquivo.mgst   salva o estado ao fim do orçamento");
 }
 
 #[cfg(test)]
@@ -245,6 +249,42 @@ fn save_screenshot(machine: &mut emu_core::Machine, path: &str) {
             Err(e) => eprintln!("aviso: readback falhou: {e}"),
         }
     }
+}
+
+/// `emu save-state-info arquivo.mgst`: valida o contêiner MGST
+/// (magic/versão/tabela/CRC) e lista os componentes. Não carrega nada.
+fn cmd_save_state_info(args: &[String]) -> emu_api::EmuResult<()> {
+    let path = args.get(2).ok_or_else(|| {
+        emu_api::EmuError::Io("uso: emu save-state-info ARQUIVO.mgst".into())
+    })?;
+    let data = std::fs::read(path)
+        .map_err(|e| emu_api::EmuError::Io(format!("ler {path}: {e}")))?;
+    let components = emu_state::unpack(&data)?;
+    println!(
+        "{path}: {} bytes, MGST v{}, {} componentes",
+        data.len(),
+        emu_state::FORMAT_VERSION,
+        components.len()
+    );
+    for c in &components {
+        let name = match c.id {
+            1 => "memória",
+            2 => "CPU",
+            3 => "relógio",
+            4 => "threads",
+            5 => "VFS",
+            6 => "D3D8/COM",
+            7 => "áudio/input",
+            _ => "?",
+        };
+        println!(
+            "  id={} ({name}) versão={} payload={} bytes",
+            c.id,
+            c.version,
+            c.payload.len()
+        );
+    }
+    Ok(())
 }
 
 fn cmd_run(args: &[String]) -> Result<(), emu_api::EmuError> {
@@ -874,6 +914,15 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         }
     }
 
+    // Savestate (ACHADO-045): carrega depois do start e da GPU (o
+    // load re-envia texturas/VB/IB ao backend) e antes de rodar.
+    if let Ok(path) = std::env::var("EMU_LOAD_STATE") {
+        machine
+            .load_state_from(std::path::Path::new(&path))
+            .map_err(|e| emu_api::EmuError::Io(format!("EMU_LOAD_STATE={path}: {e}")))?;
+        println!("[savestate] carregado de {path}");
+    }
+
     let budget: u64 = std::env::var("EMU_BUDGET")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -992,6 +1041,14 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         }
         r
     };
+
+    // Savestate ao fim do orçamento (antes do screenshot/erro).
+    if let Ok(path) = std::env::var("EMU_SAVE_STATE") {
+        match machine.save_state_to(std::path::Path::new(&path)) {
+            Ok(()) => println!("[savestate] salvo em {path}"),
+            Err(e) => eprintln!("[savestate] falha ao salvar em {path}: {e}"),
+        }
+    }
 
     // Screenshot (`EMU_SCREENSHOT=arquivo.png`): salva o último frame lido do
     // backend gráfico **antes** de tratar o resultado (o ramo de erro faz

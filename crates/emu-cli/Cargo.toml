@@ -24,3 +24,4 @@ emu-core = { path = "../emu-core" }
 emu-input = { path = "../emu-input" }
 emu-pe = { path = "../emu-pe" }
 emu-vfs = { path = "../emu-vfs" }
+emu-state = { path = "../emu-state" }
