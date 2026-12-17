@@ -29,6 +29,8 @@ import androidx.compose.runtime.DisposableEffect
 import com.mdgemu.ui.controls.ControlsEngine
 import com.mdgemu.ui.controls.EngineListener
 import com.mdgemu.ui.controls.ControlElementsLayer
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
@@ -107,6 +109,9 @@ internal fun controlElementTypeLabel(type: ControlElementType): String = when (t
     ControlElementType.BUTTON -> stringResource(R.string.control_type_button)
     ControlElementType.STICK -> stringResource(R.string.control_type_stick)
     ControlElementType.D_PAD -> stringResource(R.string.control_type_dpad)
+    ControlElementType.RANGE_BUTTON -> stringResource(R.string.control_type_range)
+    ControlElementType.TRACKPAD -> stringResource(R.string.control_type_trackpad)
+    ControlElementType.TRIGGER -> stringResource(R.string.control_type_trigger)
 }
 
 /**
@@ -810,11 +815,15 @@ private fun elementPreviewSize(
         elementBaseSize(element),
     )
     return when (element.type) {
+        ControlElementType.TRACKPAD -> {
+            val side = unit * element.scale
+            (side * 1.6f) to (side * 1.1f)
+        }
         ControlElementType.STICK, ControlElementType.D_PAD -> {
             val side = unit * element.scale
             side to side
         }
-        ControlElementType.BUTTON -> {
+        ControlElementType.BUTTON, ControlElementType.RANGE_BUTTON, ControlElementType.TRIGGER -> {
             val keyboardBound = element.bindings.any { it.target == BindingTarget.KEYBOARD }
             if (keyboardBound) {
                 unit * element.scale to unit
@@ -844,6 +853,7 @@ private fun CanvasElement(
     val shape = when (element.shape) {
         ControlElementShape.CIRCLE -> CircleShape
         ControlElementShape.ROUND_RECT -> MaterialTheme.shapes.medium
+        ControlElementShape.SQUARE, ControlElementShape.RECT -> MaterialTheme.shapes.small
     }
     Box(
         modifier = modifier
@@ -867,7 +877,7 @@ private fun CanvasElement(
         contentAlignment = Alignment.Center,
     ) {
         when (element.type) {
-            ControlElementType.BUTTON -> Text(
+            ControlElementType.BUTTON, ControlElementType.RANGE_BUTTON, ControlElementType.TRIGGER, ControlElementType.TRACKPAD -> Text(
                 text = element.label,
                 style = if (element.label.length > 2) {
                     MaterialTheme.typography.labelSmall

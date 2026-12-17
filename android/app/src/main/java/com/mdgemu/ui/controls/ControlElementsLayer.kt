@@ -156,7 +156,7 @@ fun ControlElementsLayer(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val px = down.position.x / size.width
                             val py = down.position.y / size.height
-                            engine.onDown(down.id.value, px, py)
+                            engine.onDown(down.id.value.toInt(), px, py)
                             pressedMap[el.id] = true
                             if (el.haptic) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             while (true) {
@@ -164,7 +164,7 @@ fun ControlElementsLayer(
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (change.pressed) {
                                     engine.onMove(
-                                        change.id.value,
+                                        change.id.value.toInt(),
                                         change.position.x / size.width,
                                         change.position.y / size.height,
                                     )

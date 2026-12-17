@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.mdgemu.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +44,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.nativeKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -83,11 +84,12 @@ fun ElementPropertiesSheet(
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.padding(horizontal = MaterialTheme.spacing.lg), verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm + MaterialTheme.spacing.xs / 2)) {
+            val typeLabel = stringTypeLabel(draft.type)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
                 Text(
-                    text = stringTypeLabel(draft.type),
+                    text = typeLabel,
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.semantics { contentDescription = stringTypeLabel(draft.type) },
+                    modifier = Modifier.semantics { contentDescription = typeLabel },
                 )
                 Spacer10()
                 TextButton(onClick = onOpenFullEditor) { Text(stringResourceFullEditor()) }
