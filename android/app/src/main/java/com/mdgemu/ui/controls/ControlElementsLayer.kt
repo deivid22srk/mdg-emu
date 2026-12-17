@@ -27,7 +27,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.HapticFeedbackType
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -89,9 +89,9 @@ fun ElementVisual(
     val textColor = MaterialTheme.colorScheme.onSurface
     val shape = when (element.shape) {
         com.mdgemu.data.ControlElementShape.CIRCLE -> CircleShape
-        com.mdgemu.data.ControlElementShape.SQUARE -> RoundedCornerShape(spacing.xs * 1.5f)
-        com.mdgemu.data.ControlElementShape.RECT -> RoundedCornerShape(spacing.xs * 1.5f)
-        else -> RoundedCornerShape(spacing.md)
+        com.mdgemu.data.ControlElementShape.SQUARE -> RoundedCornerShape(MaterialTheme.spacing.xs * 1.5f)
+        com.mdgemu.data.ControlElementShape.RECT -> RoundedCornerShape(MaterialTheme.spacing.xs * 1.5f)
+        else -> RoundedCornerShape(MaterialTheme.spacing.md)
     }
     Box(
         modifier = modifier
@@ -156,7 +156,7 @@ fun ControlElementsLayer(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val px = down.position.x / size.width
                             val py = down.position.y / size.height
-                            engine.onDown(down.id, px, py)
+                            engine.onDown(down.id.value, px, py)
                             pressedMap[el.id] = true
                             if (el.haptic) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             while (true) {
@@ -164,7 +164,7 @@ fun ControlElementsLayer(
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (change.pressed) {
                                     engine.onMove(
-                                        change.id.value.toInt(),
+                                        change.id.value,
                                         change.position.x / size.width,
                                         change.position.y / size.height,
                                     )

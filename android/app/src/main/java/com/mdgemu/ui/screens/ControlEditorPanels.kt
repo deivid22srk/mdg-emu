@@ -39,7 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusable
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.nativeKeyEvent
@@ -82,8 +82,8 @@ fun ElementPropertiesSheet(
     var selectorOpen by remember { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.padding(horizontal = spacing.lg), verticalArrangement = Arrangement.spacedBy(spacing.sm + spacing.xs / 2)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
+        Column(Modifier.padding(horizontal = MaterialTheme.spacing.lg), verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm + MaterialTheme.spacing.xs / 2)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
                 Text(
                     text = stringTypeLabel(draft.type),
                     style = MaterialTheme.typography.titleMedium,
@@ -94,7 +94,7 @@ fun ElementPropertiesSheet(
             }
 
             // Rótulo + ícone
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
                 OutlinedTextField(
                     value = draft.label,
                     onValueChange = { draft = draft.copy(label = it.take(8)) },
@@ -103,7 +103,7 @@ fun ElementPropertiesSheet(
                     modifier = Modifier.weight(1f),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(spacing.xs * 1.5f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xs * 1.5f)) {
                 ICON_CATALOG.take(8).forEach { glyph ->
                     FilterChip(
                         selected = draft.icon == glyph,
@@ -149,7 +149,7 @@ fun ElementPropertiesSheet(
             )
 
             // Forma
-            Row(horizontalArrangement = Arrangement.spacedBy(spacing.xs * 1.5f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xs * 1.5f)) {
                 ControlElementShape.entries.forEach { shape ->
                     FilterChip(
                         selected = draft.shape == shape,
@@ -244,7 +244,7 @@ fun ElementPropertiesSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(spacing.sm), modifier = Modifier.padding(bottom = spacing.touchTarget / 2)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm), modifier = Modifier.padding(bottom = MaterialTheme.spacing.touchTarget / 2)) {
                 Button(onClick = { onSave(draft) }, enabled = draft != element) {
                     Text(stringResourceSave())
                 }
@@ -293,8 +293,8 @@ fun BindingSelectorDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResourcePickBinding()) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(spacing.sm)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(spacing.xs * 1.5f)) {
+            Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xs * 1.5f)) {
                     FilterChip(selected = tab == TabRecent, onClick = { tab = TabRecent }, label = { Text(stringResourceRecent()) })
                     FilterChip(selected = tab == TabKeyboard, onClick = { tab = TabKeyboard }, label = { Text(stringResourceCatKeyboard()) })
                     FilterChip(selected = tab == TabMouse, onClick = { tab = TabMouse }, label = { Text(stringResourceCatMouse()) })
@@ -314,7 +314,7 @@ fun BindingSelectorDialog(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = spacing.touchTarget + spacing.sm)
+                        .heightIn(min = MaterialTheme.spacing.touchTarget + MaterialTheme.spacing.sm)
                         .focusRequester(focusRequester)
                         .focusable()
                         .onPreviewKeyEvent { event ->
@@ -353,28 +353,28 @@ fun BindingSelectorDialog(
                 // Teclado visual: grade de chips (E-17); demais: lista.
                 if (tab == TabKeyboard) {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = spacing.touchTarget + spacing.sm),
-                        modifier = Modifier.heightIn(max = spacing.touchTarget * 6),
+                        columns = GridCells.Adaptive(minSize = MaterialTheme.spacing.touchTarget + MaterialTheme.spacing.sm),
+                        modifier = Modifier.heightIn(max = MaterialTheme.spacing.touchTarget * 6),
                     ) {
                         items(options) { b ->
                             FilterChip(
                                 selected = false,
                                 onClick = { BindingRecents.push(b); onSelect(b) },
                                 label = { Text(b.label) },
-                                modifier = Modifier.padding(spacing.xs / 2).sizeIn(minWidth = spacing.touchTarget, minHeight = spacing.touchTarget),
+                                modifier = Modifier.padding(MaterialTheme.spacing.xs / 2).sizeIn(minWidth = MaterialTheme.spacing.touchTarget, minHeight = MaterialTheme.spacing.touchTarget),
                             )
                         }
                     }
                 } else {
-                    LazyColumn(Modifier.heightIn(max = spacing.touchTarget * 6)) {
+                    LazyColumn(Modifier.heightIn(max = MaterialTheme.spacing.touchTarget * 6)) {
                         items(options) { b ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = spacing.touchTarget)
+                                    .heightIn(min = MaterialTheme.spacing.touchTarget)
                                     .clickable { BindingRecents.push(b); onSelect(b) }
-                                    .padding(horizontal = spacing.sm),
+                                    .padding(horizontal = MaterialTheme.spacing.sm),
                             ) {
                                 Text(b.label, style = MaterialTheme.typography.bodyLarge)
                             }
@@ -424,9 +424,9 @@ private fun sliderRow(
     format: () -> String,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.size(width = spacing.touchTarget * 2 + spacing.sm, height = spacing.touchTarget / 2))
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.size(width = MaterialTheme.spacing.touchTarget * 2 + MaterialTheme.spacing.sm, height = MaterialTheme.spacing.touchTarget / 2))
         Slider(value = value, onValueChange = onValue, valueRange = range, steps = steps, modifier = Modifier.weight(1f))
-        Text(format(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.size(width = spacing.touchTarget + spacing.sm, height = spacing.touchTarget / 2))
+        Text(format(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.size(width = MaterialTheme.spacing.touchTarget + MaterialTheme.spacing.sm, height = MaterialTheme.spacing.touchTarget / 2))
     }
 }
 
@@ -439,7 +439,7 @@ private fun optionSwitch(label: String, value: Boolean, onChange: (Boolean) -> U
 }
 
 @Composable
-private fun Spacer10() = androidx.compose.foundation.layout.Spacer(Modifier.size(spacing.sm + spacing.xs / 2))
+private fun Spacer10() = androidx.compose.foundation.layout.Spacer(Modifier.size(MaterialTheme.spacing.sm + MaterialTheme.spacing.xs / 2))
 
 @Composable private fun stringResourceLabel(): String = androidx.compose.ui.res.stringResource(com.mdgemu.R.string.control_element_label)
 @Composable private fun stringResourceFullEditor(): String = androidx.compose.ui.res.stringResource(com.mdgemu.R.string.control_editor_open_full)

@@ -2,6 +2,7 @@ package com.mdgemu.ui.controls
 
 import com.mdgemu.data.BindingTarget
 import com.mdgemu.data.ControlElement
+import com.mdgemu.data.ControlElementShape
 import com.mdgemu.data.ControlElementType
 import kotlin.math.abs
 import kotlin.math.pow
