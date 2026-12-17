@@ -28,6 +28,11 @@ on:
       - "crates/**"
       - "xtask/**"
       - "tools/**"
+      # docs/** + README: o gate tools/progress.py --check vive neste
+      # workflow; sem estes paths uma mudanca so de docs (ex.: editar
+      # docs/progress.md na mao) nao disparava a verificacao.
+      - "docs/**"
+      - "README.md"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/rust.yml"
@@ -37,6 +42,11 @@ on:
       - "crates/**"
       - "xtask/**"
       - "tools/**"
+      # docs/** + README: o gate tools/progress.py --check vive neste
+      # workflow; sem estes paths uma mudanca so de docs (ex.: editar
+      # docs/progress.md na mao) nao disparava a verificacao.
+      - "docs/**"
+      - "README.md"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/rust.yml"

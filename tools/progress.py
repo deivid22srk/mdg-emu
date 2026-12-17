@@ -2950,6 +2950,14 @@ def main(argv):
     }
     if check:
         bad = [p for p, text in outputs.items() if not p.exists() or p.read_text(encoding="utf-8") != text]
+        # The README quotes the full-surface fraction by hand; verify it
+        # against the computed totals so it cannot go stale silently
+        # (it said 73/6850 after the table moved).
+        readme = OUT_DIR.parent / "README.md"
+        frac = f"{missing_totals['implemented']}/{missing_totals['total']}"
+        if not readme.exists() or frac not in readme.read_text(encoding="utf-8"):
+            bad.append(readme)
+            print(f"README.md does not quote the current full-surface fraction {frac}", file=sys.stderr)
         if bad:
             print("out of date: " + ", ".join(str(p) for p in bad), file=sys.stderr)
             print("run: python3 tools/progress.py", file=sys.stderr)

@@ -30,12 +30,26 @@ cd "$ROOT"
 
 GAME="${1:-}"
 BUDGET="${2:-300000000}"
-if [ -z "$GAME" ]; then
+if [ -z "$GAME" ] || [ "$#" -gt 2 ]; then
   echo "uso: tools/validate-render.sh <caminho/para/Game.exe> [orçamento]" >&2
   exit 2
 fi
 if [ ! -f "$GAME" ]; then
   echo "erro: Game.exe não encontrado: $GAME" >&2
+  exit 2
+fi
+# Orçamento é contagem de instruções: só dígitos, > 0. Sem isto um
+# valor como "500M" ou "-1" quebrava a aritmética abaixo com erro do
+# shell (e um "08" seria lido como octal inválido) depois do build.
+case "$BUDGET" in
+  ''|*[!0-9]*)
+    echo "erro: orçamento inválido: '$BUDGET' (esperado inteiro > 0, ex.: 500000000)" >&2
+    exit 2
+    ;;
+esac
+BUDGET=$((10#$BUDGET))
+if [ "$BUDGET" -le 0 ]; then
+  echo "erro: orçamento inválido: '$BUDGET' (esperado inteiro > 0)" >&2
   exit 2
 fi
 
