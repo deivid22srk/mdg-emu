@@ -234,19 +234,19 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                       'CreateImageSurface': {'note': 'Real surface with w/h/format and a guest pixel buffer (SYSTEMMEM)', 'status': 'done'},
                       'CreateIndexBuffer': {'note': 'Real guest buffer + GPU resource',
                                             'status': 'done'},
-                      'CreatePixelShader': {'note': 'Real handle; PS 1.x tokens stored, translator subset in emu-d3d8-shaders; GPU execution still FFP fallback (partial, Fase 3)', 'status': 'partial'},
+                      'CreatePixelShader': {'note': 'Real handle; PS 1.x tokens stored, translator subset in emu-d3d8-shaders (incl. lrp); GPU execution still FFP fallback (partial, Fase 3)', 'status': 'partial'},
                       # CreateQuery REMOVED 2026-12-08 (DirectShow agent, desbloqueando
                       # a regeneração): é um método D3D9 fantasma (slot 97) — o
                       # agente D3D8 já o removeu do source (d3d8-original-findings.md:
                       # "map counts 95, correct is 94"). Não existe em D3D8.
-                      'CreateRenderTarget': {'note': 'Real GPU render-target texture (Fase 3); B8G8R8A8 targets render for real, other formats fall back to back buffer', 'status': 'done'},
+                      'CreateRenderTarget': {'note': 'Partial (Fase 3): real GPU render target only for B8G8R8A8_UNORM 2D with RENDERTARGET usage; other formats / mip>0 surfaces / no-usage targets fall back to back buffer, depth is shared (no per-RT depth), multisample ignored', 'status': 'partial'},
                       'CreateStateBlock': {'note': 'Captures the current state into a new block (token = guest object pointer)', 'status': 'done'},
                       'CreateTexture': {'note': 'Real GPU resource + pixel buffer; mip chain '
                                                 'computed',
                                         'status': 'done'},
                       'CreateVertexBuffer': {'note': 'Real guest buffer + GPU resource',
                                              'status': 'done'},
-                      'CreateVertexShader': {'note': 'Declaration parsed to FVF, tokens stored; VS 1.x translator subset in emu-d3d8-shaders, GPU execution still FFP fallback (partial, Fase 3)', 'status': 'partial'},
+                      'CreateVertexShader': {'note': 'Declaration parsed to FVF, tokens stored; VS 1.x translator subset in emu-d3d8-shaders (incl. lrp/m4x4/m4x3/m3x4/m3x3/m3x2), GPU execution still FFP fallback (partial, Fase 3)', 'status': 'partial'},
                       'CreateVolumeTexture': {'note': 'Full HLE object model (3D mip chain, LockBox/UnlockBox, GetVolumeLevel) with parameter validation (dimension 0, depth > 256, w/h > 4096, pool > 3, unknown format, NULL out -> D3DERR_INVALIDCALL) and clamped mip chain (levels=0 -> full chain over max(w,h,d)); GPU: real 3D image (VK_IMAGE_TYPE_3D) + 3D sampling in the shader; UnlockBox uploads the locked D3DBOX (offset_z/extent_depth). Verified by unit tests and the generic D3D8 cube/volume test program (slice 2 sampled as blue).',
                                               'status': 'done'},
                       'DeletePatch': {'note': 'D3D_OK — patch handles are app-managed; nothing '
@@ -340,7 +340,7 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                                                'cursor bitmap surface (data[8]); no cursor '
                                                'composition in the backend',
                                                'status': 'done'},
-                      'SetGammaRamp': {'note': 'Ramp applied as LUT on readback when non-identity (Fase 3); swapchain present partial', 'status': 'done'},
+                      'SetGammaRamp': {'note': 'Partial (Fase 3): ramp applied as LUT on readback when non-identity; swapchain present (phone) still blits 1:1 without gamma', 'status': 'partial'},
                       'SetIndices': {'note': 'Index buffer and base vertex index are stored and '
                                              'returned',
                                      'status': 'done'},

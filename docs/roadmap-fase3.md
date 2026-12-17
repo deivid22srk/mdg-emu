@@ -116,3 +116,62 @@ test é o mesmo daquela branch (facilita o merge futuro).
   Antz/Batman 500M dentro de ±0,5pp e contadores exatos — números no
   relatório da rodada.
 - `cargo test --workspace` 0 falhas; `progress.py --check` ok.
+
+## Rodada 2 (crítico 8,2/10)
+
+Correções sobre a rodada 1, sem merge/push; prova no celular
+continua pendente do usuário (viewport/RT/clear são a área da
+regressão de 2026-12-16).
+
+1. **SPIR-V do chain_fs** — `eval_op` emitia `OpConstant` (2.0/4.0)
+   dentro da função p/ MODULATE2X/4X, ADDSIGNED2X e DOT3: módulo
+   inválido, pipeline rejeitado fora do llvmpipe. Constantes
+   hoistadas p/ escopo de módulo; `validate_module`/`validate_spirv`
+   rejeitam tipo/constante/variável global após `OpFunction`;
+   teste varre D3DTOP 1..=26 × alpha ops e um teste força a
+   criação do pipeline chain (MODULATE2X+DOT3) no driver mesmo no
+   llvmpipe (pixel não assertado lá: aritmética float do FS é
+   quebrada no llvmpipe).
+2. **Passes subsequentes** — multipass/MODULATE-2-passes/fog:
+   passes 2+ com depth EQUAL (LESSEQUAL quando o jogo desligou
+   depth write), sem depth write e stencil desligado. Alpha test
+   do multipass só no passe 1 (aproximação: testa o alfa do 1º
+   passe, não o final da cadeia; com depth write, fragmento morto
+   não recebe passes seguintes — sem fog/blend fantasma, testado;
+   sem depth write o fantasma continua possível e é aproximação
+   declarada).
+3. **Skinning/ARG0** — `DrawState` carrega `view` e `view×proj`;
+   o clip do blended (já em mundo) não reaplica WORLD (teste com
+   WORLD≠identidade). `COLORARG0`/`ALPHAARG0` (TSS 26/27) lidos
+   do guest até o chain_fs (antes fixados em CURRENT).
+4. **CopyRects/RT** — `dst_is_bb` exige `data[5]==0` (simétrico
+   ao src); `surface_gpu_resource` só mapeia superfície de mip 0
+   (mip>0 cai p/ bits do guest no CopyRects; **RT em mip>0 é
+   parcial**: draw vai p/ o back buffer); `target_valid` exige
+   usage RENDERTARGET (sem `COLOR_ATTACHMENT` é Vulkan inválido).
+5. **Sampler/device** — `minLod` clampado a `maxLod`
+   (MIPFILTER=NONE + MAXMIPLEVEL>0 era minLod>maxLod, proibido);
+   `custom_border_color` só habilitado com extensão + feature +
+   `without_format` consultados via features2.
+6. **Viewport/clear** — rects de clear escalam como o draw
+   (viewport ancorado mesmo aspecto); clear sem rects com viewport
+   sub-retângulo não é mais clear total (era o caso do céu
+   512×512 do Madagascar); `DrawState.viewport` só é `Some` após
+   `SetViewport` válido (o default 1024×768 não vira viewport
+   real) e o backend não cai p/ viewport stale após
+   `SetRenderTarget`. **CopyRects não escala** (cópia GPU 1:1 em
+   pixels guest; back buffer interno ≠ guest pode deslocar a
+   região — parcial). Clear mid-frame testado headless.
+7. **Perf/testes/churn** — `build_draw_state` medido sob
+   `EMU_PROF` (`drawstate=<tempo>/<calls>` no dump); máscara de
+   stages explícitos numa passada e luzes só decodificadas quando
+   anexadas. Teste de mapeamento RS/TSS→DrawState e teste
+   sintético de cull mode (expôs mapeamento CW/CCW invertido,
+   corrigido). Churn de rustfmt revertido nos hunks só-whitespace
+   (d3d8.rs/testes/spirv.rs, incl. DI/DSound; vulkan.rs não tinha
+   hunks separáveis).
+8. **Honestidade** — `CreateRenderTarget` e `SetGammaRamp`
+   marcados `partial` no progress (limites na nota de cada um);
+   tradutor de shaders ganhou m4x4/m4x3/m3x4/m3x3/m3x2 (matriz em
+   cN), `lrp` sinalizado (já existia), dp3 mascara w e opcodes
+   FOrdLessThan/GreaterThanEqual corrigidos (184/190).
