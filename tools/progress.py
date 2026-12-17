@@ -2838,10 +2838,15 @@ def render_md(sections):
 
 
 # MISSING rows that already have a (minimal) HLE module: row name ->
-# audited Win32 DLL name. Their "implemented" must equal the audited
-# done count (see the MISSING header comment).
+# audited DLL name. Their "implemented" must equal the audited done
+# count (see the MISSING header comment). D3DX8 is the odd one: its
+# module lives in crates/emu-core/src/d3d8.rs (outside the Win32 HLE
+# parse) and its audited scope is D3DX_EXPORTS, so
+# check_missing_consistency derives its done count from there and
+# cross-checks it against the registrations in d3d8_module().
 MISSING_WITH_MODULE = {
     "DirectDraw": "ddraw",
+    "D3DX8 (full surface)": "d3dx8",
     "oleaut32": "oleaut32",
     "comctl32": "comctl32",
     "wsock32": "wsock32",
@@ -2852,12 +2857,32 @@ MISSING_WITH_MODULE = {
 
 def check_missing_consistency(win32_stats):
     done = {s["name"]: s["implemented"] for s in win32_stats}
+    # D3DX8: audited IMPLEMENTED exports must be exactly the functions
+    # registered by d3dx8_module() in d3d8.rs — otherwise the audited
+    # count (and the MISSING row checked against it below) is stale.
+    d3dx_audited = {
+        name for name, note in D3DX_EXPORTS if note.startswith("IMPLEMENTED")
+    }
+    d3dx_registered = set(
+        re.findall(
+            r'dll:\s*"d3dx8\.dll",\s*name:\s*"([^"]+)"',
+            D3D8_RS.read_text(encoding="utf-8"),
+        )
+    )
+    if d3dx_registered != d3dx_audited:
+        raise SystemExit(
+            "D3DX8 audited exports drifted from d3dx8_module() in "
+            f"{D3D8_RS}: registered={sorted(d3dx_registered)} "
+            f"audited={sorted(d3dx_audited)} — update D3DX_EXPORTS "
+            "and the MISSING row"
+        )
+    done["d3dx8"] = len(d3dx_audited)
     for name, _total, impl, _note in MISSING:
         dll = MISSING_WITH_MODULE.get(name)
         if dll is not None and impl != done.get(dll):
             raise SystemExit(
                 f"MISSING {name}: implemented={impl} but the audited "
-                f"Win32 section counts {done.get(dll)} done for {dll} — "
+                f"section counts {done.get(dll)} done for {dll} — "
                 "update the MISSING row (partial/stub do not count)"
             )
 

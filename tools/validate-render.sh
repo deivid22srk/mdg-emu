@@ -47,6 +47,16 @@ case "$BUDGET" in
     exit 2
     ;;
 esac
+# Teto de comprimento (sem zeros à esquerda): a aritmética do bash é
+# int64 e um orçamento com dígitos demais estoura/wrapa nela (ex.:
+# 18446744073709551621 viraria um valor pequeno positivo e o run
+# pararia cedo sem erro). 18 dígitos < 2^63-1, sem overflow; os runs
+# reais ficam em ~10^11.
+BUDGET_TRIMMED="$(printf '%s' "$BUDGET" | sed 's/^0*//')"
+if [ "${#BUDGET_TRIMMED}" -gt 18 ]; then
+  echo "erro: orçamento inválido: '$BUDGET' (máximo 18 dígitos, ex.: 500000000)" >&2
+  exit 2
+fi
 BUDGET=$((10#$BUDGET))
 if [ "$BUDGET" -le 0 ]; then
   echo "erro: orçamento inválido: '$BUDGET' (esperado inteiro > 0)" >&2
