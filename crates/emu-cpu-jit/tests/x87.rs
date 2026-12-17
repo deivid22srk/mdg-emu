@@ -99,12 +99,7 @@ fn run_interp_x87(
 /// interpretador: GPRs e a região de dados. Devolve o resultado do
 /// interpretador para as asserções de valor esperado.
 #[allow(unused_unsafe)] // `try_run_fpu` é `unsafe` só no aarch64 (stub seguro)
-fn compare_x87(
-    code: &[u8],
-    n: usize,
-    data_init: &[u8],
-    regs: Registers,
-) -> (Registers, Vec<u8>) {
+fn compare_x87(code: &[u8], n: usize, data_init: &[u8], regs: Registers) -> (Registers, Vec<u8>) {
     let (expected_regs, expected_data) = run_interp_x87(code, n, data_init, regs);
 
     if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
@@ -136,10 +131,9 @@ fn compare_x87(
         let bytes = &buf[..(expected_regs.eip.wrapping_sub(regs.eip)).min(64) as usize];
         let mut bo = false;
         // SAFETY: base é a memória do guest; JIT habilitado.
-        let ran = unsafe {
-            jit.try_run_fpu(&mut regs, base, bytes, &mut covered, &mut bo, 0, &mut fpu)
-        }
-        .unwrap();
+        let ran =
+            unsafe { jit.try_run_fpu(&mut regs, base, bytes, &mut covered, &mut bo, 0, &mut fpu) }
+                .unwrap();
         if !ran {
             // O JIT recusou o bloco — por desenho, um bloco termina antes
             // de um `jcc` que não pode ser decidido nativamente (ex.: após
@@ -186,10 +180,8 @@ fn x87_entrada_via_cadeia_apos_bloco_sem_x87() {
     put_f64(&mut data, 8, 2.25);
     // jmp +6 ; nops ate 0x1008 ; fld qword [0x1800] ; fadd qword [0x1808] ; fstp qword [0x1810]
     let code = [
-        0xEB, 0x06, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
-        0xDD, 0x05, 0x00, 0x18, 0x00, 0x00,
-        0xDC, 0x05, 0x08, 0x18, 0x00, 0x00,
-        0xDD, 0x1D, 0x10, 0x18, 0x00, 0x00,
+        0xEB, 0x06, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xDD, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDC,
+        0x05, 0x08, 0x18, 0x00, 0x00, 0xDD, 0x1D, 0x10, 0x18, 0x00, 0x00,
     ];
     let (_, out) = compare(&code, 4, &data);
     assert_eq!(get_f64(&out, 16), 3.75);
@@ -200,7 +192,9 @@ fn x87_fld_fstp_f64() {
     let mut data = [0u8; DATA_LEN];
     put_f64(&mut data, 0, 1.5);
     // fld qword [0x1800] ; fstp qword [0x1808]
-    let code = [0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDD, 0x1D, 0x08, 0x18, 0x00, 0x00];
+    let code = [
+        0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDD, 0x1D, 0x08, 0x18, 0x00, 0x00,
+    ];
     let (_, out) = compare(&code, 2, &data);
     assert_eq!(get_f64(&out, 8), 1.5);
 }
@@ -210,7 +204,9 @@ fn x87_fld_fstp_f32() {
     let mut data = [0u8; DATA_LEN];
     put_f32(&mut data, 0, 1.5);
     // fld dword [0x1800] ; fstp qword [0x1808]
-    let code = [0xD9u8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDD, 0x1D, 0x08, 0x18, 0x00, 0x00];
+    let code = [
+        0xD9u8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDD, 0x1D, 0x08, 0x18, 0x00, 0x00,
+    ];
     let (_, out) = compare(&code, 2, &data);
     assert_eq!(get_f64(&out, 8), 1.5);
 }
@@ -220,7 +216,9 @@ fn x87_fild_fistp_i32() {
     let mut data = [0u8; DATA_LEN];
     put_i32(&mut data, 0, 42);
     // fild dword [0x1800] ; fistp dword [0x1804]
-    let code = [0xDBu8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDB, 0x1D, 0x04, 0x18, 0x00, 0x00];
+    let code = [
+        0xDBu8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDB, 0x1D, 0x04, 0x18, 0x00, 0x00,
+    ];
     let (_, out) = compare(&code, 2, &data);
     assert_eq!(get_i32(&out, 4), 42);
 }
@@ -230,7 +228,9 @@ fn x87_fild_fistp_i16() {
     let mut data = [0u8; DATA_LEN];
     put_i16(&mut data, 0, -7);
     // fild word [0x1800] ; fistp word [0x1804]
-    let code = [0xDFu8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDF, 0x1D, 0x04, 0x18, 0x00, 0x00];
+    let code = [
+        0xDFu8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDF, 0x1D, 0x04, 0x18, 0x00, 0x00,
+    ];
     let (_, out) = compare(&code, 2, &data);
     assert_eq!(get_i16(&out, 4), -7);
 }
@@ -240,7 +240,9 @@ fn x87_fistp_i64() {
     let mut data = [0u8; DATA_LEN];
     put_f64(&mut data, 0, 1_234_567_890_123.0);
     // fld qword [0x1800] ; fistp qword [0x1808]
-    let code = [0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDF, 0x3D, 0x08, 0x18, 0x00, 0x00];
+    let code = [
+        0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, 0xDF, 0x3D, 0x08, 0x18, 0x00, 0x00,
+    ];
     let (_, out) = compare(&code, 2, &data);
     assert_eq!(get_f64(&out, 8).to_bits(), 1_234_567_890_123i64 as u64);
 }
@@ -471,7 +473,9 @@ fn x87_fldcw_fstcw() {
     let mut data = [0u8; DATA_LEN];
     put_i16(&mut data, 0, 0x027F);
     // fldcw [0x1800] ; fstcw [0x1808]
-    let code = [0xD9u8, 0x2D, 0x00, 0x18, 0x00, 0x00, 0xD9, 0x35, 0x08, 0x18, 0x00, 0x00];
+    let code = [
+        0xD9u8, 0x2D, 0x00, 0x18, 0x00, 0x00, 0xD9, 0x35, 0x08, 0x18, 0x00, 0x00,
+    ];
     let (_, out) = compare(&code, 2, &data);
     assert_eq!(get_u16(&out, 8), 0x027F);
 }
@@ -584,7 +588,10 @@ fn x87_cmp_fcom_jcc() {
     regs.eax = 3;
     regs.ebx = 3;
     let (out_regs, _) = compare_x87(&code, 6, &data, regs);
-    assert_eq!(out_regs.ecx, 0x2222_2222, "je deve ser tomado (ZF=1 do cmp)");
+    assert_eq!(
+        out_regs.ecx, 0x2222_2222,
+        "je deve ser tomado (ZF=1 do cmp)"
+    );
 }
 
 #[test]
@@ -611,7 +618,8 @@ fn x87_sahf_jp_apos_fsin() {
     let code = [
         0xDDu8, 0x05, 0x00, 0x18, 0x00, 0x00, // fld qword [0x1800] (0x1000)
         0x74, 0x00, // je +0 -> 0x1008 (flags de entrada, ZF=0, não tomado) (0x1006)
-        0x66, 0x81, 0x3D, 0x08, 0x18, 0x00, 0x00, 0x7F, 0x02, // cmpw $0x27f, [0x1808] (0x1008)
+        0x66, 0x81, 0x3D, 0x08, 0x18, 0x00, 0x00, 0x7F,
+        0x02, // cmpw $0x27f, [0x1808] (0x1008)
         0x74, 0x06, // je +6 -> 0x101B (nativo, ZF=0, não tomado) (0x1011)
         0xD9, 0x2D, 0x08, 0x18, 0x00, 0x00, // fldcw [0x1808] (0x1013)
         0xD9, 0xFE, // fsin (0x1019)
@@ -706,13 +714,29 @@ fn p2_cpuid_vendor_e_familia() {
     let (out_regs, out) = compare_x87(&code, 12, &data, Registers::default());
     assert_eq!(out_regs.eip, 0x103C, "não chegou no fim do bloco");
     assert_eq!(get_u32(&out, 32), 1, "cpuid(0): eax deve ser 1");
-    assert_eq!(get_u32(&out, 36), 0x756e_6547, "cpuid(0): ebx deve ser 'Genu'");
-    assert_eq!(get_u32(&out, 40), 0x4965_6e69, "cpuid(0): ecx deve ser 'ineI'");
-    assert_eq!(get_u32(&out, 44), 0x6c65_746e, "cpuid(0): edx deve ser 'ntel'");
+    assert_eq!(
+        get_u32(&out, 36),
+        0x756e_6547,
+        "cpuid(0): ebx deve ser 'Genu'"
+    );
+    assert_eq!(
+        get_u32(&out, 40),
+        0x4965_6e69,
+        "cpuid(0): ecx deve ser 'ineI'"
+    );
+    assert_eq!(
+        get_u32(&out, 44),
+        0x6c65_746e,
+        "cpuid(0): edx deve ser 'ntel'"
+    );
     assert_eq!(get_u32(&out, 48), 0x6F2, "cpuid(1): eax deve ser 0x6F2");
     assert_eq!(get_u32(&out, 52), 0, "cpuid(1): ebx deve ser 0");
     assert_eq!(get_u32(&out, 56), 1, "cpuid(1): ecx deve ter SSE3 (bit 0)");
-    assert_eq!(get_u32(&out, 60), 0x0680_8010, "cpuid(1): edx deve ter TSC+CMOV+MMX+SSE+SSE2");
+    assert_eq!(
+        get_u32(&out, 60),
+        0x0680_8010,
+        "cpuid(1): edx deve ter TSC+CMOV+MMX+SSE+SSE2"
+    );
 }
 
 #[test]
@@ -844,8 +868,16 @@ fn p2_pusha_popa() {
     ];
     let (out_regs, out) = compare_x87(&code, 28, &data, regs);
     assert_eq!(out_regs.eip, 0x108D, "não chegou no fim do bloco");
-    assert_eq!(get_u32(&out, 0), 0x1840, "pusha: o esp empilhado não é o original");
-    assert_eq!(get_u32(&out, 4), 0x1111_1111, "pusha: o eax empilhado está errado");
+    assert_eq!(
+        get_u32(&out, 0),
+        0x1840,
+        "pusha: o esp empilhado não é o original"
+    );
+    assert_eq!(
+        get_u32(&out, 4),
+        0x1111_1111,
+        "pusha: o eax empilhado está errado"
+    );
     assert_eq!(get_u32(&out, 8), 0x1111_1111, "popa não restaurou eax");
     assert_eq!(get_u32(&out, 12), 0x2222_2222, "popa não restaurou ecx");
     assert_eq!(get_u32(&out, 16), 0x3333_3333, "popa não restaurou edx");
@@ -883,7 +915,11 @@ fn p2_popf16_debug_eflags() {
         out_regs.eflags,
         "o EFLAGS lido de volta não é o EFLAGS restaurado"
     );
-    assert_eq!(out_regs.eflags & 0x40, 0x40, "ZF não foi restaurado pelo popf16");
+    assert_eq!(
+        out_regs.eflags & 0x40,
+        0x40,
+        "ZF não foi restaurado pelo popf16"
+    );
 }
 
 /// Código comum dos testes de `fprem`/`fprem1`:
@@ -915,7 +951,12 @@ fn x87_fprem1() {
         (5.0, 2.0, 1.0, 0x4000),
         (7.0, 2.0, -1.0, 0x0200),
         (-10.0, 3.0, -1.0, 0x0300),
-        (1e20, 3.0, 1e20 - (1e20f64 / 3.0).round_ties_even() * 3.0, 0x0000),
+        (
+            1e20,
+            3.0,
+            1e20 - (1e20f64 / 3.0).round_ties_even() * 3.0,
+            0x0000,
+        ),
         (1e18, 1.0, 0.0, 0x0000),
         (9e18, 1.0, 0.0, 0x0000),
         (0.0, 5.0, 0.0, 0x0000),
@@ -998,13 +1039,13 @@ fn x87_fcomi() {
     // CF=ZF=PF=1). O JIT espelha o interpretador, não o hardware.
     // Ordem dos bytes gravados: [seta, setb, sete, setbe, setp, setae, setne].
     let cases: [(f64, f64, [u8; 7]); 8] = [
-        (2.0, 1.0, [1, 0, 0, 0, 0, 1, 1]), // GT
-        (1.0, 2.0, [0, 1, 0, 1, 0, 0, 1]), // LT
-        (1.5, 1.5, [0, 0, 1, 1, 0, 1, 0]), // EQ
-        (f64::NAN, 1.0, [0, 1, 0, 1, 0, 0, 1]), // NaN = LT no interp
-        (1.0, f64::NAN, [0, 1, 0, 1, 0, 0, 1]), // NaN = LT no interp
-        (-0.0, 0.0, [0, 0, 1, 1, 0, 1, 0]), // -0 == +0
-        (f64::INFINITY, 1.0e308, [1, 0, 0, 0, 0, 1, 1]), // +inf GT
+        (2.0, 1.0, [1, 0, 0, 0, 0, 1, 1]),                         // GT
+        (1.0, 2.0, [0, 1, 0, 1, 0, 0, 1]),                         // LT
+        (1.5, 1.5, [0, 0, 1, 1, 0, 1, 0]),                         // EQ
+        (f64::NAN, 1.0, [0, 1, 0, 1, 0, 0, 1]),                    // NaN = LT no interp
+        (1.0, f64::NAN, [0, 1, 0, 1, 0, 0, 1]),                    // NaN = LT no interp
+        (-0.0, 0.0, [0, 0, 1, 1, 0, 1, 0]),                        // -0 == +0
+        (f64::INFINITY, 1.0e308, [1, 0, 0, 0, 0, 1, 1]),           // +inf GT
         (f64::NEG_INFINITY, f64::INFINITY, [0, 1, 0, 1, 0, 0, 1]), // -inf LT
     ];
     // fld [0x1800] (b) ; fld [0x1808] (a) ; fcomi st(1) ; 7× (setcc, mov [mem],al)
@@ -1046,14 +1087,14 @@ fn x87_fcomi_jcc() {
     // Layout: fld b; fld a; fcomi st(1); jcc +4; xor eax,eax; jmp +5;
     //   mov eax,1; mov [0x1810],al. Tomado: 6 passos; não tomado: 7.
     let cases: [(f64, f64, u8, u8, usize); 8] = [
-        (2.0, 1.0, 0x77, 1, 6), // GT, ja pula
-        (1.0, 2.0, 0x77, 0, 7), // LT, ja não pula
-        (1.0, 2.0, 0x72, 1, 6), // LT, jb pula
-        (2.0, 1.0, 0x72, 0, 7), // GT, jb não pula
-        (1.5, 1.5, 0x74, 1, 6), // EQ, je pula
-        (2.0, 1.0, 0x74, 0, 7), // GT, je não pula
+        (2.0, 1.0, 0x77, 1, 6),      // GT, ja pula
+        (1.0, 2.0, 0x77, 0, 7),      // LT, ja não pula
+        (1.0, 2.0, 0x72, 1, 6),      // LT, jb pula
+        (2.0, 1.0, 0x72, 0, 7),      // GT, jb não pula
+        (1.5, 1.5, 0x74, 1, 6),      // EQ, je pula
+        (2.0, 1.0, 0x74, 0, 7),      // GT, je não pula
         (f64::NAN, 1.0, 0x7A, 0, 7), // NaN, jp NÃO pula (PF=0)
-        (2.0, 1.0, 0x7A, 0, 7), // GT, jp não pula (PF=0)
+        (2.0, 1.0, 0x7A, 0, 7),      // GT, jp não pula (PF=0)
     ];
     for (a, b, jcc, expected, n) in cases {
         let code = [

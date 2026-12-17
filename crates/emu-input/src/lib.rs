@@ -497,7 +497,11 @@ fn push_mouse_edge(edge: MouseEdge) {
 
 /// Drena a fila de eventos de borda, na ordem em que aconteceram.
 pub fn drain_mouse_edges() -> Vec<MouseEdge> {
-    MOUSE_EDGES.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
+    MOUSE_EDGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain(..)
+        .collect()
 }
 
 /// Enfileira os eventos de borda dos botões segurados via `EMU_MOUSE`
@@ -653,7 +657,10 @@ pub fn reset_all() {
     MOUSE_POS_SET.store(false, Ordering::Relaxed);
     DISPLAY_W.store(0, Ordering::Relaxed);
     DISPLAY_H.store(0, Ordering::Relaxed);
-    MOUSE_EDGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    MOUSE_EDGES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     *BUTTONS.lock().unwrap_or_else(|e| e.into_inner()) = [false; BUTTON_COUNT];
     LEFT_X.store(0, Ordering::Relaxed);
     LEFT_Y.store(0, Ordering::Relaxed);

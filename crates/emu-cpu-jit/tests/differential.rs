@@ -99,8 +99,8 @@ fn tradutor_cobre_e_termina_com_ret() {
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.x86_len, 11); // inclui o `inc` (via commit de flags)
-    // Layout novo do `emit_chain`: o `ret` existe no meio e o código
-    // termina com o SETUP do resolvedor (`br x7`).
+                                 // Layout novo do `emit_chain`: o `ret` existe no meio e o código
+                                 // termina com o SETUP do resolvedor (`br x7`).
     assert!(blk.code.contains(&0xD65F_03C0), "ret (X30) do epílogo");
     assert_eq!(*blk.code.last().unwrap(), 0xD61F_00E0); // br x7 (fim do SETUP)
 }
@@ -277,8 +277,8 @@ fn diferencial_setcc_cmov_eflags_entrada() {
     // O `jmp` fecha o primeiro bloco e o `setcc` abre o segundo (caminho
     // do slot 9). O interpretador executa 3 passos (jmp, setcc, mov).
     let conds: [u8; 16] = [
-        0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0x9B, 0x9C, 0x9D,
-        0x9E, 0x9F,
+        0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E,
+        0x9F,
     ];
     // EFLAGS de entrada: 0x000 (tudo zero), 0x084 (SF+PF, o caso do Antz),
     // 0x8C5 (CF+PF+ZF+SF+OF) e 0x801 (CF+OF). Juntos dão verdadeiro e falso
@@ -357,9 +357,9 @@ fn diferencial_jecxz_tomado_e_nao_tomado() {
     let mut regs = Registers::default();
     regs.ecx = 7;
     compare(&code, 3, regs); // ecx≠0: não tomado
-    // ECX escrito no mesmo bloco antes do jecxz: com regalloc (EMU_REGALLOC=1)
-    // o valor vivo está em X20, não no slot 1 — ler do slot dava o salto errado.
-    // mov ecx,0 ; jecxz +5 ; mov eax,1 ; mov eax,2
+                             // ECX escrito no mesmo bloco antes do jecxz: com regalloc (EMU_REGALLOC=1)
+                             // o valor vivo está em X20, não no slot 1 — ler do slot dava o salto errado.
+                             // mov ecx,0 ; jecxz +5 ; mov eax,1 ; mov eax,2
     let code2 = [
         0xB9u8, 0x00, 0x00, 0x00, 0x00, // mov ecx,0
         0xE3, 0x05, // jecxz +5
@@ -369,7 +369,7 @@ fn diferencial_jecxz_tomado_e_nao_tomado() {
     let mut regs = Registers::default();
     regs.ecx = 7;
     compare(&code2, 3, regs); // ecx virou 0 no bloco: tomado
-    // mov ecx,9 ; jecxz +5 ; mov eax,1 ; mov eax,2
+                              // mov ecx,9 ; jecxz +5 ; mov eax,1 ; mov eax,2
     let code3 = [
         0xB9u8, 0x09, 0x00, 0x00, 0x00, // mov ecx,9
         0xE3, 0x05, // jecxz +5
@@ -421,11 +421,10 @@ fn diferencial_rep_movs_stos_lods() {
     // mov esi,0x1100 ; lodsd ;
     // mov esi,0x110B ; mov edi,0x120B ; mov ecx,3 ; std ; rep movsb ; cld
     let code: &[u8] = &[
-        0xBE, 0x00, 0x11, 0x00, 0x00, 0xBF, 0x00, 0x12, 0x00, 0x00, 0xB9, 0x03, 0x00, 0x00,
-        0x00, 0xF3, 0xA5, 0xBF, 0x00, 0x13, 0x00, 0x00, 0xB8, 0xDD, 0xCC, 0xBB, 0xAA, 0xB9,
-        0x02, 0x00, 0x00, 0x00, 0xF3, 0xAB, 0xBE, 0x00, 0x11, 0x00, 0x00, 0xAD, 0xBE, 0x0B,
-        0x11, 0x00, 0x00, 0xBF, 0x0B, 0x12, 0x00, 0x00, 0xB9, 0x03, 0x00, 0x00, 0x00, 0xFD,
-        0xF3, 0xA4, 0xFC,
+        0xBE, 0x00, 0x11, 0x00, 0x00, 0xBF, 0x00, 0x12, 0x00, 0x00, 0xB9, 0x03, 0x00, 0x00, 0x00,
+        0xF3, 0xA5, 0xBF, 0x00, 0x13, 0x00, 0x00, 0xB8, 0xDD, 0xCC, 0xBB, 0xAA, 0xB9, 0x02, 0x00,
+        0x00, 0x00, 0xF3, 0xAB, 0xBE, 0x00, 0x11, 0x00, 0x00, 0xAD, 0xBE, 0x0B, 0x11, 0x00, 0x00,
+        0xBF, 0x0B, 0x12, 0x00, 0x00, 0xB9, 0x03, 0x00, 0x00, 0x00, 0xFD, 0xF3, 0xA4, 0xFC,
     ];
     if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
         return;
@@ -467,7 +466,9 @@ fn diferencial_rep_movs_stos_lods() {
     while jr.eip != ir.eip && steps < 100 {
         let mut buf = [0u8; 64];
         let _ = ja.read(jr.eip, &mut buf);
-        let slice = &buf[..(0x1000 + code.len()).saturating_sub(jr.eip as usize).min(64)];
+        let slice = &buf[..(0x1000 + code.len())
+            .saturating_sub(jr.eip as usize)
+            .min(64)];
         let mut cov = 0u32;
         let mut bo = false;
         let ran = unsafe { jit.try_run(&mut jr, base, slice, &mut cov, &mut bo, 0) }.unwrap();
@@ -479,11 +480,7 @@ fn diferencial_rep_movs_stos_lods() {
     assert_eq!(jr.ecx, ir.ecx, "ecx divergiu");
     assert_eq!(jr.esi, ir.esi, "esi divergiu");
     assert_eq!(jr.edi, ir.edi, "edi divergiu");
-    assert_eq!(
-        jr.eflags & 0x8D5,
-        ir.eflags & 0x8D5,
-        "flags divergiram"
-    );
+    assert_eq!(jr.eflags & 0x8D5, ir.eflags & 0x8D5, "flags divergiram");
     let (mut jb, mut ib) = ([0u8; 0x300], [0u8; 0x300]);
     ja.read(0x1000, &mut jb).unwrap();
     ia.read(0x1000, &mut ib).unwrap();
@@ -501,7 +498,13 @@ fn diferencial_rep_stos_preserva_esi() {
         0x31, 0xC0, // xor eax,eax
         0xF3, 0xAB, // rep stosl
     ];
-    compare_with_mem(&code, 0x1000, 5, &[(0x1100, 0xDEAD_BEEFu32)], Registers::default());
+    compare_with_mem(
+        &code,
+        0x1000,
+        5,
+        &[(0x1100, 0xDEAD_BEEFu32)],
+        Registers::default(),
+    );
 }
 
 #[test]
@@ -609,7 +612,8 @@ fn compare_one_block(code: &[u8], mut regs: Registers) {
     let mut bo = false;
     // Fatia ao tamanho do código: sem isto, os zeros do buffer viram
     // `add [eax],al` (ALU de 8 bits) estendendo o bloco além do teste.
-    let ran = unsafe { jit.try_run(&mut regs, base, &buf[..code.len()], &mut cov, &mut bo, 0) }.unwrap();
+    let ran =
+        unsafe { jit.try_run(&mut regs, base, &buf[..code.len()], &mut cov, &mut bo, 0) }.unwrap();
     assert!(ran, "JIT recusou o bloco");
     let jit_eip = regs.eip;
     // Interp: a partir do estado inicial, executa até atingir o mesmo EIP.
@@ -701,7 +705,12 @@ fn diferencial_condicoes_apos_sub() {
 fn diferencial_condicoes_apos_add() {
     // add eax, ebx ; jcc +1 ; inc ecx
     for op in [0x74u8, 0x75, 0x72, 0x73, 0x78, 0x79, 0x70, 0x71] {
-        for &(a, b) in &[(5u32, 5u32), (3, 7), (0xFFFF_FFFF, 1), (0x8000_0000, 0x8000_0000)] {
+        for &(a, b) in &[
+            (5u32, 5u32),
+            (3, 7),
+            (0xFFFF_FFFF, 1),
+            (0x8000_0000, 0x8000_0000),
+        ] {
             let code = [0x01u8, 0xD8, op, 0x01, 0x41];
             let regs = Registers {
                 eax: a,
@@ -823,13 +832,7 @@ fn jit_traduz_alu16() {
 /// memória (o `compare`/`compare_with_mem` só olham GPRs/flags).
 /// `setup` escreve u32s em 0x1100+; `check_mem` lista os endereços cujos
 /// u32s devem coincidir no fim.
-fn compare_mm_mem(
-    code: &[u8],
-    n: usize,
-    setup: &[(u32, u32)],
-    check_mem: &[u32],
-    regs: Registers,
-) {
+fn compare_mm_mem(code: &[u8], n: usize, setup: &[(u32, u32)], check_mem: &[u32], regs: Registers) {
     if std::env::var("MDG_JIT_EXEC").as_deref() != Ok("1") {
         return;
     }
@@ -873,7 +876,11 @@ fn compare_mm_mem(
     assert_eq!(jr.ecx, ir.ecx, "ecx divergiu");
     assert_eq!(jr.edx, ir.edx, "edx divergiu");
     assert_eq!(jr.ebx, ir.ebx, "ebx divergiu");
-    assert_eq!(jr.mm, ir.mm, "mm divergiu (jit={:?} interp={:?})", jr.mm, ir.mm);
+    assert_eq!(
+        jr.mm, ir.mm,
+        "mm divergiu (jit={:?} interp={:?})",
+        jr.mm, ir.mm
+    );
     for &addr in check_mem {
         let mut bj = [0u8; 4];
         let mut bi = [0u8; 4];
@@ -987,7 +994,15 @@ fn run_mixed_fpu(
         let mut bo = false;
         let slice = &buf[..(end - regs.eip).min(64) as usize];
         let ran = unsafe {
-            jit.try_run_fpu(&mut regs, base, slice, &mut cov, &mut bo, 0, &mut interp.fpu)
+            jit.try_run_fpu(
+                &mut regs,
+                base,
+                slice,
+                &mut cov,
+                &mut bo,
+                0,
+                &mut interp.fpu,
+            )
         }
         .unwrap();
         if !ran || bo {
@@ -1032,7 +1047,8 @@ fn check_transcendental(code: &[u8], setup: &[(u32, f32)], outs: &[u32]) {
         ma.read(addr, &mut mj).unwrap();
         ia.read(addr, &mut mi).unwrap();
         assert_eq!(
-            mj, mi,
+            mj,
+            mi,
             "saída em {addr:#x} divergiu (jit={:?} interp={:?})",
             f32::from_le_bytes(mj),
             f32::from_le_bytes(mi)
@@ -1054,11 +1070,20 @@ fn diferencial_transcendentais() {
     // flds [0x2000]; <op>; fstps [0x2004]
     let one = |op: [u8; 2]| {
         [
-            0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, op[0], op[1], 0xD9, 0x1D, 0x04, 0x20, 0x00,
-            0x00,
+            0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, op[0], op[1], 0xD9, 0x1D, 0x04, 0x20, 0x00, 0x00,
         ]
     };
-    let vals: [f32; 9] = [0.5, 1.0, -1.0, 0.0, 2.0, std::f32::consts::PI, 100.0, 1e-6, -123.456];
+    let vals: [f32; 9] = [
+        0.5,
+        1.0,
+        -1.0,
+        0.0,
+        2.0,
+        std::f32::consts::PI,
+        100.0,
+        1e-6,
+        -123.456,
+    ];
     for &x in &vals {
         check_transcendental(&one([0xD9, 0xFE]), &[(0x2000, x)], &[0x2004]); // fsin
         check_transcendental(&one([0xD9, 0xFF]), &[(0x2000, x)], &[0x2004]); // fcos
@@ -1088,8 +1113,8 @@ fn diferencial_transcendentais() {
     // flds [0x2000]; flds [0x2004]; <op>; fstps [0x2008]
     let two = |op: [u8; 2]| {
         [
-            0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, 0xD9, 0x05, 0x04, 0x20, 0x00, 0x00, op[0],
-            op[1], 0xD9, 0x1D, 0x08, 0x20, 0x00, 0x00,
+            0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, 0xD9, 0x05, 0x04, 0x20, 0x00, 0x00, op[0], op[1],
+            0xD9, 0x1D, 0x08, 0x20, 0x00, 0x00,
         ]
     };
     for &(a, b) in &[
@@ -1100,16 +1125,9 @@ fn diferencial_transcendentais() {
         (100.0, -3.0),
         (0.5, 2.0),
     ] {
-        check_transcendental(
-            &two([0xD9, 0xF3]),
-            &[(0x2000, a), (0x2004, b)],
-            &[0x2008],
-        ); // fpatan
-        check_transcendental(
-            &two([0xD9, 0xF1]),
-            &[(0x2000, a), (0x2004, b)],
-            &[0x2008],
-        ); // fyl2x
+        check_transcendental(&two([0xD9, 0xF3]), &[(0x2000, a), (0x2004, b)], &[0x2008]); // fpatan
+        check_transcendental(&two([0xD9, 0xF1]), &[(0x2000, a), (0x2004, b)], &[0x2008]);
+        // fyl2x
     }
     for &(x, e) in &[
         (2.0f32, 3.0f32),
@@ -1119,11 +1137,8 @@ fn diferencial_transcendentais() {
         (1.0, -10.0),
         (0.25, 0.0),
     ] {
-        check_transcendental(
-            &two([0xD9, 0xFD]),
-            &[(0x2000, x), (0x2004, e)],
-            &[0x2008],
-        ); // fscale
+        check_transcendental(&two([0xD9, 0xFD]), &[(0x2000, x), (0x2004, e)], &[0x2008]);
+        // fscale
     }
 }
 
@@ -1173,7 +1188,9 @@ fn compare_with_mem(code: &[u8], at: u32, n: usize, setup: &[(u32, u32)], regs: 
         let mut covered = 0u32;
         let base = ja.base() as *mut u8;
         let mut bo = false;
-        let slice = &buf[..(at as usize + code.len()).saturating_sub(jr.eip as usize).min(64)];
+        let slice = &buf[..(at as usize + code.len())
+            .saturating_sub(jr.eip as usize)
+            .min(64)];
         let ran = unsafe { jit.try_run(&mut jr, base, slice, &mut covered, &mut bo, 0) }.unwrap();
         if !ran {
             break;
@@ -1237,7 +1254,8 @@ fn diferencial_mov_index_scale8() {
     let mut cov = 0u32;
     let mut bo = false;
     unsafe {
-        jit.try_run(&mut jr, base, &buf[..code.len()], &mut cov, &mut bo, 0).unwrap();
+        jit.try_run(&mut jr, base, &buf[..code.len()], &mut cov, &mut bo, 0)
+            .unwrap();
     }
     assert_eq!(
         jr.edx, ir.edx,
@@ -1281,9 +1299,13 @@ fn diferencial_guarda_de_fault_empacotada_retoma_no_eip_exato() {
     let mut cov = 0u32;
     let mut bo = false;
     let ran = unsafe {
-        jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0).unwrap()
+        jit.try_run(&mut jr, base, &buf, &mut cov, &mut bo, 0)
+            .unwrap()
     };
-    assert!(!ran, "o bloco com acesso inválido não deve executar até o fim");
+    assert!(
+        !ran,
+        "o bloco com acesso inválido não deve executar até o fim"
+    );
     assert!(bo, "o acesso inválido deve devolver bailout");
     assert_eq!(cov, 1, "só o 1º mov executou antes do fault");
     assert_eq!(jr.eip, 0x1005, "retoma na instrução que faltou (pos 5)");
@@ -1336,7 +1358,9 @@ fn compare_stack(code: &[u8], n: usize, regs: Registers, initial: &[(u32, u32)])
         let mut cov = 0u32;
         let mut bo = false;
         let base = ja.base() as *mut u8;
-        let slice = &buf[..(0x1000 + code.len()).saturating_sub(jr.eip as usize).min(64)];
+        let slice = &buf[..(0x1000 + code.len())
+            .saturating_sub(jr.eip as usize)
+            .min(64)];
         if !unsafe { jit.try_run(&mut jr, base, slice, &mut cov, &mut bo, 0) }.unwrap() {
             break;
         }
@@ -1541,7 +1565,11 @@ fn diferencial_fpatan_misto_jit_interp() {
         0xD9, 0x1D, 0x0C, 0x20, 0x00, 0x00, // fstps [0x200c]
         0x01, 0xD8, // add eax, ebx
     ];
-    let setup = [(0x2000u32, 829.38f32), (0x2004, 829.38f32), (0x2008, 57.295776f32)];
+    let setup = [
+        (0x2000u32, 829.38f32),
+        (0x2004, 829.38f32),
+        (0x2008, 57.295776f32),
+    ];
     // Esperado: interpretador puro.
     let mut ia = emu_mem::GuestArena::reserve().unwrap();
     ia.map_region(0x1000, 0x2000, 7).unwrap();
@@ -1564,10 +1592,18 @@ fn diferencial_fpatan_misto_jit_interp() {
     let (mr, mit, mut ma) = run_mixed(code, &setup);
     let mut mbuf = [0u8; 4];
     ma.read(0x200c, &mut mbuf).unwrap();
-    assert_eq!(mr.eax, ir.eax, "eax divergiu (jit={} interp={})", mr.eax, ir.eax);
+    assert_eq!(
+        mr.eax, ir.eax,
+        "eax divergiu (jit={} interp={})",
+        mr.eax, ir.eax
+    );
     assert_eq!(mr.eip, ir.eip, "eip divergiu");
     assert_eq!(mit.fpu.top, interp.fpu.top, "top da FPU divergiu");
-    assert_eq!(mbuf, ebuf, "ângulo divergiu (misto={:?} interp={:?})", mbuf, ebuf);
+    assert_eq!(
+        mbuf, ebuf,
+        "ângulo divergiu (misto={:?} interp={:?})",
+        mbuf, ebuf
+    );
     assert!(
         (f32::from_le_bytes(ebuf) - 45.0f32).abs() < 1e-3,
         "ângulo={} (esperado 45.0)",
@@ -1630,7 +1666,13 @@ fn diferencial_shift16_mem() {
         0x66u8, 0xD1, 0x25, 0x00, 0x11, 0x00, 0x00, // shl word [0x1100],1
         0xA1, 0x00, 0x11, 0x00, 0x00, // mov eax,[0x1100]
     ];
-    compare_with_mem(&code, 0x1000, 2, &[(0x1100, 0x0000_4000)], Registers::default());
+    compare_with_mem(
+        &code,
+        0x1000,
+        2,
+        &[(0x1100, 0x0000_4000)],
+        Registers::default(),
+    );
 }
 
 #[test]
@@ -1677,7 +1719,13 @@ fn diferencial_shift_por_cl() {
         0x66, 0xD3, 0x25, 0x00, 0x11, 0x00, 0x00, // shl word [0x1100],cl
         0xA1, 0x00, 0x11, 0x00, 0x00, // mov eax,[0x1100]
     ];
-    compare_with_mem(&code, 0x1000, 3, &[(0x1100, 0x0000_1000)], Registers::default());
+    compare_with_mem(
+        &code,
+        0x1000,
+        3,
+        &[(0x1100, 0x0000_1000)],
+        Registers::default(),
+    );
 }
 
 #[test]
@@ -2062,7 +2110,13 @@ fn diferencial_shift_mem_destino() {
         0xD1u8, 0x25, 0x00, 0x11, 0x00, 0x00, // shl dword [0x1100],1
         0xA1, 0x00, 0x11, 0x00, 0x00, // mov eax,[0x1100]
     ];
-    compare_with_mem(&code, 0x1000, 2, &[(0x1100, 0x4000_0000)], Registers::default());
+    compare_with_mem(
+        &code,
+        0x1000,
+        2,
+        &[(0x1100, 0x4000_0000)],
+        Registers::default(),
+    );
 }
 
 #[test]
@@ -2135,7 +2189,13 @@ fn diferencial_alu_mem_fonte_and() {
         0xB8u8, 0x00, 0xFF, 0x00, 0xFF, // mov eax,0xFF00FF00
         0x23, 0x05, 0x00, 0x11, 0x00, 0x00, // and eax,[0x1100]
     ];
-    compare_with_mem(&code, 0x1000, 2, &[(0x1100, 0x0F0F_0F0F)], Registers::default());
+    compare_with_mem(
+        &code,
+        0x1000,
+        2,
+        &[(0x1100, 0x0F0F_0F0F)],
+        Registers::default(),
+    );
 }
 
 #[test]
@@ -2484,9 +2544,21 @@ fn diferencial_mov8_mov16_mem() {
         unsafe { jit.try_run(&mut jr, base, &buf[..code.len()], &mut cov, &mut bo, 0) }.unwrap();
     assert!(ran, "JIT recusou o bloco mov8/mov16");
     assert_eq!(cov, 6, "o bloco deveria cobrir 6 instruções");
-    assert_eq!(jr.eax, ir.eax, "eax: jit={:#x} interp={:#x}", jr.eax, ir.eax);
-    assert_eq!(jr.ebx, ir.ebx, "ebx: jit={:#x} interp={:#x}", jr.ebx, ir.ebx);
-    assert_eq!(jr.edx, ir.edx, "edx: jit={:#x} interp={:#x}", jr.edx, ir.edx);
+    assert_eq!(
+        jr.eax, ir.eax,
+        "eax: jit={:#x} interp={:#x}",
+        jr.eax, ir.eax
+    );
+    assert_eq!(
+        jr.ebx, ir.ebx,
+        "ebx: jit={:#x} interp={:#x}",
+        jr.ebx, ir.ebx
+    );
+    assert_eq!(
+        jr.edx, ir.edx,
+        "edx: jit={:#x} interp={:#x}",
+        jr.edx, ir.edx
+    );
     let mut b = [0u8; 1];
     ja.read(0x3001, &mut b).unwrap();
     let mut ib = [0u8; 1];
@@ -2498,7 +2570,11 @@ fn diferencial_mov8_mov16_mem() {
     let mut iw = [0u8; 2];
     ia.read(0x3004, &mut iw).unwrap();
     assert_eq!(w, iw, "[0x3004..0x3005] divergiu");
-    assert_eq!(w, [0xEF, 0xBE], "[0x3004] deveria ser EF BE (little-endian)");
+    assert_eq!(
+        w,
+        [0xEF, 0xBE],
+        "[0x3004] deveria ser EF BE (little-endian)"
+    );
 }
 
 // ---- ALU 8/16 bits (fix 2.1) -------------------------------------------
@@ -2672,12 +2748,19 @@ fn diferencial_alu8_mem() {
     let bytes = &buf[..code.len()];
     let mut cov = 0u32;
     let mut bo = false;
-    let ran =
-        unsafe { jit.try_run(&mut jr, base, bytes, &mut cov, &mut bo, 0) }.unwrap();
+    let ran = unsafe { jit.try_run(&mut jr, base, bytes, &mut cov, &mut bo, 0) }.unwrap();
     assert!(ran, "JIT recusou o bloco alu8/mem");
     assert_eq!(cov, 5, "o bloco deveria cobrir 5 instruções");
-    assert_eq!(jr.eax, ir.eax, "eax: jit={:#x} interp={:#x}", jr.eax, ir.eax);
-    assert_eq!(jr.ebx, ir.ebx, "ebx: jit={:#x} interp={:#x}", jr.ebx, ir.ebx);
+    assert_eq!(
+        jr.eax, ir.eax,
+        "eax: jit={:#x} interp={:#x}",
+        jr.eax, ir.eax
+    );
+    assert_eq!(
+        jr.ebx, ir.ebx,
+        "ebx: jit={:#x} interp={:#x}",
+        jr.ebx, ir.ebx
+    );
     assert_eq!(
         jr.eflags & 0x8D5,
         ir.eflags & 0x8D5,
@@ -2689,7 +2772,6 @@ fn diferencial_alu8_mem() {
     ja.read(0x3001, &mut b).unwrap();
     assert_eq!(b[0], 0x00, "[0x3001] deveria ser 0x00");
 }
-
 
 /// Fix 2.2 — materialização de NZCV no `jcc` a partir dos metadados do
 /// último flag-setter (ADD/SUB/LOGIC de qualquer tamanho).
@@ -2923,8 +3005,6 @@ fn diferencial_jcc_test_v_residual() {
     compare_one_block(&code_g, Registers::default());
 }
 
-
-
 #[test]
 fn diferencial_transcendentais_pilha_cheia() {
     // Transcendentais com a pilha x87 PRÉ-CARREGADA (3 valores vivos):
@@ -2970,8 +3050,8 @@ fn diferencial_transcendentais_pilha_cheia() {
     check_transcendental(&code, &setup, &[0x200c, 0x2010, 0x2014, 0x2018]);
     // fsincos com pilha cheia: st(0)=cos(c), st(1)=sin(c), st(2)=b, st(3)=a.
     let code = [
-        0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, 0xD9, 0x05, 0x04, 0x20, 0x00, 0x00,
-        0xD9, 0x05, 0x08, 0x20, 0x00, 0x00, 0xD9, 0xFB, // fsincos
+        0xD9, 0x05, 0x00, 0x20, 0x00, 0x00, 0xD9, 0x05, 0x04, 0x20, 0x00, 0x00, 0xD9, 0x05, 0x08,
+        0x20, 0x00, 0x00, 0xD9, 0xFB, // fsincos
         0xD9, 0x1D, 0x0C, 0x20, 0x00, 0x00, // fstps [0x200c] (cos c)
         0xD9, 0x1D, 0x10, 0x20, 0x00, 0x00, // fstps [0x2010] (sin c)
         0xD9, 0x1D, 0x14, 0x20, 0x00, 0x00, // fstps [0x2014] (b)
