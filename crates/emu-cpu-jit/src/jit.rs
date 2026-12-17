@@ -3560,9 +3560,12 @@ impl Drop for Jit {
 /// o código gerado leia sem escrever antes PRECISA entrar nela (o
 /// `EMU_JIT_VERIFY` + os testes diferenciais são a rede de segurança).
 fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
-    // SAFETY: `u32` não tem bit pattern inválido, então `assume_init`
-    // sobre o array não-inicializado é válido; cada slot é escrito
+    // SAFETY: `u32` não tem bit pattern inválido; cada slot é escrito
     // abaixo ou coberto pela auditoria acima antes de qualquer leitura.
+    // O allow é deliberado (hot path de despacho; zerar 132 slots por
+    // despacho é custo medível no celular) — a auditoria de slots
+    // acima é o contrato, vigiado por EMU_JIT_VERIFY + diferenciais.
+    #[allow(clippy::uninit_assumed_init)]
     let mut a: [u32; REGARRAY_LEN] = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
     // Os 23 slots que precisam começar em 0 (o LLVM os empacota em
     // ~7 insns: STP p/ (13,14) e (45,46), STR p/ 10/20/47/98/103, STR XZR
