@@ -1338,13 +1338,49 @@ fn submit_texture_upload_region(
     // Compacta linhas × fatias: o backend recebe `extent_depth` fatias
     // de `rh` linhas com `row_pitch = rw * bpp`.
     let row_bytes = (rw as usize).saturating_mul(bpp as usize);
-    let mut buf = vec![
-        0u8;
-        row_bytes
+    let total = row_bytes
             .saturating_mul(rh as usize)
-            .saturating_mul(rd as usize)
-    ];
+        .saturating_mul(rd as usize);
     let slice_pitch = src_pitch.saturating_mul(mh);
+    // Zero-copy (Fase 4, ACHADO-051): região já contígua na memória do
+    // guest (linha cheia, sem padding, fatias coladas) vai direto como
+    // fatia emprestada — sem alocar nem copiar p/ um Vec intermediário.
+    let contiguous = x0 == 0
+        && y0 == 0
+        && src_pitch as usize == row_bytes
+        && rh == mh
+        && (rd <= 1 || slice_pitch as usize == row_bytes * rh as usize);
+    if contiguous {
+        let src = src_bits.wrapping_add(z0.saturating_mul(slice_pitch));
+        if let Ok(data) = m.mem.slice(src, total) {
+            if let Some(gpu) = m.gpu.as_mut() {
+                let _ = gpu.update_texture_ref(
+                    GpuResource(gpu_id),
+                    level,
+                    (x0, y0),
+                    Extent2D {
+                        width: rw,
+                        height: rh,
+                    },
+                    data,
+                    rw.saturating_mul(bpp),
+                    layer,
+                    z0,
+                    rd,
+                );
+                m.counters.tex_uploads += 1;
+                m.counters.upload_zero_copy += 1;
+                m.counters.upload_zero_copy_bytes += total as u64;
+            }
+            return;
+        }
+        // Fatia inválida: cai p/ o caminho com cópia (que falha igual).
+    }
+    // Não contígua: compacta no scratch reutilizável da Machine (sem
+    // alocação por upload depois do primeiro; capacidade capada).
+    let mut buf = std::mem::take(&mut m.upload_scratch);
+    buf.clear();
+    buf.resize(total, 0);
     for z in 0..rd as usize {
         for row in 0..rh as usize {
             let src = src_bits
@@ -1353,26 +1389,31 @@ fn submit_texture_upload_region(
                 .wrapping_add(x0.saturating_mul(bpp));
             let dst = (z * rh as usize + row) * row_bytes;
             if m.mem.read(src, &mut buf[dst..dst + row_bytes]).is_err() {
+                m.upload_scratch = buf;
                 return;
             }
         }
     }
     if let Some(gpu) = m.gpu.as_mut() {
-        let _ = gpu.submit(GpuCommand::UpdateTexture {
-            texture: GpuResource(gpu_id),
-            mip: level,
-            offset: (x0, y0),
-            extent: Extent2D {
+        let _ = gpu.update_texture_ref(
+            GpuResource(gpu_id),
+            level,
+            (x0, y0),
+            Extent2D {
                 width: rw,
                 height: rh,
             },
-            data: buf,
-            row_pitch: rw.saturating_mul(bpp),
+            &buf,
+            rw.saturating_mul(bpp),
             layer,
-            offset_z: z0,
-            extent_depth: rd,
-        });
+            z0,
+            rd,
+        );
         m.counters.tex_uploads += 1;
+    }
+    // Devolve o scratch, mas não retém capacidade gigante p/ sempre.
+    if buf.capacity() <= 16 * 1024 * 1024 {
+        m.upload_scratch = buf;
     }
 }
 
@@ -2636,9 +2677,8 @@ struct DiBufferState {
     overflowed: bool,
 }
 
-static DI_BUFFERS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<Address, DiBufferState>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static DI_BUFFERS: std::sync::LazyLock<std::sync::Mutex<HashMap<Address, DiBufferState>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Contador global de sequência dos eventos com buffer (Wine: global por
 /// objeto `dinput`, começa em 1).
@@ -3532,7 +3572,7 @@ fn idirect_input8(
             } else {
                 Ok((DIERR_UNSUPPORTED, 2))
             }
-        },
+        }
         // Initialize(hinst, dwVersion) — 2 args. Guarda o hinst em
         // `data[4]` e a versão em `data[5]`; a versão tem que ser
         // `DIRECTINPUT_VERSION` (0x0800), senão `DIERR_INVALIDPARAM`.
@@ -3544,7 +3584,7 @@ fn idirect_input8(
             } else {
                 Ok((DIERR_INVALIDPARAM, 2))
             }
-        },
+        }
         // FindDevice(rguid, pszName, pguidInstance) — 3 args. Procura por
         // GUID (se `rguid != NULL`) ou por nome (`pszName`,
         // case-insensitive: "Keyboard"/"Mouse"/"Gamepad"); escreve o
@@ -3941,7 +3981,7 @@ fn idirect_input_device8(
             } else {
                 Ok((DIERR_UNSUPPORTED, 2))
             }
-        },
+        }
         // Initialize(hinst, dwVersion, rguid) — 3 args. Guarda o hinst em
         // `data[7]`; a versão tem que ser `DIRECTINPUT_VERSION` (0x0800),
         // senão `DIERR_INVALIDPARAM`.
@@ -4644,9 +4684,7 @@ fn dsbuf_decode_and_push(
     let decoded: Vec<i16> = match bits {
         16 => raw
             .chunks_exact(2 * ch)
-            .flat_map(|f| {
-                (0..ch).map(move |c| i16::from_le_bytes([f[c * 2], f[c * 2 + 1]]))
-            })
+            .flat_map(|f| (0..ch).map(move |c| i16::from_le_bytes([f[c * 2], f[c * 2 + 1]])))
             .collect(),
         8 => raw
             .chunks_exact(ch)
@@ -5679,7 +5717,9 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
                 .com
                 .objects
                 .iter()
-                .find(|o| o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == this)
+                .find(|o| {
+                    o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == this
+                })
                 .map(|o| o.this)
             {
                 if let Some(o) = m.com.objects.iter_mut().find(|o| o.this == existing) {
@@ -6799,15 +6839,16 @@ fn vb_upload_to_gpu_range(m: &mut Machine, vb: Address, off: u32, size: u32) {
         ((off as u64 + size as u64).min(len as u64)) as usize
     };
     if has_gpu && base != 0 && end > start {
-        let mut data = vec![0u8; end - start];
-        let _ = m.mem.read(base + start as u32, &mut data);
+        // Zero-copy (Fase 4): fatia direta da memória do guest; o
+        // backend consome antes de retornar. Antes: `vec![0u8]` +
+        // cópia guest→Vec + cópia Vec→host-visible a cada Unlock.
+        if let Ok(data) = m.mem.slice(base + start as u32, end - start) {
         if let Some(backend) = m.gpu.as_mut() {
-            let _ = backend.submit(GpuCommand::UpdateBuffer {
-                buffer: GpuResource(gpu),
-                offset: start as u64,
-                data,
-            });
+                let _ = backend.update_buffer_ref(GpuResource(gpu), start as u64, data);
             m.counters.draw_update_buf += 1;
+                m.counters.upload_zero_copy += 1;
+                m.counters.upload_zero_copy_bytes += (end - start) as u64;
+            }
         }
     }
 }
@@ -7789,7 +7830,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 submit_texture_upload(m, dst, 0, None);
             }
             Ok((0, 2))
-        },
+        }
         // GetFrontBuffer(pDestSurface). O engine (RenderWare) usa como *getter*:
         // passa o endereço de uma global e depois libera o que ficou lá.
         // Copia de verdade o front buffer (último frame apresentado, via
@@ -8003,7 +8044,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 xform_store(m, slot, mat_mul(&cur, &mat), state);
             }
             Ok((0, 2))
-        },
+        }
         // SetViewport(pViewport): guarda o viewport (D3DVIEWPORT8: X, Y,
         // Width, Height, MinZ, MaxZ — 24 bytes). Antes era stub puro, e
         // o `GetViewport` também — o jogo (RenderWare) lia o viewport de
@@ -9711,7 +9752,12 @@ fn emit_draw_resolved(
     // filtro pedido — POINT nos fundos 2D evita a costura de tile que
     // o LINEAR fixo produzia (bleeding com WRAP na borda).
     let sampler_state = with_dev_state(m, device, |st| {
-        let g = |ty: u32| st.tss.get(&(0, ty)).copied().unwrap_or_else(|| tss_default(ty));
+        let g = |ty: u32| {
+            st.tss
+                .get(&(0, ty))
+                .copied()
+                .unwrap_or_else(|| tss_default(ty))
+        };
         (g(16) & 0xFF) | ((g(17) & 0xFF) << 8) | ((g(13) & 0xFF) << 16) | ((g(14) & 0xFF) << 24)
     });
     let cmd = GpuCommand::Draw {
@@ -10738,8 +10784,8 @@ fn emit_draw_up(
         m.counters.draw_up_drop += 1;
         return;
     }
-    let mut data = vec![0u8; nbytes as usize];
-    if m.mem.read(p_vertex_data, &mut data).is_err() {
+    // Zero-copy (Fase 4): valida a fatia do guest e sobe direto dela.
+    if m.mem.slice(p_vertex_data, nbytes as usize).is_err() {
         m.counters.draw_up_drop += 1;
         return;
     }
@@ -10748,11 +10794,12 @@ fn emit_draw_up(
         return;
     };
     if let Some(gpu) = m.gpu.as_mut() {
-        let _ = gpu.submit(GpuCommand::UpdateBuffer {
-            buffer: vb,
-            offset: 0,
-            data,
-        });
+        // SAFETY do empréstimo: `mem` e `gpu` são campos disjuntos da
+        // Machine; a fatia vive só durante a chamada síncrona.
+        let data = m.mem.slice(p_vertex_data, nbytes as usize).unwrap_or(&[]);
+        let _ = gpu.update_buffer_ref(vb, 0, data);
+        m.counters.upload_zero_copy += 1;
+        m.counters.upload_zero_copy_bytes += nbytes;
     } else {
         m.counters.draw_drop_no_gpu += 1;
         return;
@@ -10773,8 +10820,7 @@ fn emit_draw_up(
             m.counters.draw_up_drop += 1;
             return;
         }
-        let mut idata = vec![0u8; ibytes as usize];
-        if m.mem.read(p_index_data, &mut idata).is_err() {
+        if m.mem.slice(p_index_data, ibytes as usize).is_err() {
             m.counters.draw_up_drop += 1;
             return;
         }
@@ -10783,11 +10829,10 @@ fn emit_draw_up(
             return;
         };
         if let Some(gpu) = m.gpu.as_mut() {
-            let _ = gpu.submit(GpuCommand::UpdateBuffer {
-                buffer: ib,
-                offset: 0,
-                data: idata,
-            });
+            let idata = m.mem.slice(p_index_data, ibytes as usize).unwrap_or(&[]);
+            let _ = gpu.update_buffer_ref(ib, 0, idata);
+            m.counters.upload_zero_copy += 1;
+            m.counters.upload_zero_copy_bytes += ibytes;
         } else {
             m.counters.draw_drop_no_gpu += 1;
             return;

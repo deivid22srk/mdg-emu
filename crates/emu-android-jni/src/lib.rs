@@ -1105,6 +1105,38 @@ fn resolve_exe(path: &str) -> Option<String> {
 /// pelo app (`nativeSetIsoWorkDir`, o `filesDir`), `EMU_ISO_WORK_DIR` ou
 /// o temp do sistema — os saves sobrevivem entre execuções e o `.iso`
 /// nunca é tocado.
+/// Base gravável do app: o `filesDir` definido por
+/// `nativeSetIsoWorkDir`, `EMU_ISO_WORK_DIR` ou o temp do sistema.
+fn writable_base_dir() -> std::path::PathBuf {
+    STATE
+        .iso_work_dir
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var("EMU_ISO_WORK_DIR")
+                .ok()
+                .map(std::path::PathBuf::from)
+        })
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Pipeline cache persistente no diretório gravável do app (Fase 4,
+/// ACHADO-029: estava `None` — cada boot recompilava os pipelines).
+/// `EMU_PIPELINE_CACHE` (se presente no processo) ainda manda.
+fn pipeline_cache_path() -> Option<String> {
+    if std::env::var_os("EMU_PIPELINE_CACHE").is_some() {
+        return emu_gpu::default_pipeline_cache_path();
+    }
+    Some(
+        writable_base_dir()
+            .join("pipeline_cache.bin")
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
 fn iso_work_dir(iso_path: &str) -> std::path::PathBuf {
     let stem = std::path::Path::new(iso_path)
         .file_stem()
@@ -1120,18 +1152,7 @@ fn iso_work_dir(iso_path: &str) -> std::path::PathBuf {
             }
         })
         .collect();
-    let base = STATE
-        .iso_work_dir
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var("EMU_ISO_WORK_DIR")
-                .ok()
-                .map(std::path::PathBuf::from)
-        })
-        .unwrap_or_else(std::env::temp_dir);
+    let base = writable_base_dir();
     let dir = base.join(format!("mdgemu-{safe}-work"));
     let _ = std::fs::create_dir_all(&dir);
     dir
@@ -1276,7 +1297,7 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
                 width: display_w,
                 height: display_h,
                 driver_path: requested_driver.clone(),
-                pipeline_cache_path: None,
+                pipeline_cache_path: pipeline_cache_path(),
             };
             match emu_gpu::VulkanGpu::new(cfg) {
                 Ok(mut gpu) => {

@@ -134,7 +134,7 @@ fn cmd_vulkan_smoke(args: &[String]) -> Result<(), emu_api::EmuError> {
         width: w,
         height: h,
         driver_path: None,
-        pipeline_cache_path: None,
+        pipeline_cache_path: emu_gpu::default_pipeline_cache_path(),
     })?;
     println!("dispositivo: {}", gpu.init()?);
     println!("extensão: {:?}", gpu.extent());
@@ -179,7 +179,7 @@ fn cmd_headless_frame(args: &[String]) -> Result<(), emu_api::EmuError> {
         width: 320,
         height: 200,
         driver_path: None,
-        pipeline_cache_path: None,
+        pipeline_cache_path: emu_gpu::default_pipeline_cache_path(),
     })?;
     println!("dispositivo: {}", gpu.init()?);
     gpu.clear_and_present(ClearColor {
@@ -834,7 +834,7 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                     width: w,
                     height: h,
                     driver_path: None,
-                    pipeline_cache_path: None,
+                    pipeline_cache_path: emu_gpu::default_pipeline_cache_path(),
                 }) {
                     Ok(mut gpu) => {
                         match gpu.init() {
@@ -861,7 +861,7 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
             width: w,
             height: h,
             driver_path: None,
-            pipeline_cache_path: None,
+            pipeline_cache_path: emu_gpu::default_pipeline_cache_path(),
         }) {
             Ok(mut gpu) => match gpu.init() {
                 Ok(name) => {
@@ -1020,6 +1020,7 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         Ok(emu_api::cpu::StepResult::Exit(code)) => {
             println!("\ncódigo de saída: {code}");
             if code != 0 {
+                drop(machine);
                 std::process::exit(code as i32);
             }
         }
@@ -1028,10 +1029,12 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                 "instrução não implementada ({len} bytes: {:02x?}) eip={:#x}",
                 bytes, machine.fault_eip
             );
+            drop(machine);
             std::process::exit(3);
         }
         Ok(other) => {
             eprintln!("parou: {other:?}");
+            drop(machine);
             std::process::exit(4);
         }
         Err(e) => {
@@ -1065,6 +1068,7 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
                     eprintln!("  [{a:#010x}] = {v:#010x}");
                 }
             }
+            drop(machine);
             std::process::exit(5);
         }
     }

@@ -266,6 +266,55 @@ pub trait GpuBackend {
     /// Enfileira um comando.
     fn submit(&mut self, cmd: GpuCommand) -> EmuResult<()>;
 
+    /// Upload de buffer a partir de uma fatia emprestada (Fase 4,
+    /// ACHADO-051): o produtor passa direto a memória do guest, sem
+    /// alocar um `Vec` nem copiar duas vezes (guest→Vec→staging).
+    /// Contrato: o backend consome `data` **antes de retornar** (o
+    /// submit de upload é síncrono — ver `VulkanGpu::submit`); guardar
+    /// a fatia para depois quebra o contrato. O default materializa o
+    /// comando dono (backends de teste que gravam comandos).
+    fn update_buffer_ref(
+        &mut self,
+        buffer: GpuResource,
+        offset: u64,
+        data: &[u8],
+    ) -> EmuResult<()> {
+        self.submit(GpuCommand::UpdateBuffer {
+            buffer,
+            offset,
+            data: data.to_vec(),
+        })
+    }
+
+    /// Upload de textura a partir de uma fatia emprestada — mesmo
+    /// contrato síncrono de [`Self::update_buffer_ref`]. Os parâmetros
+    /// são os de `GpuCommand::UpdateTexture`.
+    #[allow(clippy::too_many_arguments)]
+    fn update_texture_ref(
+        &mut self,
+        texture: GpuResource,
+        mip: u32,
+        offset: (u32, u32),
+        extent: Extent2D,
+        data: &[u8],
+        row_pitch: u32,
+        layer: u32,
+        offset_z: u32,
+        extent_depth: u32,
+    ) -> EmuResult<()> {
+        self.submit(GpuCommand::UpdateTexture {
+            texture,
+            mip,
+            offset,
+            extent,
+            data: data.to_vec(),
+            row_pitch,
+            layer,
+            offset_z,
+            extent_depth,
+        })
+    }
+
     /// Status do Present com superfície (só Vulkan com surface): contadores
     /// de presents ok/erros por estágio e o último erro. `None` quando não
     /// há superfície (headless / backend nulo). O `eprintln` do Rust não

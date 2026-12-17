@@ -15,4 +15,6 @@ pub mod spirv;
 pub mod vulkan;
 
 pub use null::NullGpu;
-pub use vulkan::{DeviceCapabilities, SurfaceKind, VulkanConfig, VulkanGpu};
+pub use vulkan::{
+    default_pipeline_cache_path, DeviceCapabilities, SurfaceKind, VulkanConfig, VulkanGpu,
+};
