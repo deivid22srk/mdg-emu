@@ -7,9 +7,17 @@
 //! asserções estão numa só função, sequencial, com `reset_all()` no início
 //! e no fim (mesmo padrão do `dinput_buffered.rs`).
 
+/// Os testes compartilham statics globais do HLE (DI_PROPS_*,
+/// DI_DATA_FORMATS, ACQUIRED_DEVS) keyeadas por endereços de guest que
+/// COLIDEM entre testes (todo teste monta a mesma máquina) — sem
+/// serializar, um teste vê props/fila de outro (corrida que quebrou o CI
+/// 50010038799). Guard adquirido em cada teste.
+static DI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
 use emu_input::{reset_all, set_key};
+
 
 const SCRATCH: u32 = 0x1000_0000;
 const STACK_TOP: u32 = 0x0020_0000;
@@ -182,6 +190,7 @@ fn get_range(m: &mut emu_core::Machine, this: u32) -> (u32, i32, i32) {
 
 #[test]
 fn dinput_ff_escape_senddata_actionmap_initialize() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     reset_all();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);

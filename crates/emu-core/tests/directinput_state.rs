@@ -9,8 +9,16 @@
 //! de x86 escrito na memória do guest (o interpretador o executa via
 //! `call_guest`).
 
+/// Os testes compartilham statics globais do HLE (DI_PROPS_*,
+/// DI_DATA_FORMATS, ACQUIRED_DEVS) keyeadas por endereços de guest que
+/// COLIDEM entre testes (todo teste monta a mesma máquina) — sem
+/// serializar, um teste vê props/fila de outro (corrida que quebrou o CI
+/// 50010038799). Guard adquirido em cada teste.
+static DI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
+
 
 const SCRATCH: u32 = 0x1000_0000;
 const STACK_TOP: u32 = 0x0020_0000;
@@ -206,6 +214,7 @@ fn set_property(m: &mut emu_core::Machine, this: u32, guid: u32) -> (u32, u32) {
 
 #[test]
 fn get_device_status_known_guid_ok_unknown_not_found() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     for (guid, want) in [
         (&GUID_SYS_KEYBOARD, 0u32),
@@ -222,6 +231,7 @@ fn get_device_status_known_guid_ok_unknown_not_found() {
 
 #[test]
 fn find_device_by_guid_and_by_name() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     // Por GUID.
     m.memory_write_buf(GUID_ADDR, &GUID_SYS_KEYBOARD).unwrap();
@@ -247,6 +257,7 @@ fn find_device_by_guid_and_by_name() {
 
 #[test]
 fn enum_devices_by_semantics_enumerates_three() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let args: [u32; 8] = [0x1234, CB_ADDR, 0, 0, 0, 0, 0, 0];
     let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirectInput8", 9, 0, &args).unwrap();
@@ -256,6 +267,7 @@ fn enum_devices_by_semantics_enumerates_three() {
 
 #[test]
 fn enum_objects_mouse_all_axes_and_buttons() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_MOUSE);
     let args: [u32; 8] = [CB_ADDR, 0x1234, 0, 0, 0, 0, 0, 0];
@@ -272,6 +284,7 @@ fn enum_objects_mouse_all_axes_and_buttons() {
 
 #[test]
 fn enum_objects_filter_axis_only_and_button_only() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_MOUSE);
     // DIDFT_AXIS (0x3): só os 3 eixos.
@@ -284,20 +297,21 @@ fn enum_objects_filter_axis_only_and_button_only() {
     assert_eq!(dw_type, 0x0000_0201); // DIDFT_RELAXIS | instância 2
     assert_eq!(name, "Z-Axis");
     assert_eq!(guid[0], 0xe2); // GUID_ZAxis
-    // Gamepad, DIDFT_BUTTON (0xC): só os 12 botões.
+    // Gamepad, DIDFT_BUTTON (0xC): os 32 botões (A2, missão DirectInput).
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_EMU_GAMEPAD);
     let args: [u32; 8] = [CB_ADDR, 0x1234, 0x0c, 0, 0, 0, 0, 0];
     let (ret, _n) = emu_core::d3d8::dispatch(&mut m, "IDirectInputDevice8", 4, dev, &args).unwrap();
     assert_eq!(ret, 0);
-    assert_eq!(count(&m), 12);
+    assert_eq!(count(&m), 32);
     let (_dw_size, _guid, dw_ofs, dw_type, _name) = read_object(&m, last(&m));
-    assert_eq!(dw_ofs, 59); // botão 11
-    assert_eq!(dw_type, 0x0000_0b04);
+    assert_eq!(dw_ofs, 79); // botão 31
+    assert_eq!(dw_type, 0x0000_1f04);
 }
 
 #[test]
 fn enum_objects_keyboard_256_keys_with_names() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
     let args: [u32; 8] = [CB_ADDR, 0x1234, 0, 0, 0, 0, 0, 0];
@@ -314,6 +328,7 @@ fn enum_objects_keyboard_256_keys_with_names() {
 
 #[test]
 fn enum_objects_stop_halts_enumeration() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_MOUSE);
     let args: [u32; 8] = [CB_STOP_ADDR, 0x1234, 0, 0, 0, 0, 0, 0];
@@ -324,6 +339,7 @@ fn enum_objects_stop_halts_enumeration() {
 
 #[test]
 fn set_cooperative_level_stores_and_validates() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
     // DISCL_NONEXCLUSIVE (2) | DISCL_FOREGROUND (4) = 0x6: OK.
@@ -345,6 +361,7 @@ fn set_cooperative_level_stores_and_validates() {
 
 #[test]
 fn set_data_format_stores_pointer_and_rejects_null() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_MOUSE);
     // Formato válido (`SetDataFormat` valida o `DIDATAFORMAT` desde o
@@ -375,6 +392,7 @@ fn set_data_format_stores_pointer_and_rejects_null() {
 
 #[test]
 fn set_get_property_dword_roundtrip_and_defaults() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_EMU_GAMEPAD);
     // Defaults sem SetProperty: DEADZONE 0, SATURATION 10000, AXISMODE 0.
@@ -397,6 +415,7 @@ fn set_get_property_dword_roundtrip_and_defaults() {
 
 #[test]
 fn set_property_validates_axis_mode_and_ffgain() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_EMU_GAMEPAD);
     // AXISMODE = 2: inválido.
@@ -419,6 +438,7 @@ fn set_property_validates_axis_mode_and_ffgain() {
 
 #[test]
 fn set_get_property_range_roundtrip_and_invalid() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_EMU_GAMEPAD);
     // Default sem SetProperty: -1000..1000.
@@ -444,6 +464,7 @@ fn set_get_property_range_roundtrip_and_invalid() {
 
 #[test]
 fn get_set_property_unknown_is_unsupported() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
     // GUID que não é MAKEDIPROP (todos os bytes != 0 no fim).
@@ -462,6 +483,7 @@ fn get_set_property_unknown_is_unsupported() {
 
 #[test]
 fn get_object_info_by_offset_and_by_id() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_MOUSE);
     // X axis por offset (DIPH_BYOFFSET=1, dwObj=0).
@@ -503,6 +525,7 @@ fn get_object_info_by_offset_and_by_id() {
 
 #[test]
 fn get_device_info_writes_instance() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
     m.memory_write_u32(OUT_ADDR, 580).unwrap();
@@ -513,7 +536,8 @@ fn get_device_info_writes_instance() {
     let mut guid = [0u8; 16];
     read_bytes(&m, OUT_ADDR + 4, &mut guid);
     assert_eq!(guid, GUID_SYS_KEYBOARD);
-    assert_eq!(m.mem.read_u32(OUT_ADDR + 36).unwrap(), 0x13);
+    // Layout REAL: dwDevType em +20 (o +36 era o layout invertido antigo).
+    assert_eq!(m.mem.read_u32(OUT_ADDR + 20).unwrap(), 0x13);
     // dwSize pequeno demais: DIERR_INVALIDPARAM.
     m.memory_write_u32(OUT_ADDR, 100).unwrap();
     let args: [u32; 8] = [OUT_ADDR, 0, 0, 0, 0, 0, 0, 0];

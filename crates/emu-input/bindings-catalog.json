@@ -1,0 +1,974 @@
+{
+ "version": 1,
+ "source": "fonte única do catálogo de bindings (E-14/E-18); gerado por scripts/gen_binding_catalog.py — não editar à mão",
+ "keyboard": [
+  {
+   "dik": 1,
+   "vk": 27,
+   "scan": 1,
+   "ext": false,
+   "label": "ESC"
+  },
+  {
+   "dik": 2,
+   "vk": 49,
+   "scan": 2,
+   "ext": false,
+   "label": "1"
+  },
+  {
+   "dik": 3,
+   "vk": 50,
+   "scan": 3,
+   "ext": false,
+   "label": "2"
+  },
+  {
+   "dik": 4,
+   "vk": 51,
+   "scan": 4,
+   "ext": false,
+   "label": "3"
+  },
+  {
+   "dik": 5,
+   "vk": 52,
+   "scan": 5,
+   "ext": false,
+   "label": "4"
+  },
+  {
+   "dik": 6,
+   "vk": 53,
+   "scan": 6,
+   "ext": false,
+   "label": "5"
+  },
+  {
+   "dik": 7,
+   "vk": 54,
+   "scan": 7,
+   "ext": false,
+   "label": "6"
+  },
+  {
+   "dik": 8,
+   "vk": 55,
+   "scan": 8,
+   "ext": false,
+   "label": "7"
+  },
+  {
+   "dik": 9,
+   "vk": 56,
+   "scan": 9,
+   "ext": false,
+   "label": "8"
+  },
+  {
+   "dik": 10,
+   "vk": 57,
+   "scan": 10,
+   "ext": false,
+   "label": "9"
+  },
+  {
+   "dik": 11,
+   "vk": 48,
+   "scan": 11,
+   "ext": false,
+   "label": "0"
+  },
+  {
+   "dik": 12,
+   "vk": 189,
+   "scan": 12,
+   "ext": false,
+   "label": "-"
+  },
+  {
+   "dik": 13,
+   "vk": 187,
+   "scan": 13,
+   "ext": false,
+   "label": "="
+  },
+  {
+   "dik": 14,
+   "vk": 8,
+   "scan": 14,
+   "ext": false,
+   "label": "BACKSPACE"
+  },
+  {
+   "dik": 15,
+   "vk": 9,
+   "scan": 15,
+   "ext": false,
+   "label": "TAB"
+  },
+  {
+   "dik": 16,
+   "vk": 81,
+   "scan": 16,
+   "ext": false,
+   "label": "Q"
+  },
+  {
+   "dik": 17,
+   "vk": 87,
+   "scan": 17,
+   "ext": false,
+   "label": "W"
+  },
+  {
+   "dik": 18,
+   "vk": 69,
+   "scan": 18,
+   "ext": false,
+   "label": "E"
+  },
+  {
+   "dik": 19,
+   "vk": 82,
+   "scan": 19,
+   "ext": false,
+   "label": "R"
+  },
+  {
+   "dik": 20,
+   "vk": 84,
+   "scan": 20,
+   "ext": false,
+   "label": "T"
+  },
+  {
+   "dik": 21,
+   "vk": 89,
+   "scan": 21,
+   "ext": false,
+   "label": "Y"
+  },
+  {
+   "dik": 22,
+   "vk": 85,
+   "scan": 22,
+   "ext": false,
+   "label": "U"
+  },
+  {
+   "dik": 23,
+   "vk": 73,
+   "scan": 23,
+   "ext": false,
+   "label": "I"
+  },
+  {
+   "dik": 24,
+   "vk": 79,
+   "scan": 24,
+   "ext": false,
+   "label": "O"
+  },
+  {
+   "dik": 25,
+   "vk": 80,
+   "scan": 25,
+   "ext": false,
+   "label": "P"
+  },
+  {
+   "dik": 26,
+   "vk": 219,
+   "scan": 26,
+   "ext": false,
+   "label": "["
+  },
+  {
+   "dik": 27,
+   "vk": 221,
+   "scan": 27,
+   "ext": false,
+   "label": "]"
+  },
+  {
+   "dik": 28,
+   "vk": 13,
+   "scan": 28,
+   "ext": false,
+   "label": "ENTER"
+  },
+  {
+   "dik": 29,
+   "vk": 162,
+   "scan": 29,
+   "ext": false,
+   "label": "LCTRL"
+  },
+  {
+   "dik": 30,
+   "vk": 65,
+   "scan": 30,
+   "ext": false,
+   "label": "A"
+  },
+  {
+   "dik": 31,
+   "vk": 83,
+   "scan": 31,
+   "ext": false,
+   "label": "S"
+  },
+  {
+   "dik": 32,
+   "vk": 68,
+   "scan": 32,
+   "ext": false,
+   "label": "D"
+  },
+  {
+   "dik": 33,
+   "vk": 70,
+   "scan": 33,
+   "ext": false,
+   "label": "F"
+  },
+  {
+   "dik": 34,
+   "vk": 71,
+   "scan": 34,
+   "ext": false,
+   "label": "G"
+  },
+  {
+   "dik": 35,
+   "vk": 72,
+   "scan": 35,
+   "ext": false,
+   "label": "H"
+  },
+  {
+   "dik": 36,
+   "vk": 74,
+   "scan": 36,
+   "ext": false,
+   "label": "J"
+  },
+  {
+   "dik": 37,
+   "vk": 75,
+   "scan": 37,
+   "ext": false,
+   "label": "K"
+  },
+  {
+   "dik": 38,
+   "vk": 76,
+   "scan": 38,
+   "ext": false,
+   "label": "L"
+  },
+  {
+   "dik": 39,
+   "vk": 186,
+   "scan": 39,
+   "ext": false,
+   "label": ";"
+  },
+  {
+   "dik": 40,
+   "vk": 222,
+   "scan": 40,
+   "ext": false,
+   "label": "'"
+  },
+  {
+   "dik": 41,
+   "vk": 192,
+   "scan": 41,
+   "ext": false,
+   "label": "`"
+  },
+  {
+   "dik": 42,
+   "vk": 160,
+   "scan": 42,
+   "ext": false,
+   "label": "LSHIFT"
+  },
+  {
+   "dik": 43,
+   "vk": 220,
+   "scan": 43,
+   "ext": false,
+   "label": "\\"
+  },
+  {
+   "dik": 44,
+   "vk": 90,
+   "scan": 44,
+   "ext": false,
+   "label": "Z"
+  },
+  {
+   "dik": 45,
+   "vk": 88,
+   "scan": 45,
+   "ext": false,
+   "label": "X"
+  },
+  {
+   "dik": 46,
+   "vk": 67,
+   "scan": 46,
+   "ext": false,
+   "label": "C"
+  },
+  {
+   "dik": 47,
+   "vk": 86,
+   "scan": 47,
+   "ext": false,
+   "label": "V"
+  },
+  {
+   "dik": 48,
+   "vk": 66,
+   "scan": 48,
+   "ext": false,
+   "label": "B"
+  },
+  {
+   "dik": 49,
+   "vk": 78,
+   "scan": 49,
+   "ext": false,
+   "label": "N"
+  },
+  {
+   "dik": 50,
+   "vk": 77,
+   "scan": 50,
+   "ext": false,
+   "label": "M"
+  },
+  {
+   "dik": 51,
+   "vk": 188,
+   "scan": 51,
+   "ext": false,
+   "label": ","
+  },
+  {
+   "dik": 52,
+   "vk": 190,
+   "scan": 52,
+   "ext": false,
+   "label": "."
+  },
+  {
+   "dik": 53,
+   "vk": 191,
+   "scan": 53,
+   "ext": false,
+   "label": "/"
+  },
+  {
+   "dik": 54,
+   "vk": 161,
+   "scan": 54,
+   "ext": false,
+   "label": "RSHIFT"
+  },
+  {
+   "dik": 55,
+   "vk": 106,
+   "scan": 55,
+   "ext": false,
+   "label": "NUM*"
+  },
+  {
+   "dik": 56,
+   "vk": 164,
+   "scan": 56,
+   "ext": false,
+   "label": "LALT"
+  },
+  {
+   "dik": 57,
+   "vk": 32,
+   "scan": 57,
+   "ext": false,
+   "label": "SPACE"
+  },
+  {
+   "dik": 58,
+   "vk": 20,
+   "scan": 58,
+   "ext": false,
+   "label": "CAPSLOCK"
+  },
+  {
+   "dik": 59,
+   "vk": 112,
+   "scan": 59,
+   "ext": false,
+   "label": "F1"
+  },
+  {
+   "dik": 60,
+   "vk": 113,
+   "scan": 60,
+   "ext": false,
+   "label": "F2"
+  },
+  {
+   "dik": 61,
+   "vk": 114,
+   "scan": 61,
+   "ext": false,
+   "label": "F3"
+  },
+  {
+   "dik": 62,
+   "vk": 115,
+   "scan": 62,
+   "ext": false,
+   "label": "F4"
+  },
+  {
+   "dik": 63,
+   "vk": 116,
+   "scan": 63,
+   "ext": false,
+   "label": "F5"
+  },
+  {
+   "dik": 64,
+   "vk": 117,
+   "scan": 64,
+   "ext": false,
+   "label": "F6"
+  },
+  {
+   "dik": 65,
+   "vk": 118,
+   "scan": 65,
+   "ext": false,
+   "label": "F7"
+  },
+  {
+   "dik": 66,
+   "vk": 119,
+   "scan": 66,
+   "ext": false,
+   "label": "F8"
+  },
+  {
+   "dik": 67,
+   "vk": 120,
+   "scan": 67,
+   "ext": false,
+   "label": "F9"
+  },
+  {
+   "dik": 68,
+   "vk": 121,
+   "scan": 68,
+   "ext": false,
+   "label": "F10"
+  },
+  {
+   "dik": 69,
+   "vk": 144,
+   "scan": 69,
+   "ext": false,
+   "label": "NUMLOCK"
+  },
+  {
+   "dik": 70,
+   "vk": 145,
+   "scan": 70,
+   "ext": false,
+   "label": "SCROLL"
+  },
+  {
+   "dik": 71,
+   "vk": 103,
+   "scan": 71,
+   "ext": false,
+   "label": "NUM7"
+  },
+  {
+   "dik": 72,
+   "vk": 38,
+   "scan": 72,
+   "ext": false,
+   "label": "NUM8"
+  },
+  {
+   "dik": 73,
+   "vk": 105,
+   "scan": 73,
+   "ext": false,
+   "label": "NUM9"
+  },
+  {
+   "dik": 74,
+   "vk": 109,
+   "scan": 74,
+   "ext": false,
+   "label": "NUM-"
+  },
+  {
+   "dik": 75,
+   "vk": 37,
+   "scan": 75,
+   "ext": false,
+   "label": "NUM4"
+  },
+  {
+   "dik": 76,
+   "vk": 101,
+   "scan": 76,
+   "ext": false,
+   "label": "NUM5"
+  },
+  {
+   "dik": 77,
+   "vk": 39,
+   "scan": 77,
+   "ext": false,
+   "label": "NUM6"
+  },
+  {
+   "dik": 78,
+   "vk": 107,
+   "scan": 78,
+   "ext": false,
+   "label": "NUM+"
+  },
+  {
+   "dik": 79,
+   "vk": 97,
+   "scan": 79,
+   "ext": false,
+   "label": "NUM1"
+  },
+  {
+   "dik": 80,
+   "vk": 40,
+   "scan": 80,
+   "ext": false,
+   "label": "NUM2"
+  },
+  {
+   "dik": 81,
+   "vk": 99,
+   "scan": 81,
+   "ext": false,
+   "label": "NUM3"
+  },
+  {
+   "dik": 82,
+   "vk": 96,
+   "scan": 82,
+   "ext": false,
+   "label": "NUM0"
+  },
+  {
+   "dik": 83,
+   "vk": 110,
+   "scan": 83,
+   "ext": false,
+   "label": "NUM."
+  },
+  {
+   "dik": 86,
+   "vk": 226,
+   "scan": 86,
+   "ext": false,
+   "label": "OEM_102"
+  },
+  {
+   "dik": 87,
+   "vk": 122,
+   "scan": 87,
+   "ext": false,
+   "label": "F11"
+  },
+  {
+   "dik": 88,
+   "vk": 123,
+   "scan": 88,
+   "ext": false,
+   "label": "F12"
+  },
+  {
+   "dik": 156,
+   "vk": 13,
+   "scan": 28,
+   "ext": true,
+   "label": "NUMENTER"
+  },
+  {
+   "dik": 157,
+   "vk": 163,
+   "scan": 29,
+   "ext": true,
+   "label": "RCTRL"
+  },
+  {
+   "dik": 174,
+   "vk": 174,
+   "scan": 174,
+   "ext": false,
+   "label": "VOL-"
+  },
+  {
+   "dik": 176,
+   "vk": 175,
+   "scan": 176,
+   "ext": false,
+   "label": "VOL+"
+  },
+  {
+   "dik": 179,
+   "vk": 188,
+   "scan": 179,
+   "ext": false,
+   "label": "NUM,"
+  },
+  {
+   "dik": 181,
+   "vk": 111,
+   "scan": 53,
+   "ext": true,
+   "label": "NUM/"
+  },
+  {
+   "dik": 183,
+   "vk": 44,
+   "scan": 55,
+   "ext": true,
+   "label": "PRTSCN"
+  },
+  {
+   "dik": 184,
+   "vk": 165,
+   "scan": 56,
+   "ext": true,
+   "label": "RALT"
+  },
+  {
+   "dik": 197,
+   "vk": 19,
+   "scan": 197,
+   "ext": false,
+   "label": "PAUSE"
+  },
+  {
+   "dik": 199,
+   "vk": 36,
+   "scan": 71,
+   "ext": true,
+   "label": "HOME"
+  },
+  {
+   "dik": 200,
+   "vk": 38,
+   "scan": 72,
+   "ext": true,
+   "label": "UP"
+  },
+  {
+   "dik": 201,
+   "vk": 33,
+   "scan": 73,
+   "ext": true,
+   "label": "PGUP"
+  },
+  {
+   "dik": 203,
+   "vk": 37,
+   "scan": 75,
+   "ext": true,
+   "label": "LEFT"
+  },
+  {
+   "dik": 205,
+   "vk": 39,
+   "scan": 77,
+   "ext": true,
+   "label": "RIGHT"
+  },
+  {
+   "dik": 207,
+   "vk": 35,
+   "scan": 79,
+   "ext": true,
+   "label": "END"
+  },
+  {
+   "dik": 208,
+   "vk": 40,
+   "scan": 80,
+   "ext": true,
+   "label": "DOWN"
+  },
+  {
+   "dik": 209,
+   "vk": 34,
+   "scan": 81,
+   "ext": true,
+   "label": "PGDN"
+  },
+  {
+   "dik": 210,
+   "vk": 45,
+   "scan": 82,
+   "ext": true,
+   "label": "INSERT"
+  },
+  {
+   "dik": 211,
+   "vk": 46,
+   "scan": 83,
+   "ext": true,
+   "label": "DELETE"
+  },
+  {
+   "dik": 219,
+   "vk": 91,
+   "scan": 219,
+   "ext": true,
+   "label": "LWIN"
+  },
+  {
+   "dik": 220,
+   "vk": 92,
+   "scan": 220,
+   "ext": true,
+   "label": "RWIN"
+  },
+  {
+   "dik": 221,
+   "vk": 93,
+   "scan": 221,
+   "ext": true,
+   "label": "APPS"
+  }
+ ],
+ "mouse": [
+  {
+   "code": 0,
+   "kind": "button",
+   "label": "MOUSE_L"
+  },
+  {
+   "code": 1,
+   "kind": "button",
+   "label": "MOUSE_R"
+  },
+  {
+   "code": 2,
+   "kind": "button",
+   "label": "MOUSE_M"
+  },
+  {
+   "code": 3,
+   "kind": "button",
+   "label": "MOUSE_X1"
+  },
+  {
+   "code": 4,
+   "kind": "button",
+   "label": "MOUSE_X2"
+  },
+  {
+   "code": 5,
+   "kind": "wheel",
+   "label": "WHEEL_UP"
+  },
+  {
+   "code": 6,
+   "kind": "wheel",
+   "label": "WHEEL_DOWN"
+  },
+  {
+   "code": 7,
+   "kind": "move",
+   "label": "MOVE_UP"
+  },
+  {
+   "code": 8,
+   "kind": "move",
+   "label": "MOVE_DOWN"
+  },
+  {
+   "code": 9,
+   "kind": "move",
+   "label": "MOVE_LEFT"
+  },
+  {
+   "code": 10,
+   "kind": "move",
+   "label": "MOVE_RIGHT"
+  }
+ ],
+ "gamepad": [
+  {
+   "code": 1,
+   "kind": "axis",
+   "label": "DPAD_UP",
+   "axis": "dpad"
+  },
+  {
+   "code": 2,
+   "kind": "axis",
+   "label": "DPAD_DOWN",
+   "axis": "dpad"
+  },
+  {
+   "code": 3,
+   "kind": "axis",
+   "label": "DPAD_LEFT",
+   "axis": "dpad"
+  },
+  {
+   "code": 4,
+   "kind": "axis",
+   "label": "DPAD_RIGHT",
+   "axis": "dpad"
+  },
+  {
+   "code": 5,
+   "kind": "button",
+   "label": "A"
+  },
+  {
+   "code": 6,
+   "kind": "button",
+   "label": "B"
+  },
+  {
+   "code": 7,
+   "kind": "button",
+   "label": "X"
+  },
+  {
+   "code": 8,
+   "kind": "button",
+   "label": "Y"
+  },
+  {
+   "code": 9,
+   "kind": "button",
+   "label": "START"
+  },
+  {
+   "code": 10,
+   "kind": "button",
+   "label": "BACK"
+  },
+  {
+   "code": 17,
+   "kind": "button",
+   "label": "GUIDE"
+  },
+  {
+   "code": 11,
+   "kind": "button",
+   "label": "LB"
+  },
+  {
+   "code": 12,
+   "kind": "button",
+   "label": "RB"
+  },
+  {
+   "code": 15,
+   "kind": "button",
+   "label": "LT"
+  },
+  {
+   "code": 16,
+   "kind": "button",
+   "label": "RT"
+  },
+  {
+   "code": 13,
+   "kind": "button",
+   "label": "L3"
+  },
+  {
+   "code": 14,
+   "kind": "button",
+   "label": "R3"
+  },
+  {
+   "code": -1,
+   "kind": "thumb",
+   "label": "THUMBL_UP",
+   "stick": 0,
+   "dx": 0,
+   "dy": -1
+  },
+  {
+   "code": -1,
+   "kind": "thumb",
+   "label": "THUMBL_DOWN",
+   "stick": 0,
+   "dx": 0,
+   "dy": 1
+  },
+  {
+   "code": -1,
+   "kind": "thumb",
+   "label": "THUMBL_LEFT",
+   "stick": 0,
+   "dx": -1,
+   "dy": 0
+  },
+  {
+   "code": -1,
+   "kind": "thumb",
+   "label": "THUMBL_RIGHT",
+   "stick": 0,
+   "dx": 1,
+   "dy": 0
+  },
+  {
+   "code": -1,
+   "kind": "thumb",
+   "label": "THUMBR_UP",
+   "stick": 1,
+   "dx": 0,
+   "dy": -1
+  },
+  {
+   "code": -1,
+   "kind": "thumb",
+   "label": "THUMBR_DOWN",
+   "stick": 1,
+   "dx": 0,
+   "dy": 1
+  },
+  {
+   "code": -1,
+   "kind": "thumb",
+   "label": "THUMBR_LEFT",
+   "stick": 1,
+   "dx": -1,
+   "dy": 0
+  },
+  {
+   "code": -1,
+   "kind": "thumb",
+   "label": "THUMBR_RIGHT",
+   "stick": 1,
+   "dx": 1,
+   "dy": 0
+  }
+ ]
+}

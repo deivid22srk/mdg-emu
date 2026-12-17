@@ -82,6 +82,39 @@ map, per-method tables and counting rules):
   113/6850 of that full surface. This is where new contributors can
   have the most impact; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Controls editor v2
+
+The controls editor works at the Winlator level: a fullscreen WYSIWYG
+canvas (the SAME renderer the game draws in-game for custom profiles),
+drag with grid snapping, undo/redo (50 steps), duplicate/remove, a test
+mode that fires real bindings without launching the game, an accessible
+element list, and a properties sheet (position/scale/opacity numeric +
+sliders, shapes, glyph icons, per-type options: toggle, hold, 8-way
+D-pad, floating stick, digital output with threshold, deadzone/saturation/
+curve, trackpad sensitivity/tap/two-finger).
+
+- **Bindings**: full keyboard (108 keys: DIK + VK + set-1 scancode,
+  verified against the canonical catalog), mouse (L/R/M/X1/X2, wheel,
+  move) and gamepad (up to 32 slots; 25 catalog entries). Up to 8
+  bindings per element fire together (combo). The binding picker has
+  search, categories, a visual keyboard, recents and physical capture
+  (press a key or a pad button).
+- **Profiles**: create/duplicate/rename/delete, import/export via SAF
+  (versioned JSON, schema in `docs/controls-editor/03-schema-perfil.md`),
+  per-mode and per-game defaults, 5 ready-made templates (Xbox-style
+  gamepad, FPS keyboard+mouse, RTS, 2D platformer, D-pad only), and a
+  visible "mixed profile" badge when an element targets gamepad while
+  others target keyboard/mouse.
+- **Migration**: profiles saved by previous versions (schema v1) are
+  migrated losslessly to v2 on load; imported files are sanitized
+  (size cap, unknown types degrade to buttons, all values clamped).
+- **A7 still holds**: an element bound to Gamepad only ever feeds the
+  DirectInput state; keyboard/mouse output comes exclusively from
+  elements the user explicitly bound to those targets.
+- **Testing**: follow `docs/controls-editor/04-roteiro-de-teste.md`;
+  the canonical binding catalog lives in
+  `crates/emu-input/bindings-catalog.json` (parity-tested Rust↔Kotlin).
+
 ## Input
 
 - **Virtual gamepad** with editable control profiles (landscape layout
@@ -143,3 +176,19 @@ trademark of its respective owner.
 ## License
 
 This project does not currently include a license file.
+
+## DirectInput real (Virtual Gamepad)
+
+O Virtual Gamepad alimenta um **dispositivo DirectInput genuíno** (HLE no
+núcleo): o jogo enumera o gamepad via `IDirectInput8::EnumDevices
+(DI8DEVCLASS_GAMECTRL)` e lê 6 eixos, POV e 32 botões por
+`GetDeviceState`/`GetDeviceData`. No modo **Gamepad (DirectInput)** — o
+padrão — o gamepad **não gera teclado nenhum**; o modo legado
+**Teclado/Mouse** (Controles → "Modo de saída do gamepad") é o caminho
+explícito para jogos dirigidos a teclado (ex.: menu do Antz).
+
+Evidência headless: `tests/dinput_probe.exe` roda DENTRO do emulador e
+valida o fluxo completo (A1-A7, A9) — CI em
+`.github/workflows/directinput.yml`. Documentação em `docs/directinput/`
+(reconhecimento, ADR, protocolo, roteiro de teste). Latência fim-a-fim
+medida: mediana ~0,002 ms, p99 <1,3 ms (alvo ≤16/≤40 ms).

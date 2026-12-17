@@ -146,6 +146,14 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Diagnóstico honesto de testes: stack completo com
+            // expected/actual no log do CI (SHORT só mostra arquivo:linha).
+            it.testLogging {
+                events("failed")
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            }
+        }
     }
 
     lint {

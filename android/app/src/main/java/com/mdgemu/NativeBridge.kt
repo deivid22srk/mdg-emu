@@ -90,6 +90,19 @@ object NativeBridge {
 
     external fun nativePause()
 
+    /**
+     * Modo de saída do gamepad virtual (0 = Gamepad/DirectInput, 1 =
+     * Teclado/Mouse legado). No modo Gamepad o núcleo NÃO gera teclado
+     * (A7); chamar quando o modo muda e ao abrir o jogo.
+     */
+    external fun nativeSetPadOutputMode(mode: Int)
+
+    /**
+     * Foco perdido sem pausar (A10): neutraliza o estado do gamepad
+     * (eixos/botões) para nunca deixar botão preso.
+     */
+    external fun nativeInputFocusLost()
+
     external fun nativeResume()
 
     // --- Superfície ----------------------------------------------------------

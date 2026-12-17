@@ -3474,6 +3474,11 @@ pub struct Machine {
     /// Última posição do cursor já postada ao guest pelo poll de mouse
     /// (diff → `WM_MOUSEMOVE`); `None` até o primeiro poll com posição.
     mouse_prev_pos: Option<(i32, i32)>,
+    /// Espelho do último estado de teclado postado como mensagens
+    /// (WM_KEYDOWN/WM_KEYUP). Diff do `emu_input::keyboard_state_bytes`:
+    /// só transição posta, então a fila não inunda com o jogo
+    /// bombeando mensagens por frame.
+    real_keys_prev: [bool; 256],
     /// Último `ButtonDown(0)` do poll (tick, x, y), para a detecção de
     /// duplo clique (janela de `GetDoubleClickTime` e retângulo de
     /// `SM_CXDOUBLECLK` — o segundo down vira `WM_LBUTTONDBLCLK`).
@@ -4032,6 +4037,14 @@ impl Machine {
             0x50 => (0x28, 0), // ↓ VK_DOWN
             0x4B => (0x25, 0), // ← VK_LEFT
             0x4D => (0x27, 0), // → VK_RIGHT
+            // Setas DIK reais (set 2) — as que a ponte do gamepad e o
+            // teclado virtual escrevem (`PAD_TO_KEY`: 0xC8/0xD0/0xCB/0xCD;
+            // `nativeKey` manda DIK de verdade). Sem elas o teclado do
+            // host nunca virava WM_KEYDOWN de seta.
+            0xC8 => (0x26, 0), // DIK_UP → VK_UP
+            0xD0 => (0x28, 0), // DIK_DOWN → VK_DOWN
+            0xCB => (0x25, 0), // DIK_LEFT → VK_LEFT
+            0xCD => (0x27, 0), // DIK_RIGHT → VK_RIGHT
             _ => return None,
         })
     }
@@ -4452,6 +4465,7 @@ impl Machine {
             guest_insn: 0,
             fake_keys: Self::parse_fake_keys(),
             mouse_prev_pos: None,
+            real_keys_prev: [false; 256],
             mouse_last_down: None,
             frames: 0,
             jit: None,
@@ -6133,6 +6147,56 @@ impl Machine {
                                 }
                             }
                             fake_prev = active;
+                        }
+                    }
+                }
+            }
+            // Teclado REAL (host → guest): o estado de 256 B do
+            // `emu-input` (teclado virtual `nativeKey` + ponte do
+            // gamepad no modo KeyboardMouse) vira WM_KEYDOWN/WM_CHAR/
+            // WM_KEYUP na fila — mesmo formato das fake keys. Antes
+            // disso o teclado do host só chegava por DirectInput;
+            // jogos que leem por Win32 (GetKeyState/GetAsyncKeyState
+            // ou a fila de mensagens, ex. Madagascar) não viam o
+            // input virtual NUNCA. O diff é contra o último estado
+            // postado: só transição posta, então a fila não inunda
+            // com o jogo lendo o estado por frame.
+            {
+                let bytes = emu_input::keyboard_state_bytes();
+                let changed: Vec<usize> = (0..256)
+                    .filter(|&i| (bytes[i] & 0x80 != 0) != self.real_keys_prev[i])
+                    .collect();
+                if !changed.is_empty() {
+                    let hwnd = self.main_hwnd();
+                    if hwnd != 0 {
+                        for i in changed {
+                            let dik = i as u8;
+                            let pressed = bytes[i] & 0x80 != 0;
+                            self.real_keys_prev[i] = pressed;
+                            if let Some((vk, ch)) = Self::dik_to_vk_char(dik) {
+                                // lParam: repeat=1, scancode set 1 nos
+                                // bits 16-23 (DIK = set 1 no cluster
+                                // principal — convenção já usada nas
+                                // fake keys).
+                                let lp = 1 | ((dik as u32) << 16);
+                                if pressed {
+                                    self.msg_queue
+                                        .push_back((hwnd, 0x0100, vk as u32, lp));
+                                    if ch != 0 {
+                                        self.msg_queue
+                                            .push_back((hwnd, 0x0102, ch as u32, lp));
+                                    }
+                                } else {
+                                    self.msg_queue
+                                        .push_back((hwnd, 0x0101, vk as u32, lp | 0xC000_0000));
+                                }
+                            }
+                        }
+                    } else {
+                        // Sem janela: não acumula transições — espelho
+                        // sincronizado para postar só mudanças futuras.
+                        for i in 0..256 {
+                            self.real_keys_prev[i] = bytes[i] & 0x80 != 0;
                         }
                     }
                 }

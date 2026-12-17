@@ -4,25 +4,21 @@ import android.content.res.Configuration
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import java.io.File
@@ -31,12 +27,12 @@ import java.util.Date
 import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ThemeMode
+import com.mdgemu.ui.layout.MdgContentColumn
+import com.mdgemu.ui.layout.MdgScreenScaffold
 import com.mdgemu.ui.theme.MdgTheme
 import com.mdgemu.R
 import com.mdgemu.ui.components.EmptyState
@@ -44,25 +40,16 @@ import com.mdgemu.ui.theme.spacing
 
 @Composable
 fun SavesScreen(onBack: () -> Unit) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.saves_title), modifier = Modifier.semantics { heading() }) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
+    // Rodada 7 (C3-06): esqueleto da receita — barra pinned, conteúdo na
+    // MdgContentColumn (largura máx. 840dp + ritmo de tokens).
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
+
+    MdgScreenScaffold(
+        title = stringResource(R.string.saves_title),
+        onBack = onBack,
+        scrollBehavior = scrollBehavior,
     ) { inner ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(inner)
-                .verticalScroll(rememberScrollState())
-                .padding(MaterialTheme.spacing.xl),
-        ) {
+        MdgContentColumn(inner = inner, scrollBehavior = scrollBehavior) {
             val context = LocalContext.current
             val saves = remember {
                 File(context.filesDir, "saves")
@@ -124,13 +111,13 @@ fun SavesScreen(onBack: () -> Unit) {
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
+                            // C3-05 (rodada 7): texto longo de apoio em bodyMedium.
                             text = stringResource(R.string.saves_why_body),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
         }
     }
 }

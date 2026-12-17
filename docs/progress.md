@@ -1591,3 +1591,16 @@ Dynamic shares are measured from the 500M-instruction Madagascar boot histogram 
 | `setcc / sbb / div / string ops / shifts by %cl / 1-operand mul` | 0.3% | ❌ no (interpreter) |
 
 Remaining gaps: x87 (2.55% of the boot — the biggest single item, but large work: FPU stack, 80-bit floats) and ~0.3% of miscellaneous opcodes (setcc, sbb, div, string ops, shifts by `%cl`, 1-operand mul, SSE).
+
+
+## 2026-12-17 — Editor de controles v2 (missão "nível Winlator")
+
+Fase 0-5a na `feat/directinput-real`: matriz de paridade (Winlator @dce5d3f:
+94 teclas/9 mouse/24 gamepad), catálogo canônico com paridade Rust↔Kotlin
+(108/11/25), modelo v2 + migração, ControlsEngine puro + renderer único
+(`ControlElementsLayer`) consumido pelo jogo para perfis customizados
+(E-01: antes, perfis não renderizavam no jogo), editor com undo/redo/teste/
+lista/painel/seletor, import/export SAF sanitizado, 5 modelos, perfil misto
+sinalizado. Docs: `docs/controls-editor/`. Testes JVM novos (18) + paridade
+nos dois lados. Pendências honestas: E-23/E-26 exigem aparelho; gatilho
+analógico exige JNI/Rust novo (reservado).

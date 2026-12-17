@@ -18,37 +18,33 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -63,6 +59,12 @@ import com.mdgemu.install.ConvertState
 import com.mdgemu.install.GameInstaller
 import com.mdgemu.install.InstallKind
 import com.mdgemu.install.IsoConverter
+import com.mdgemu.ui.components.EmptyState
+import com.mdgemu.ui.components.ErrorState
+import com.mdgemu.ui.components.ScanProgress
+import com.mdgemu.ui.components.SectionCard
+import com.mdgemu.ui.layout.MdgScreenScaffold
+import com.mdgemu.ui.layout.mdgContentWidth
 import com.mdgemu.ui.theme.spacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -118,17 +120,15 @@ fun ConvertScreen(
         onBackPressed()
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.convert_title), modifier = Modifier.semantics { heading() }) },
-                navigationIcon = {
-                    IconButton(onClick = onBackPressed) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
+    // Rodada 7 (C3-06): esqueleto da receita — barra pinned; as telas de
+    // estado recebem o inner do esqueleto e limitam a largura via
+    // mdgContentWidth (antes: LazyColumn sem limite de largura).
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
+
+    MdgScreenScaffold(
+        title = stringResource(R.string.convert_title),
+        onBack = onBackPressed,
+        scrollBehavior = scrollBehavior,
     ) { inner ->
         when (val state = convertState) {
             is ConvertState.Editing -> ConvertEditing(
@@ -198,7 +198,7 @@ private fun ConvertEditing(
     }
 
     LazyColumn(
-        modifier = modifier,
+        modifier = modifier.mdgContentWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = MaterialTheme.spacing.xl,
             end = MaterialTheme.spacing.xl,
@@ -268,6 +268,8 @@ private fun ConvertEditing(
                         OutlinedButton(
                             onClick = { pickCover.launch(arrayOf("image/*")) },
                             enabled = !coverResizing,
+                            // C3-03 (rodada 7): alvo de toque mínimo 48dp.
+                            modifier = Modifier.heightIn(min = MaterialTheme.spacing.touchTarget),
                         ) {
                             Text(stringResource(R.string.convert_cover_choose))
                         }
@@ -276,6 +278,7 @@ private fun ConvertEditing(
                             TextButton(
                                 onClick = { viewModel.setConvertCover(null) },
                                 enabled = !coverResizing,
+                                modifier = Modifier.heightIn(min = MaterialTheme.spacing.touchTarget),
                             ) {
                                 Text(stringResource(R.string.convert_cover_remove))
                             }
@@ -321,20 +324,32 @@ private fun ConvertEditing(
         }
         state.error?.let { error ->
             item(key = "convert_error") {
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
+                // C3-04 (rodada 7): erro dentro da receita (SectionCard), não
+                // um Text solto na coluna.
+                SectionCard(title = stringResource(R.string.convert_failed_title)) {
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         }
         item(key = "convert_action") {
             Button(
                 onClick = { viewModel.confirmConvert() },
                 enabled = state.gameName.isNotBlank() && !coverResizing,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = MaterialTheme.spacing.touchTarget),
             ) {
-                Text(stringResource(R.string.convert_button))
+                Text(
+                    stringResource(
+                        if (state.item.kind == InstallKind.ISO) {
+                            R.string.convert_button_iso
+                        } else {
+                            R.string.convert_button
+                        },
+                    ),
+                )
             }
         }
     }
@@ -348,7 +363,7 @@ private fun ConvertRunning(
 ) {
     val progress = state.progress
     LazyColumn(
-        modifier = modifier,
+        modifier = modifier.mdgContentWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = MaterialTheme.spacing.xl,
             end = MaterialTheme.spacing.xl,
@@ -364,31 +379,37 @@ private fun ConvertRunning(
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 Spacer(Modifier.height(MaterialTheme.spacing.md))
-                Text(
-                    text = stringResource(
+                // C3-07 (rodada 7): progresso expressivo da receita
+                // (wavy) em vez de LinearProgressIndicator comum.
+                ScanProgress(
+                    modifier = Modifier.fillMaxWidth(),
+                    label = stringResource(
                         when (progress.phase) {
                             IsoConverter.ConvertPhase.READING -> R.string.convert_phase_reading
                             IsoConverter.ConvertPhase.WRITING -> R.string.convert_phase_writing
                         },
                     ),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.md))
-                LinearProgressIndicator(
-                    progress = { progress.fraction },
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
-                    text = stringResource(
-                        R.string.install_progress_bytes,
-                        GameInstaller.formatBytes(progress.writtenBytes),
-                        GameInstaller.formatBytes(progress.totalBytes),
-                    ) + if (progress.filesTotal > 0) {
-                        " · ${progress.filesDone}/${progress.filesTotal} " +
-                            stringResource(R.string.install_progress_files)
+                    text = if (progress.filesTotal > 0) {
+                        stringResource(
+                            R.string.install_progress_summary,
+                            stringResource(
+                                R.string.install_progress_bytes,
+                                GameInstaller.formatBytes(progress.writtenBytes),
+                                GameInstaller.formatBytes(progress.totalBytes),
+                            ),
+                            progress.filesDone,
+                            progress.filesTotal,
+                            stringResource(R.string.install_progress_files),
+                        )
                     } else {
-                        ""
+                        stringResource(
+                            R.string.install_progress_bytes,
+                            GameInstaller.formatBytes(progress.writtenBytes),
+                            GameInstaller.formatBytes(progress.totalBytes),
+                        )
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -403,7 +424,10 @@ private fun ConvertRunning(
                     )
                 }
                 Spacer(Modifier.height(MaterialTheme.spacing.lg))
-                OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = MaterialTheme.spacing.touchTarget),
+                ) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -418,7 +442,7 @@ private fun ConvertDone(
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
-        modifier = modifier,
+        modifier = modifier.mdgContentWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = MaterialTheme.spacing.xl,
             end = MaterialTheme.spacing.xl,
@@ -428,29 +452,15 @@ private fun ConvertDone(
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
     ) {
         item(key = "convert_done") {
-            Column {
-                Icon(
-                    Icons.Filled.CheckCircle,
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp), // Ícone de estado vazio (48dp — exceção documentada em DESIGN_RULES.md).
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.md))
-                Text(
-                    text = stringResource(R.string.convert_done, state.item.name),
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
-                Text(
-                    text = state.outputIso.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.lg))
-                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.convert_back_to_library))
-                }
-            }
+            // C3-04 (rodada 7): estado de sucesso pela receita (EmptyState)
+            // em vez de coluna artesanal.
+            EmptyState(
+                icon = Icons.Filled.CheckCircle,
+                title = stringResource(R.string.convert_done, state.item.name),
+                body = state.outputIso.name,
+                actionLabel = stringResource(R.string.convert_back_to_library),
+                onAction = onBack,
+            )
         }
     }
 }
@@ -463,7 +473,7 @@ private fun ConvertFailed(
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
-        modifier = modifier,
+        modifier = modifier.mdgContentWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = MaterialTheme.spacing.xl,
             end = MaterialTheme.spacing.xl,
@@ -473,31 +483,14 @@ private fun ConvertFailed(
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
     ) {
         item(key = "convert_failed") {
-            Column {
-                Text(
-                    text = stringResource(R.string.convert_failed_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
-                Text(
-                    text = state.message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(MaterialTheme.spacing.lg))
-                // Tentar de novo sem perder o trabalho: retryConvert volta
-                // à edição com o nome e a capa escolhidos e recomeça.
-                Button(
-                    onClick = { viewModel.retryConvert() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.action_retry))
-                }
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
-                OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.action_back))
-                }
-            }
+            // C3-04 (rodada 7): estado de erro pela receita (ErrorState).
+            // O "voltar" continua na barra (seta pinned); o retry preserva
+            // nome/capa (retryConvert volta à edição e recomeça).
+            ErrorState(
+                title = stringResource(R.string.convert_failed_title),
+                body = state.message,
+                onRetry = { viewModel.retryConvert() },
+            )
         }
     }
 }
@@ -533,7 +526,7 @@ private fun ConvertCoverPreview(uri: Uri, modifier: Modifier = Modifier) {
             Icon(
                 Icons.Filled.Image,
                 contentDescription = null,
-                modifier = Modifier.size(32.dp), // Ícone do placeholder da capa (tamanho de ícone, não espaçamento).
+                modifier = Modifier.size(24.dp), // Ícone da tabela do Material 3 (default).
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

@@ -1,20 +1,16 @@
 package com.mdgemu.ui.screens
 
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -22,27 +18,28 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.material3.rememberTopAppBarState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.net.toUri
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameFolder
 import com.mdgemu.R
 import com.mdgemu.data.LibraryState
 import com.mdgemu.ui.components.SectionCard
+import com.mdgemu.ui.layout.MdgContentColumn
+import com.mdgemu.ui.layout.MdgScreenScaffold
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.ValueRow
@@ -57,33 +54,23 @@ fun FoldersScreen(
     val library by viewModel.library.collectAsStateWithLifecycle()
     val pickFolder = rememberFolderPicker { viewModel.onFolderChosen(it) }
     val current = settings.gameFolderUri
-    // displayName faz Uri.parse + I/O de SAF; cacheia por URI.
+    // displayName faz toUri + I/O de SAF; cacheia por URI.
     val currentName = remember(current) {
-        current?.let { GameFolder.displayName(Uri.parse(it)) }
+        current?.let { GameFolder.displayName(it.toUri()) }
     }
     val scanning = library is LibraryState.Loading
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.folders_title), modifier = Modifier.semantics { heading() }) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
+    // Rodada 7 (C3-06): esqueleto da receita — MdgScreenScaffold com barra
+    // pinned; o limite de 840dp/centralização vem da MdgContentColumn (antes
+    // era reescrito aqui com widthIn literal).
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
+
+    MdgScreenScaffold(
+        title = stringResource(R.string.folders_title),
+        onBack = onBack,
+        scrollBehavior = scrollBehavior,
     ) { inner ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(inner)
-                .verticalScroll(rememberScrollState())
-                .padding(MaterialTheme.spacing.xl),
-            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg),
-        ) {
+        MdgContentColumn(inner = inner, scrollBehavior = scrollBehavior) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.extraLarge,
@@ -109,8 +96,9 @@ fun FoldersScreen(
                     Spacer(Modifier.height(MaterialTheme.spacing.lg))
                     Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
                         Button(
-                            onClick = { pickFolder(current?.let(Uri::parse)) },
-                            modifier = Modifier.weight(1f),
+                            onClick = { pickFolder(current?.toUri()) },
+                            // C3-03 (rodada 7): alvo de toque mínimo 48dp.
+                            modifier = Modifier.weight(1f).heightIn(min = MaterialTheme.spacing.touchTarget),
                         ) {
                             Icon(Icons.Filled.CreateNewFolder, contentDescription = null)
                             Spacer(Modifier.width(MaterialTheme.spacing.sm))
@@ -119,6 +107,7 @@ fun FoldersScreen(
                         FilledTonalButton(
                             onClick = { viewModel.refreshLibrary() },
                             enabled = current != null && !scanning,
+                            modifier = Modifier.heightIn(min = MaterialTheme.spacing.touchTarget),
                         ) {
                             // Botão só-ícone: o nome acessível é obrigatório
                             // (TalkBack); o rótulo visível ficaria apertado
@@ -137,7 +126,7 @@ fun FoldersScreen(
                     settings.recentFolders.forEachIndexed { index, uri ->
                         key(index, uri) {
                             val folderName = remember(uri) {
-                                GameFolder.displayName(Uri.parse(uri))
+                                GameFolder.displayName(uri.toUri())
                             }
                             ValueRow(
                                 title = folderName,
@@ -147,7 +136,7 @@ fun FoldersScreen(
                                     stringResource(R.string.folders_use)
                                 },
                                 leadingContent = { Icon(Icons.Filled.Folder, contentDescription = null) },
-                                onClick = { viewModel.onFolderChosen(Uri.parse(uri)) },
+                                onClick = { viewModel.onFolderChosen(uri.toUri()) },
                             )
                             if (index != settings.recentFolders.lastIndex) SettingsDivider()
                         }
@@ -169,14 +158,16 @@ fun FoldersScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(MaterialTheme.spacing.sm))
-                    TextButton(onClick = { viewModel.refreshLibrary() }) {
+                    TextButton(
+                        onClick = { viewModel.refreshLibrary() },
+                        modifier = Modifier.heightIn(min = MaterialTheme.spacing.touchTarget),
+                    ) {
                         Icon(Icons.Filled.FolderOpen, contentDescription = null)
                         Spacer(Modifier.width(MaterialTheme.spacing.sm))
                         Text(stringResource(R.string.action_rescan))
                     }
                 }
             }
-            Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
         }
     }
 }

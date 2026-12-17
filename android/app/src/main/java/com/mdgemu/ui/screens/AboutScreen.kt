@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,11 +16,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
@@ -43,13 +44,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.net.toUri
 import com.mdgemu.NativeBridge
 import com.mdgemu.R
 import com.mdgemu.data.LogStore
@@ -113,7 +117,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 title = { Text(stringResource(R.string.about_title), modifier = Modifier.semantics { heading() }) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
             )
@@ -124,6 +128,10 @@ fun AboutScreen(onBack: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner)
+                // Conteúdo limitado a 840dp em telas largas (tablet) e
+                // centralizado — mesmo padrão de SettingsScreen.
+                .widthIn(max = 840.dp)
+                .wrapContentWidth(Alignment.CenterHorizontally)
                 .verticalScroll(rememberScrollState())
                 .padding(MaterialTheme.spacing.xl),
             verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
@@ -153,7 +161,10 @@ fun AboutScreen(onBack: () -> Unit) {
 
             SectionCard(title = stringResource(R.string.about_build)) {
                 ValueRow(
-                    title = stringResource(R.string.about_version),
+                    // Mesma chave da linha 156: "Versão %1$s" precisa do
+                    // argumento — sem ele mostrava o placeholder cru no
+                    // grupo Build (achado V-02 do crítico, rodada 5).
+                    title = stringResource(R.string.about_version, versionName),
                     value = versionName,
                 )
                 SettingsDivider()
@@ -171,7 +182,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 SettingsDivider()
                 ValueRow(
                     title = stringResource(R.string.about_android),
-                    value = "API ${Build.VERSION.SDK_INT}",
+                    value = stringResource(R.string.about_api_level, Build.VERSION.SDK_INT),
                     summary = Build.VERSION.RELEASE,
                 )
             }
@@ -278,7 +289,7 @@ fun AboutScreen(onBack: () -> Unit) {
                                 context.startActivity(
                                     Intent(
                                         Intent.ACTION_VIEW,
-                                        Uri.parse("https://github.com/deivid22srk/mdg-emu"),
+                                        "https://github.com/deivid22srk/mdg-emu".toUri(),
                                     ),
                                 )
                             }

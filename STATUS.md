@@ -475,3 +475,40 @@ fora do escopo desta frente. A entrega do mouse ao guest está provada
 pelos testes de integração (Machine real + `PeekMessageA` + DirectInput)
 e pelo roteiro do `emu-cli`; a resposta VISUAL do jogo ao mouse exige o
 aparelho (ou o desbloqueio do crash acima).
+
+
+## Rodada 2 (2026-12-17): Madagascar — o input virtual chega ao Win32
+
+O usuário testou Madagascar e o virtual gamepad não respondia. Causa
+descoberta: o estado de entrada virtual só era consumido pelo
+DirectInput — `GetKeyState`/`GetAsyncKeyState` devolviam 0 para toda
+tecla (só mouse tinha estado real) e a fila de mensagens nunca recebia
+tecla do host; as setas DIK reais (0xC8/0xD0/0xCB/0xCD) não tinham
+tradução VK em caminho nenhum. O fix deu ao `emu-input` UMA fonte de
+estado com DUAS portas: `dik_to_vk` + `GetKeyState`/`GetAsyncKeyState`
+lendo o estado de 256 B, e o diff de teclado real no poll de 65536
+instruções postando `WM_KEYDOWN`/`WM_CHAR`/`WM_KEYUP` (mesmo formato
+das fake keys). Prova headless no novo binário
+`win32_keyboard_keystate` (keystate + fila + ponte A→ENTER no modo
+Teclado/Mouse), incluído no workflow `directinput.yml`. Para o jogo:
+modo de saída "Teclado/Mouse" (no modo Gamepad o pad não vira teclado
+por design — A7). Detalhes em
+`docs/directinput/reports/rodada-2-madagascar.md`; a resposta VISUAL no
+aparelho continua dependendo de um novo teste do usuário.
+
+
+## Rodada 3 (2026-12-17): diagnóstico em logcat — o aparelho não emitia
+## UMA linha do emulador
+
+Segundo teste do usuário (logcat colado, mesmo aparelho): de novo zero
+linhas do emulador — não dá para saber nem se o jogo enxerga teclado ou
+joystick. O overlay Android e os defaults foram re-auditados (overlay
+visível por padrão, entrega `onInput` → `nativeInput` correta; o APK da
+release estava no SHA do fix 53adbfe). Entrega desta rodada:
+`DI_TRACE` em `d3d8.rs` (anel de 96 linhas com as chamadas DirectInput
+do jogo — CreateDevice/SetDataFormat/Acquire/GetDeviceState/GetDeviceData,
+com throttle 8+1/128 nos polados), drenado para o logcat (tag `emu-di`)
+por `nativeFrameTick`/`nativeStats`; e logs do input virtual no JNI
+(`pad input/axis/key/output mode`). O PRÓXIMO logcat do usuário decide
+o fix definitivo: se aparecer só `GetDeviceState a0=272`, o jogo lê
+joystick (modo Gamepad); se `a0=256`, lê teclado (modo Teclado/Mouse).

@@ -9,11 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExitToApp
@@ -159,7 +160,7 @@ fun GameDrawerSheet(
 
             Button(
                 onClick = onResume,
-                modifier = Modifier.fillMaxWidth().then(
+                modifier = Modifier.fillMaxWidth().heightIn(min = MaterialTheme.spacing.touchTarget).then(
                     if (resumeFocusRequester != null) {
                         Modifier.focusRequester(resumeFocusRequester)
                     } else {
@@ -180,10 +181,13 @@ fun GameDrawerSheet(
                     onClick = onRestart,
                     enabled = game != null &&
                         (state is GameRuntimeState.Running || state is GameRuntimeState.Paused),
-                    modifier = Modifier.weight(1f),
+                    // V2-02 do crítico (rodada 6): alvo de toque mínimo de
+                    // 48dp (token spacing.touchTarget) nos botões do painel.
+                    modifier = Modifier.weight(1f).heightIn(min = MaterialTheme.spacing.touchTarget),
                 ) {
-                    Icon(Icons.Filled.RestartAlt, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
+                    // Sem ícone: em botão de meia largura, ícone + rótulo
+                    // elipsava ("Reini…" na gravação do dono — achado V-05
+                    // do crítico, rodada 5). O rótulo é autoexplicativo.
                     Text(
                         text = stringResource(R.string.drawer_restart_game),
                         maxLines = 1,
@@ -193,10 +197,8 @@ fun GameDrawerSheet(
                 }
                 OutlinedButton(
                     onClick = onExit,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).heightIn(min = MaterialTheme.spacing.touchTarget),
                 ) {
-                    Icon(Icons.Filled.ExitToApp, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
                     Text(
                         text = stringResource(R.string.action_quit_game),
                         maxLines = 1,
@@ -259,7 +261,7 @@ fun GameDrawerSheet(
                     IconButton(
                         onClick = { onPageChange(GameDrawerPage.List) },
                     ) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                     Text(
                         text = drawerPageTitle(page),
@@ -364,8 +366,12 @@ private fun DrawerHeader(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            text = stringResource(R.string.overlay_fps_format, stats.fps) +
-                " · ${surfaceWidth}x${surfaceHeight}",
+            text = stringResource(
+                R.string.overlay_fps_resolution_format,
+                stats.fps,
+                surfaceWidth,
+                surfaceHeight,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

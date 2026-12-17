@@ -9,11 +9,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.core.net.toUri
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ControlMode
+import com.mdgemu.data.PadOutputMode
 import com.mdgemu.data.ControlProfile
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.isDefaultControlProfileId
+import com.mdgemu.data.sanitizeImportedProfile
+import com.mdgemu.data.exportProfileJson
 import com.mdgemu.data.EffectiveSettings
 import com.mdgemu.data.GameOverrides
 import com.mdgemu.data.GameLibraryRepository
@@ -271,7 +275,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Pasta da biblioteca como caminho POSIX, ou `null` se não mapear. */
     private fun libraryRootFile(): File? {
-        val uri = settings.value.gameFolderUri?.let(Uri::parse) ?: return null
+        val uri = settings.value.gameFolderUri?.toUri() ?: return null
         return GameFolder.treeUriToPath(uri)?.let(::File)
     }
 
@@ -303,7 +307,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             current.gameFolderUri?.let { uri ->
                 LogStore.log("library", "varrendo pasta inicial")
-                libraryRepo.refresh(Uri.parse(uri), current.exeOverrides)
+                libraryRepo.refresh(uri.toUri(), current.exeOverrides)
             }
         }
     }
@@ -321,7 +325,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshLibrary() {
         val current = settings.value
         viewModelScope.launch {
-            val uri = current.gameFolderUri?.let(Uri::parse)
+            val uri = current.gameFolderUri?.toUri()
             LogStore.log("library", "refresh folder=${uri != null}")
             libraryRepo.refresh(uri, current.exeOverrides)
         }
@@ -799,6 +803,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.setControlMode(mode) }
     }
 
+    /** Modo de saída do gamepad virtual (DirectInput real), global. */
+    fun setPadOutputMode(mode: PadOutputMode) {
+        viewModelScope.launch { settingsRepo.setPadOutputMode(mode) }
+    }
+
     /** Como o toque move o cursor no modo mouse por toque, global. */
     fun setTouchMouseMode(mode: TouchMouseMode) {
         viewModelScope.launch { settingsRepo.setTouchMouseMode(mode) }
@@ -965,7 +974,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * ganha id novo; nome repetido ganha " (cópia)".
      */
     suspend fun importProfile(json: String): Boolean {
-        val imported = decodeControlProfile(json) ?: return false
+        // D6: validação estrita na entrada (tamanho, degradação de tipos
+        // desconhecidos, clamps, migração v1→v2) — nunca lança.
+        val imported = sanitizeImportedProfile(json) ?: return false
         val updated = importProfileInto(controlProfiles.value, imported)
         updated.lastOrNull()?.let { settingsRepo.saveControlProfile(it) }
         LogStore.log("profiles", "importado ${imported.name}")
@@ -975,7 +986,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Um perfil como JSON (o arquivo do exportar); `null` se não existe. */
     fun exportProfile(profileId: String): String? =
         controlProfiles.value.firstOrNull { it.id == profileId }
-            ?.let(::encodeControlProfile)
+            ?.let(::exportProfileJson)
 
     /**
      * Define o perfil ativo: com [gameKey], vale só para esse jogo;

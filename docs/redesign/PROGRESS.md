@@ -133,3 +133,105 @@ esses limites com honestidade e não inventa opções.
 - Checks do PR: `Compilar APK` verde em `47415931415` (push) e `47415939804`
   (pull_request). PR `MERGEABLE`.
 - Último commit de código auditado: `c680756`.
+
+## Rodada 3 — em avaliação
+
+Branch: `redesign/m3e-final` (base: `master` @ `3e57071`). Após o merge do
+PR, o master recebeu 101 commits que tocaram `android/` (perfis de
+controles, editor, mouse por toque, gamepad físico, instalação ISO/ZIP,
+drawer, verificação de atualização) **sem passar pela auditoria do
+redesign** — a rodada 3 cobre essa lacuna.
+
+**Criador:** `6c42a50` … `7aa39f6` (7 commits, relatório em
+`docs/redesign/reports/rodada-3-criador.md`)
+- R2-C-05 fechado (840dp em Onboarding/Pastas/Sobre);
+- ícones na tabela M3 (18/24/48dp) e teclado virtual nos tokens
+  (`shapes.small`, `spacing.touchTarget`);
+- i18n (5 chaves novas, pt/en) + FAB da biblioteca alterna
+  contentDescription;
+- Uri.parse → `toUri` (UseKtx) em 19 pontos;
+- DESIGN_RULES.md atualizado (CI roda detektDesign desde antes da rodada
+  3; exceções de componente documentadas); baseline regenerada (54→47
+  grupos).
+**CI:** run `49838889048` — **verde** (6m19s; `lintDebug`,
+`testDebugUnitTest`, `detektDesign`, `assembleDebug`, `assembleRelease`;
+APKs publicados no release `apk-latest`, `libemu.so` 2.467.952 bytes
+confirmado dentro do APK).
+**Crítico:** `docs/redesign/reports/rodada-3-critico.md`
+**Nota: 8,8 / 10,0** — veredito **REVISÃO NECESSÁRIA** (média abaixo de
+9,0 por falta de evidência visual: sem aparelho/emulador, nada foi
+verificado em tela; os P1 restantes são do núcleo, fora do escopo de UI).
+Sem regressão em relação à rodada 2; R2-C-05 e o UseKtx do R2-C-10
+fechados. Próximo ciclo depende de capturas de tela do APK debug.
+
+## Rodada 4 — concluída (redesign de layout)
+
+Ciclo Criador ↔ Crítico rigoroso com subagentes independentes (3 rodadas
+de auditoria). Fundação: `ui/layout/Layout.kt` (MdgScreenScaffold,
+MdgContentColumn, SectionHeader, mdgContentWidth) — commit `47ee094`.
+Redesigns: Biblioteca (`70e1164`), Onboarding + Configurações
+(`aac614b`), correções dos críticos (`a9717c9`, `b94e82b`, `92c52cd`,
+`2b0942d`). Relatórios: `reports/rodada-4-criador.md`,
+`reports/rodada-4-critico.md`.
+**CI:** rodada 2 verde `49854423610` (6m22s); rodada 3 verde
+`49862218464` (7m22s) — lintDebug, testDebugUnitTest, detektDesign,
+assembleDebug/Release.
+**Crítico:** 6,9 REJEITADO (rodada 1, 14 achados) → 8,0 REVISÃO
+NECESSÁRIA (rodada 2) → **9,1 APROVADO** (rodada 3, média ponderada;
+teto de Visual por falta de prints — sem aparelho neste ambiente).
+Ressalvas não-bloqueantes: dívida RTL pré-existente (12 telas com
+ArrowBack antigo), prints pendentes, GameCover duplicando nome no
+TalkBack. Nota 10 é inalcançável pela calibração do projeto.
+
+## Rodada 5 — concluída (auditoria visual com gravação real)
+
+O dono gravou o aparelho rodando o build da rodada 4 (83,6 s); 55 frames
+extraídos e auditados pelo crítico. **8,4 REVISÃO NECESSÁRIA** com 6
+achados V-01..V-06 (fantasma de crossfade universal, "Versão %1$s" cru,
+CTA duplicado no onboarding, back que some ao rolar, botão "Reini…"
+elipsado, HUD ilegível) — todos corrigidos no commit `0537c8b`; a parte
+"largura de 37%" do V-05 foi refutada (default M3 de 360dp medido em
+paisagem). Relatórios: `reports/rodada-5-critico.md`,
+`reports/rodada-5-criador.md`.
+**PENDENTE:** push + CI + APKs — o token de GitHub se perdeu na
+reciclagem do sandbox e não há credencial no ambiente. A rodada 6 exige
+nova gravação (checklist no relatório do criador).
+
+## Rodada 6 — concluída (verificação em vídeo da rodada 5)
+
+Gravação do dono no build da rodada 5 auditada: **8,8 REVISÃO
+NECESSÁRIA** (↑ de 8,4). V-01 (fim do fantasma), V-03 (CTA único),
+V-04 (back pinned) e V-05 ("Reiniciar" completo) RESOLVIDOS em vídeo;
+V-02 e V-06 corretos no código, sem cobertura na gravação. Achados
+menores V2-01 (tipografia do painel do driver) e V2-02 (alvos de 48dp)
+corrigidos nesta rodada. Relatórios: `reports/rodada-6-critico.md`,
+`reports/rodada-6-criador.md`. Próxima gravação: checklist no relatório
+do criador (Sobre, HUD rodando, Claro/AMOLED, paisagem, fontScale).
+
+## Rodada 7 — concluída (consistência das 9 telas fora da receita, sem gravação)
+
+A pedido do dono (continuar sem gravar), auditoria de código das telas
+que nunca passaram pelo redesign: 9 achados C3-01..C3-09, todos
+corrigidos (AutoMirrored/RTL, esqueleto pinned + largura 840dp, estados
+da receita, alvos 48dp, bodyMedium, liveRegion) + bug latente do
+esqueleto corrigido (MdgContentColumn descartava o modifier — captura de
+teclas do gamepad morreria em silêncio). Três falhas de CI seguidas do
+Criador (imports) reprovadas antes do aparelho; verde em `235f70f`.
+Nota do crítico (teto sem vídeo aplicado com rigor): **8,3 REVISÃO
+NECESSÁRIA** — o ganho real é Consistência 9,0 e cobertura total da
+receita; Visual/M3/UX dependem da gravação final (checklist no
+relatório do criador). Relatórios: `reports/rodada-7-critico.md`,
+`reports/rodada-7-criador.md`.
+
+
+## DirectInput real (branch feat/directinput-real) — rodada 1
+
+Modo de saída do Virtual Gamepad (Gamepad/DirectInput padrão, zero
+teclado A7; Teclado/Mouse legado explícito), dispositivo DirectInput
+genuíno (caps 6/32/1, v7+2, props aplicadas, buffered, hot-plug A8,
+ciclo de vida A10), dinput_probe.exe headless no CI (A1-A7/A9, exit 0)
+e latência fim-a-fim ~0,002 ms. Bugs ABI reais corrigidos com o probe:
+DIDEVICEINSTANCEA invertido, DIPROP_* por valor de ponteiro, POV tratado
+como eixo, NOP longo no JIT. Crítico: 8,5 REVISÃO (DI-01/01b corrigidos
+com CI verde; DI-02/DI-03 e A12/A14 pendentes — aparelho/jogo). Docs em
+docs/directinput/.

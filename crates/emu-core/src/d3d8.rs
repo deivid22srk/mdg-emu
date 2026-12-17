@@ -1942,6 +1942,101 @@ fn ensure_texture_surface_bits(m: &mut Machine, surf: Address) {
 /// Devolve `(valor_em_eax, número_de_argumentos_explícitos)`, **sem contar o
 /// `this`**. É a contagem que o `call_com` usa para limpar a pilha (a ABI real
 /// do D3D8 empilha o `this` como primeiro argumento).
+/// Trace de diagnóstico das chamadas DirectInput do jogo (rodada 3 —
+/// Madagascar): anel limitado de linhas legíveis. O lado Android drena
+/// com `di_trace_drain()` no `nativeFrameTick`/`nativeStats` e imprime
+/// no logcat (tag `emu-di`) — sem isso, o logcat do aparelho não tem
+/// UMA linha do emulador e o teste do usuário não produz evidência.
+/// `GetDeviceState`/`GetDeviceData` são polados por frame: só os 8
+/// primeiros e depois 1 a cada 128 (com o total acumulado) para o anel
+/// não afogar de polls.
+static DI_TRACE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::VecDeque<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Default::default()));
+static DI_GDS_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DI_GDD_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Empurra uma linha no anel (cap 96; o mais antigo sai).
+pub fn di_trace_push(line: String) {
+    let mut q = DI_TRACE.lock().unwrap();
+    if q.len() >= 96 {
+        q.pop_front();
+    }
+    q.push_back(line);
+}
+
+/// Drena o anel (as linhas saem — cada chamada entrega uma vez só).
+pub fn di_trace_drain() -> Vec<String> {
+    let mut q = DI_TRACE.lock().unwrap();
+    q.drain(..).collect()
+}
+
+/// Nome dos métodos de `IDirectInputDevice8` conforme o índice do
+/// dispatch deste HLE (a vtable aqui não é a ordem canônica do
+/// `dinput.h` — é a ordem que o `idirect_input_device8` implementa).
+fn di_dev_method(index: usize) -> &'static str {
+    match index {
+        3 => "GetCapabilities",
+        4 => "EnumObjects",
+        5 => "GetProperty",
+        6 => "SetProperty",
+        7 => "Acquire",
+        8 => "Unacquire",
+        9 => "GetDeviceState",
+        10 => "GetDeviceData",
+        11 => "SetDataFormat",
+        12 => "SetEventNotification",
+        13 => "SetCooperativeLevel",
+        14 => "GetObjectInfo",
+        15 => "GetDeviceInfo",
+        _ => "idx?",
+    }
+}
+
+/// Linha de trace para uma chamada dinput que acabou de retornar.
+fn di_trace_call(iface: &str, index: usize, this: Address, args: &[u32; 8], ret: u32) {
+    use std::sync::atomic::Ordering;
+    let name = if iface == "DI8" {
+        if index == 3 {
+            "CreateDevice"
+        } else {
+            return; // CreateDevice é o que interessa do DI8 (o resto é init de runtime)
+        }
+    } else {
+        di_dev_method(index)
+    };
+    // Throttle dos polados por frame: primeiros 8 + 1 a cada 128.
+    let n;
+    if index == 9 {
+        n = DI_GDS_N.fetch_add(1, Ordering::Relaxed) + 1;
+        if n > 8 && n % 128 != 1 {
+            return;
+        }
+    } else if index == 10 {
+        n = DI_GDD_N.fetch_add(1, Ordering::Relaxed) + 1;
+        if n > 8 && n % 128 != 1 {
+            return;
+        }
+    } else {
+        n = 0;
+    }
+    let total = if n > 0 {
+        format!(" (n={})", n)
+    } else {
+        String::new()
+    };
+    let extra = match index {
+        9 | 11 => format!(" a0={}", args[0]), // tamanho / ponteiro do formato
+        13 => format!(" hwnd=0x{:x} flags=0x{:x}", args[0], args[1]),
+        7 | 8 | 12 => format!(" h=0x{:x}", args[0]),
+        _ => String::new(),
+    };
+    di_trace_push(format!(
+        "{} dev0x{:x} {}{} ret=0x{:x}{}",
+        iface, this, name, extra, ret, total
+    ));
+}
+
 pub fn dispatch(
     m: &mut Machine,
     kind: &str,
@@ -2034,8 +2129,16 @@ pub fn dispatch(
         | "IVideoWindow" | "IBasicVideo" | "IBasicAudio" | "IMediaSeeking" => {
             crate::directshow::dispatch(m, kind, index, this, args)
         }
-        "IDirectInput8" | "IDirectInput" => idirect_input8(m, index, this, args),
-        "IDirectInputDevice8" => idirect_input_device8(m, index, this, args),
+        "IDirectInput8" | "IDirectInput" => {
+            let (ret, n) = idirect_input8(m, index, this, args)?;
+            di_trace_call("DI8", index, this, args, ret);
+            Ok((ret, n))
+        }
+        "IDirectInputDevice8" => {
+            let (ret, n) = idirect_input_device8(m, index, this, args)?;
+            di_trace_call("DEV", index, this, args, ret);
+            Ok((ret, n))
+        }
         "ID3DXBuffer" => d3dx_buffer(m, index, this, args),
         _ => Ok((0, 0)),
     }
@@ -2158,16 +2261,23 @@ fn dev_type_for_version(kind: u32, version: u32) -> u32 {
 /// Monta um `DIDEVICEINSTANCEA` (580 bytes) para um dispositivo.
 fn did_instance(guid: [u8; 16], dev_type: u32, instance_name: &str, product_name: &str) -> [u8; 580] {
     let mut buf = [0u8; 580];
+    // Layout REAL do `DIDEVICEINSTANCEA` (`dinput.h`, 32 bits): dwSize(0),
+    // guidInstance(4), dwDevType(20), tszInstanceName[260](24), guidProduct
+    // (284), tszProductName[260](300), guidFFDriver(560), wUsagePage(576),
+    // wUsage(578) = 580. Antes o dwDevType ficava em +36 com o guidProduct
+    // em +20 (layout invertido) — o Madagascar lia só o guidInstance (+4,
+    // que já estava certo) e funcionava por sorte; o dinput_probe (A1) e
+    // qualquer jogo que leia dwDevType/nome quebrariam.
     buf[0..4].copy_from_slice(&DIDEVICEINSTANCE_SIZE.to_le_bytes());
-    buf[4..20].copy_from_slice(&guid);
-    buf[20..36].copy_from_slice(&guid); // guidProduct = guidInstance
-    buf[36..40].copy_from_slice(&dev_type.to_le_bytes());
+    buf[4..20].copy_from_slice(&guid); // guidInstance
+    buf[20..24].copy_from_slice(&dev_type.to_le_bytes()); // dwDevType
     let inst = instance_name.as_bytes();
     let n = inst.len().min(259);
-    buf[40..40 + n].copy_from_slice(&inst[..n]);
+    buf[24..24 + n].copy_from_slice(&inst[..n]); // tszInstanceName[260]
+    buf[284..300].copy_from_slice(&guid); // guidProduct = guidInstance
     let prod = product_name.as_bytes();
     let n = prod.len().min(259);
-    buf[300..300 + n].copy_from_slice(&prod[..n]);
+    buf[300..300 + n].copy_from_slice(&prod[..n]); // tszProductName[260]
     // guidFFDriver (0x230) fica zero (sem force feedback); wUsagePage/wUsage
     // (0x240/0x242) ficam zero.
     buf
@@ -2200,12 +2310,29 @@ static ACQUIRED_DEVS: std::sync::LazyLock<std::sync::Mutex<std::collections::Has
 /// `dwAxes`, `dwButtons`, `dwPOVs`, resto zero. Antes escrevia 44 bytes
 /// zerados — o jogo (RenderWare) lê `dwAxes`/`dwButtons` para decidir o
 /// formato do estado.
+/// `DIERR_*` de ciclo de vida do dispositivo (`dinput.h` do mingw/zig):
+/// `INPUTLOST` = `MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32,
+/// ERROR_READ_FAULT)` (ERROR_READ_FAULT = 30, `error.h:35`) = 0x8007001E;
+/// `NOTACQUIRED` = ERROR_INVALID_ACCESS (12) = 0x8007000C;
+/// `ACQUIRED` = ERROR_BUSY (170) = 0x800700AA.
+/// `DEVICENOTCONNECTED` não existe no header do mingw, mas o MSDN
+/// (`IDirectInput8::CreateDevice` return values) e o Wine (`dinput.h`)
+/// o definem como `FACILITY_WIN32 | ERROR_DEVICE_NOT_CONNECTED` (1167,
+/// winerror.h do SDK) = 0x8007048F — usado no hot-plug (A8).
+const DIERR_INPUTLOST: u32 = 0x8007_001E;
+const DIERR_NOTACQUIRED: u32 = 0x8007_000C;
+const DIERR_ACQUIRED: u32 = 0x8007_00AA;
+const DIERR_DEVICENOTCONNECTED: u32 = 0x8007_048F;
+
 fn didevcaps(kind: u32) -> [u8; 44] {
     let mut buf = [0u8; 44];
     let (dev_type, axes, buttons, povs) = match kind {
         INPUT_DEV_KEYBOARD => (DI8DEVTYPE_KEYBOARD, 0, 0, 0),
         INPUT_DEV_MOUSE => (DI8DEVTYPE_MOUSE, 3, 8, 0),
-        INPUT_DEV_GAMEPAD => (DI8DEVTYPE_GAMEPAD, 6, 12, 0),
+        // A2 (missão): ≥6 eixos, ≥1 POV, ≥16 botões (alvo 32). O estado
+        // canônico expõe 32 slots de botão (`JOY_BUTTON_MAP`, os 16
+        // primeiros com produtor) e 1 POV real a partir do D-pad.
+        INPUT_DEV_GAMEPAD => (DI8DEVTYPE_GAMEPAD, 6, 32, 1),
         _ => (0, 0, 0, 0),
     };
     let mut put = |off: usize, v: u32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
@@ -2331,6 +2458,11 @@ const GUID_RZ_AXIS: [u8; 16] = [
 ];
 const GUID_BUTTON: [u8; 16] = [
     0xf0, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+/// `DEFINE_GUID(GUID_POV, 0xA36D02F2,0xC9F3,0x11CF,...)` — `dinput.h:67`
+/// do header do zig (mingw-w64).
+const GUID_POV: [u8; 16] = [
+    0xf2, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
 ];
 const GUID_KEY: [u8; 16] = [
     0x20, 0x82, 0x72, 0x55, 0x3c, 0xd3, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
@@ -2554,7 +2686,7 @@ fn di_objects(kind: u32) -> Vec<DiObject> {
                     name,
                 });
             }
-            for b in 0..12u32 {
+            for b in 0..32u32 {
                 objs.push(DiObject {
                     guid_type: GUID_BUTTON,
                     ofs: 48 + b,
@@ -2571,10 +2703,20 @@ fn di_objects(kind: u32) -> Vec<DiObject> {
                         8 => "Button 8",
                         9 => "Button 9",
                         10 => "Button 10",
-                        _ => "Button 11",
+                        11 => "Button 11",
+                        _ => "Button 12+",
                     },
                 });
             }
+            // A2 (missão): 1 POV hat — o D-pad já alimenta `rgdwPOV[0..4]`
+            // no estado canônico (`emu_input::joy_state_bytes`); o objeto
+            // é o slot 0 (dwOfs 32), como um joystick real de 1 POV.
+            objs.push(DiObject {
+                guid_type: GUID_POV,
+                ofs: 32,
+                dw_type: DIDFT_POV,
+                name: "POV Hat",
+            });
         }
         _ => {}
     }
@@ -2621,6 +2763,20 @@ fn diprop_id(guid: &[u8; 16]) -> Option<u32> {
         if (1..=26).contains(&n) {
             return Some(n);
         }
+    }
+    None
+}
+
+/// Identifica a propriedade do `SetProperty`/`GetProperty` no ABI REAL:
+/// `DIPROP_*` é `MAKEDIPROP(n)` = `(REFGUID)n` — o VALOR do ponteiro é o
+/// discriminante (Wine `dinput.h`: `#define DIPROP_RANGE MAKEDIPROP(4)`,
+/// comparado por identidade de ponteiro, nunca desreferenciado). Um jogo
+/// real passa o literal `4` e o emulador, se desreferenciar, lê memória
+/// no endereço 4 e faulta. Forma alternativa tolerada: ponteiro para uma
+/// struct GUID cujo primeiro DWORD é o id (1..26) e o resto zero.
+fn diprop_id_from_ptr(rguid: u32) -> Option<u32> {
+    if (1..=26).contains(&rguid) {
+        return Some(rguid);
     }
     None
 }
@@ -2685,6 +2841,16 @@ static DI_BUFFERS: std::sync::LazyLock<std::sync::Mutex<HashMap<Address, DiBuffe
 static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(1);
 
+/// Um objeto do formato de dados (`DIOBJECTDATAFORMAT` parseado): offset
+/// no buffer de estado + família (botão / eixo relativo / POV / eixo ABS).
+#[derive(Debug, Clone, Copy)]
+struct DiFormatObj {
+    ofs: u32,
+    is_button: bool,
+    is_rel: bool,
+    is_pov: bool,
+}
+
 /// Formato de dados guardado por `SetDataFormat`: `(dwDataSize, objetos)`,
 /// onde cada objeto é `(dwOfs, é botão, é eixo relativo)` — botão lê 1 byte,
 /// eixo/POV lê 4 bytes LE no offset; eixo relativo (`DIDFT_RELAXIS`) tem a
@@ -2695,7 +2861,7 @@ static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
 /// da `dinput8.dll` não são exportados como dados — ver
 /// `di_parse_data_format`).
 static DI_DATA_FORMATS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<Address, (u32, Vec<(u32, bool, bool)>)>>,
+    std::sync::Mutex<HashMap<Address, (u32, Vec<DiFormatObj>)>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Lê o valor de um objeto do formato no buffer de estado vivo: botão =
@@ -2713,7 +2879,8 @@ fn di_format_value(state: &[u8], ofs: u32, is_button: bool) -> u32 {
 }
 
 /// Estado vivo do dispositivo pelo TAMANHO do formato (`dwDataSize`): 256
-/// = teclado, 20 = mouse (`DIMOUSESTATE2`), 272 = gamepad (`DIJOYSTATE2`).
+/// = teclado, 20 = mouse (`DIMOUSESTATE2`), 272 = gamepad (`DIJOYSTATE2`),
+/// 80 = gamepad v7 (`DIJOYSTATE`, prefixo do 272).
 /// É o mesmo estado do `GetDeviceState`, mas SEM o pulso do
 /// `EMU_AUTOENTER` (o pulso é injeção de teste no `GetDeviceState`, não
 /// input real — não entra no buffer).
@@ -2722,13 +2889,90 @@ fn di_live_state_by_size(size: u32) -> Vec<u8> {
         256 => emu_input::keyboard_state_bytes().to_vec(),
         20 => emu_input::mouse_state_bytes().to_vec(),
         272 => emu_input::joy_state_bytes().to_vec(),
+        // A3 (missão): `c_dfDIJoystick` (v7) = 80 bytes (`sizeof`
+        // confirmado no header: 12 membros de 4 bytes + rgbButtons[32]) —
+        // é o PREFIXO do `DIJOYSTATE2` (mesmos offsets de lX..lRz,
+        // sliders, POVs e dos 32 primeiros botões).
+        80 => emu_input::joy_state_bytes()[0..80].to_vec(),
         _ => vec![0u8; size as usize],
     }
 }
 
+/// A4 (missão): aplica as props efetivamente SETADAS pelo jogo
+/// (`DIPROP_RANGE`/`DEADZONE`/`SATURATION`, `di_set_property`) aos eixos
+/// ABS do buffer vivo do gamepad. Pipeline por eixo (norm em [-1,1],
+/// estado canônico é [-1000,1000]):
+/// 1. DEADZONE (0..10000): |norm| < dz → 0; acima, remapeia a janela
+///    restante para [-1,1] (sem pulo no fim da zona morta);
+/// 2. SATURATION (0..10000, default 10000): |norm| ≥ sat → satura;
+/// 3. RANGE (lMin,lMax): min + (norm+1)/2 · (max-min).
+/// Sem props setadas (default do Wine): identidade — o buffer sai
+/// exatamente como o estado canônico (R-02: o Madagascar lê
+/// [-1000,1000] e nada muda). Só age sobre objetos ABSAXIS do formato
+/// declarado por `SetDataFormat` (o que define quais offsets são eixos).
+fn di_apply_axis_props(this: Address, buf: &mut [u8]) {
+    let objs = match DI_DATA_FORMATS.lock().unwrap().get(&this) {
+        Some((_, objs)) => objs.clone(),
+        None => return,
+    };
+    for &obj in objs.iter() {
+        let DiFormatObj { ofs, is_button, is_rel, is_pov } = obj;
+        let o = ofs as usize;
+        if is_button || is_rel || is_pov || o + 4 > buf.len() {
+            continue;
+        }
+        let dz = di_prop_set_dword(this, DIPROP_DEADZONE, ofs);
+        let sat = di_prop_set_dword(this, DIPROP_SATURATION, ofs);
+        // RANGE por objeto (DIPH_BYOFFSET) ou por dispositivo (DIPH_DEVICE,
+        // key 0) — busca dentro de um lock só (o guard é temporário).
+        let range = {
+            let ranges = DI_PROPS_RANGE.lock().unwrap();
+            ranges
+                .get(&(this, DIPROP_RANGE, ofs))
+                .or_else(|| ranges.get(&(this, DIPROP_RANGE, 0)))
+                .copied()
+        };
+        if dz.is_none() && sat.is_none() && range.is_none() {
+            continue; // nada setado para este eixo: identidade (R-02)
+        }
+        let v = i32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
+        let mut norm = (v as f64 / 1000.0).clamp(-1.0, 1.0);
+        if let Some(dz) = dz {
+            let d = (dz as f64 / 10000.0).clamp(0.0, 0.999);
+            if norm.abs() < d {
+                norm = 0.0;
+            } else {
+                norm = norm.signum() * (norm.abs() - d) / (1.0 - d);
+            }
+        }
+        if let Some(sat) = sat {
+            let s = (sat as f64 / 10000.0).clamp(0.01, 1.0);
+            if norm.abs() > s {
+                norm = norm.signum() * s;
+            }
+            if s < 1.0 {
+                norm /= s; // reescala: saturação atinge o range completo
+            }
+        }
+        let out = match range {
+            Some((lmin, lmax)) => {
+                lmin as f64 + (norm + 1.0) / 2.0 * (lmax - lmin) as f64
+            }
+            None => norm * 1000.0,
+        };
+        let out = out.round() as i32;
+        buf[o..o + 4].copy_from_slice(&out.to_le_bytes());
+    }
+}
+
+/// Lê uma propriedade DWORD guardada (`SetProperty`) — `None` quando NÃO
+/// setada (o default do Wine vale e o fill é identidade, R-02).
+fn di_prop_set_dword(this: Address, id: u32, obj: u32) -> Option<u32> {
+    DI_PROPS_DWORD.lock().unwrap().get(&(this, id, obj)).copied()
+}
+
 /// Lê uma propriedade DWORD guardada (`SetProperty`) ou o default real.
-fn di_prop_dword(this: Address, id: u32, obj: u32) -> u32 {
-    if let Some(v) = DI_PROPS_DWORD
+fn di_prop_dword(this: Address, id: u32, obj: u32) -> u32 {    if let Some(v) = DI_PROPS_DWORD
         .lock()
         .unwrap()
         .get(&(this, id, obj))
@@ -2873,7 +3117,7 @@ fn di_collect_buffered_from_state(m: &mut Machine, this: Address, state: &[u8]) 
     }
     let mapped: Vec<(u32, u32, bool, bool)> = objects
         .iter()
-        .map(|&(ofs, is_button, is_rel)| (ofs, ofs, is_button, is_rel))
+        .map(|&o| (o.ofs, o.ofs, o.is_button, o.is_rel))
         .collect();
     di_collect_from_state(m, this, state, &mapped);
 }
@@ -2943,7 +3187,7 @@ fn di_deliver_mouse_edges(m: &mut Machine, this: Address) {
             match DI_DATA_FORMATS.lock().unwrap().get(&this) {
                 Some((_, objs)) => objs
                     .iter()
-                    .map(|&(ofs, b, r)| (ofs, ofs, b, r))
+                    .map(|&o| (o.ofs, o.ofs, o.is_button, o.is_rel))
                     .collect(),
                 None => return,
             }
@@ -3018,7 +3262,7 @@ pub fn di_poll_buffered_devices(m: &mut Machine) {
 fn di_parse_data_format(
     m: &mut Machine,
     fmt: Address,
-) -> Option<(u32, Vec<(u32, bool, bool)>)> {
+) -> Option<(u32, Vec<DiFormatObj>)> {
     let mut head = [0u8; 24];
     if m.memory_read_buf(fmt, &mut head).is_err() {
         return None;
@@ -3050,7 +3294,10 @@ fn di_parse_data_format(
         let family = dw_type & 0xFF;
         let is_button = matches!(family, 0x04 | 0x08 | 0x0C);
         let is_rel = family == 0x01;
-        objects.push((ofs, is_button, is_rel));
+        // POV (`DIDFT_POV` 0x10): valor de 4 bytes como os eixos, mas NÃO
+        // é eixo — props de RANGE/DEADZONE/SATURATION não se aplicam.
+        let is_pov = family == 0x10;
+        objects.push(DiFormatObj { ofs, is_button, is_rel, is_pov });
     }
     Some((dw_data_size, objects))
 }
@@ -3253,13 +3500,20 @@ fn di_get_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Addres
     if rguid == 0 || pdiph == 0 {
         return DIERR_INVALIDPARAM;
     }
-    let mut guid = [0u8; 16];
-    if m.memory_read_buf(rguid, &mut guid).is_err() {
-        return DIERR_INVALIDPARAM;
-    }
-    let id = match diprop_id(&guid) {
+    // ABI real primeiro: o VALOR do ponteiro é o discriminante
+    // (`DIPROP_RANGE` = (REFGUID)4 — ver `diprop_id_from_ptr`).
+    let id = match diprop_id_from_ptr(rguid) {
         Some(id) => id,
-        None => return DIERR_UNSUPPORTED,
+        None => {
+            let mut guid = [0u8; 16];
+            if m.memory_read_buf(rguid, &mut guid).is_err() {
+                return DIERR_INVALIDPARAM;
+            }
+            match diprop_id(&guid) {
+                Some(id) => id,
+                None => return DIERR_UNSUPPORTED,
+            }
+        }
     };
     let dw_size = match m.memory_read_u32(pdiph) {
         Ok(v) => v,
@@ -3316,13 +3570,20 @@ fn di_set_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Addres
     if rguid == 0 || pdiph == 0 {
         return DIERR_INVALIDPARAM;
     }
-    let mut guid = [0u8; 16];
-    if m.memory_read_buf(rguid, &mut guid).is_err() {
-        return DIERR_INVALIDPARAM;
-    }
-    let id = match diprop_id(&guid) {
+    // ABI real primeiro: o VALOR do ponteiro é o discriminante
+    // (`DIPROP_RANGE` = (REFGUID)4 — ver `diprop_id_from_ptr`).
+    let id = match diprop_id_from_ptr(rguid) {
         Some(id) => id,
-        None => return DIERR_UNSUPPORTED,
+        None => {
+            let mut guid = [0u8; 16];
+            if m.memory_read_buf(rguid, &mut guid).is_err() {
+                return DIERR_INVALIDPARAM;
+            }
+            match diprop_id(&guid) {
+                Some(id) => id,
+                None => return DIERR_UNSUPPORTED,
+            }
+        }
     };
     let dw_size = match m.memory_read_u32(pdiph) {
         Ok(v) => v,
@@ -3467,6 +3728,13 @@ fn idirect_input8(
                     };
                 }
             }
+            // A8 (hot-plug): criar o device do gamepad com o Virtual
+            // Gamepad desligado falha como num joystick desconectado
+            // (MSDN `CreateDevice`: DIERR_DEVICENOTCONNECTED; verificado
+            // como FACILITY_WIN32 | ERROR_DEVICE_NOT_CONNECTED = 1167).
+            if kind == INPUT_DEV_GAMEPAD && !emu_input::pad_present() {
+                return Ok((DIERR_DEVICENOTCONNECTED, 3));
+            }
             let dev = m.create_com_object(
                 "IDirectInputDevice8",
                 crate::IDIRECTINPUTDEVICE8,
@@ -3508,7 +3776,11 @@ fn idirect_input8(
             // dispositivos são "attached", então não há nada a filtrar.
             let want_keyboard = matches!(dev_class, 0 | 1 | 3);
             let want_mouse = matches!(dev_class, 0 | 1 | 2);
-            let want_gamepad = matches!(dev_class, 0 | 1 | 4);
+            let want_gamepad = matches!(dev_class, 0 | 1 | 4)
+                // A8 (hot-plug): o gamepad só é enumerado com o Virtual
+                // Gamepad ligado na UI — como um joystick real, que some
+                // da enumeração quando desconectado. O jogo re-enumera.
+                && emu_input::pad_present();
             if callback != 0 {
                 // A versão do DirectInput do cliente (guardada em
                 // `data[0]` do objeto na criação) decide o esquema de
@@ -3549,7 +3821,10 @@ fn idirect_input8(
             let mut guid = [0u8; 16];
             let found = rguid != 0
                 && m.memory_read_buf(rguid, &mut guid).is_ok()
-                && di_device_by_guid(&guid).is_some();
+                // A8: o gamepad "sumido" (Virtual Gamepad off) não existe
+                // para o `GetDeviceStatus` (como um joystick desconectado).
+                && di_device_by_guid(&guid).is_some()
+                && (guid != GUID_EMU_GAMEPAD || emu_input::pad_present());
             if found {
                 Ok((0, 1))
             } else {
@@ -3774,6 +4049,15 @@ fn idirect_input_device8(
         9 => {
             let size = args[0];
             let out = args[1];
+            // A8 (hot-plug): com o Virtual Gamepad desligado, as leituras
+            // de JOYSTICK (272 = DIJOYSTATE2, 80 = DIJOYSTATE v7) perdem o
+            // dispositivo (`DIERR_INPUTLOST` — `dinput.h`: FACILITY_WIN32
+            // | ERROR_READ_FAULT). Teclado/mouse (256/20) não mudam: os
+            // slots cruzados do Madagascar são por TAMANHO (ver acima) e
+            // nunca são gamepad.
+            if (size == 272 || size == 80) && !emu_input::pad_present() {
+                return Ok((DIERR_INPUTLOST, 2));
+            }
             if di_stats_on() {
                 use std::sync::atomic::Ordering::Relaxed;
                 match size {
@@ -3794,8 +4078,19 @@ fn idirect_input_device8(
                     256 => emu_input::keyboard_state_bytes().to_vec(),
                     20 => emu_input::mouse_state_bytes().to_vec(),
                     272 => emu_input::joy_state_bytes().to_vec(),
+                    // A3: `c_dfDIJoystick` (v7, 80 bytes) = prefixo do
+                    // DIJOYSTATE2 (mesmos offsets até rgbButtons[31]).
+                    80 => emu_input::joy_state_bytes()[0..80].to_vec(),
                     _ => vec![0u8; size as usize],
                 };
+                // A4 (missão): aplicar as props efetivamente SETADAS pelo
+                // jogo (RANGE/DEADZONE/SATURATION) aos eixos ABS do buffer
+                // vivo — só nos tamanhos de joystick e só com formato
+                // declarado (`SetDataFormat` define quais offsets são
+                // eixos). Default sem props: inalterado (R-02).
+                if size == 272 || size == 80 {
+                    di_apply_axis_props(this, &mut buf);
+                }
                 if size == 256 {
                     m.apply_fake_keys(&mut buf);
                 }
@@ -3828,6 +4123,18 @@ fn idirect_input_device8(
             let rgdod = args[1];
             let pdw_in_out = args[2];
             let flags = args[3];
+            // A8 (hot-plug): gamepad desligado → dispositivo perdido para
+            // as leituras de joystick (mesmo gate do `GetDeviceState`).
+            if DI_DATA_FORMATS
+                .lock()
+                .unwrap()
+                .get(&this)
+                .map(|&(size, _)| size == 272 || size == 80)
+                .unwrap_or(false)
+                && !emu_input::pad_present()
+            {
+                return Ok((DIERR_INPUTLOST, 4));
+            }
             // Coleta os eventos novos antes de drenar (o mouse consome os
             // deltas aqui — quem usa `GetDeviceData` não usa
             // `GetDeviceState` para o mesmo device).
@@ -4052,6 +4359,11 @@ fn idirect_input_device8(
         25 => {
             if di_stats_on() {
                 DI_POLL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            // A8 (hot-plug): Poll do device de gamepad com o Virtual
+            // Gamepad desligado → dispositivo perdido (`DIERR_INPUTLOST`).
+            if m.com_data(this, 0) == INPUT_DEV_GAMEPAD && !emu_input::pad_present() {
+                return Ok((DIERR_INPUTLOST, 0));
             }
             Ok((0, 0))
         }
@@ -12829,10 +13141,11 @@ pub(crate) fn snapshot_globals_save(
             w.write_u32(a)?;
             w.write_u32(*size)?;
             write_count(w, objects.len())?;
-            for (ofs, is_button, is_rel) in objects {
-                w.write_u32(*ofs)?;
-                write_bool(w, *is_button)?;
-                write_bool(w, *is_rel)?;
+            for obj in objects {
+                w.write_u32(obj.ofs)?;
+                write_bool(w, obj.is_button)?;
+                write_bool(w, obj.is_rel)?;
+                write_bool(w, obj.is_pov)?;
             }
         }
     }
@@ -12870,7 +13183,7 @@ pub(crate) struct GlobalsSnapshot {
     props_range: Vec<((Address, u32, u32), (i32, i32))>,
     event_sequence: u32,
     buffers: Vec<(Address, DiBufferState)>,
-    formats: Vec<(Address, (u32, Vec<(u32, bool, bool)>))>,
+    formats: Vec<(Address, (u32, Vec<DiFormatObj>))>,
     remap: Vec<(Address, Vec<(u32, u32, bool, bool)>)>,
 }
 
@@ -12943,7 +13256,12 @@ pub(crate) fn snapshot_globals_decode(
         let no = read_count(r, 65536, "objetos de formato DI")?;
         let mut objects = Vec::with_capacity(no);
         for _ in 0..no {
-            objects.push((r.read_u32()?, read_bool(r)?, read_bool(r)?));
+            objects.push(DiFormatObj {
+                ofs: r.read_u32()?,
+                is_button: read_bool(r)?,
+                is_rel: read_bool(r)?,
+                is_pov: read_bool(r)?,
+            });
         }
         formats.push((this, (size, objects)));
     }

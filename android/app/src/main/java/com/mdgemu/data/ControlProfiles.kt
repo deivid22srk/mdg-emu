@@ -20,7 +20,10 @@ import org.json.JSONObject
 enum class ControlElementType(val id: String) {
     BUTTON("button"),
     STICK("stick"),
-    D_PAD("dpad");
+    D_PAD("dpad"),
+    RANGE_BUTTON("range_button"),
+    TRACKPAD("trackpad"),
+    TRIGGER("trigger");
 
     companion object {
         fun fromId(id: String?): ControlElementType =
@@ -30,7 +33,9 @@ enum class ControlElementType(val id: String) {
 
 enum class ControlElementShape(val id: String) {
     CIRCLE("circle"),
-    ROUND_RECT("round_rect");
+    ROUND_RECT("round_rect"),
+    SQUARE("square"),
+    RECT("rect");
 
     companion object {
         fun fromId(id: String?): ControlElementShape =
@@ -40,7 +45,8 @@ enum class ControlElementShape(val id: String) {
 
 enum class BindingTarget(val id: String) {
     KEYBOARD("key"),
-    GAMEPAD("pad");
+    GAMEPAD("pad"),
+    MOUSE("mouse");
 
     companion object {
         fun fromId(id: String?): BindingTarget =
@@ -61,6 +67,32 @@ data class ControlBinding(
 )
 
 /**
+ * Opções por tipo de elemento (v2). Campos sem sentido para o tipo são
+ * simplesmente ignorados pelo engine. Defaults = comportamento v1.
+ */
+data class ElementOptions(
+    /** D-pad/stick: 8 direções (diagonais) além das 4 cardinais. */
+    val dpad8: Boolean = false,
+    /** Stick: zona morta (fração do raio), saturação e curva (1=linear, >1 responde mais no centro). */
+    val deadzone: Float = 0.12f,
+    val saturation: Float = 1f,
+    val curve: Float = 1f,
+    /** Stick flutuante: a base segue o primeiro toque dentro da área. */
+    val floating: Boolean = false,
+    /** Stick → 4 direções digitais (teclas dos bindings) com limiar. */
+    val digital: Boolean = false,
+    val digitalThreshold: Float = 0.5f,
+    /** Trackpad: sensibilidade do movimento e gestos. */
+    val sensitivity: Float = 1f,
+    val tapClick: Boolean = true,
+    val twoFingerRightClick: Boolean = true,
+    /** Faixa/trigger: nível de curso (reservado p/ gatilho analógico). */
+    val analogLevel: Float = 1f,
+    /** Stick: qual eixo o elemento alimenta (0 = esquerdo, 1 = direito). */
+    val axis: Int = 0,
+)
+
+/**
  * Um elemento posicionável de um perfil. `x`/`y` são o centro em fração
  * da largura/altura da tela (0..1); `scale` é o multiplicador de tamanho
  * (1 = botão padrão de 48dp); `visible = false` é um cluster escondido
@@ -78,6 +110,14 @@ data class ControlElement(
     val label: String = "",
     val toggle: Boolean = false,
     val visible: Boolean = true,
+    /** v2: ícone do catálogo (null = usa [label]). */
+    val icon: String? = null,
+    /** v2: ms de hold para soltar (0 = solta no dedo). */
+    val holdMs: Int = 0,
+    /** v2: feedback tátil ao pressionar. */
+    val haptic: Boolean = true,
+    /** v2: opções por tipo ([ElementOptions]). */
+    val options: ElementOptions = ElementOptions(),
 )
 
 /** Um perfil de controles: elementos + modo + velocidade do cursor. */
@@ -87,6 +127,8 @@ data class ControlProfile(
     val mode: ControlMode,
     val elements: List<ControlElement>,
     val cursorSpeed: Float = 1f,
+    /** Schema: 1 = pré-editor-v2 (sem opções/ícone), 2 = atual. */
+    val version: Int = 2,
 )
 
 const val DEFAULT_KEYBOARD_PROFILE_ID = "default-keyboard"
@@ -555,6 +597,23 @@ private fun encodeElement(element: ControlElement): JSONObject = JSONObject().ap
     put("v", element.visible)
     put("l", element.label)
     put("tg", element.toggle)
+    if (element.icon != null) put("ic", element.icon)
+    if (element.holdMs != 0) put("hd", element.holdMs)
+    if (!element.haptic) put("hp", element.haptic)
+    put("op", JSONObject().apply {
+        put("d8", element.options.dpad8)
+        put("dz", element.options.deadzone.toDouble())
+        put("sat", element.options.saturation.toDouble())
+        put("cv", element.options.curve.toDouble())
+        put("fl", element.options.floating)
+        put("dg", element.options.digital)
+        put("dth", element.options.digitalThreshold.toDouble())
+        put("se", element.options.sensitivity.toDouble())
+        put("tc", element.options.tapClick)
+        put("t2", element.options.twoFingerRightClick)
+        put("al", element.options.analogLevel.toDouble())
+        if (element.options.axis != 0) put("ax", element.options.axis)
+    })
     put("b", JSONArray().apply {
         element.bindings.forEach { put(encodeBinding(it)) }
     })
@@ -582,11 +641,32 @@ private fun decodeElement(raw: JSONObject?): ControlElement? {
             label = raw.optString("l"),
             toggle = raw.optBoolean("tg"),
             visible = raw.optBoolean("v", true),
+            icon = raw.optString("ic").takeIf { raw.has("ic") && it.isNotBlank() },
+            holdMs = raw.optInt("hd", 0).coerceIn(0, 5000),
+            haptic = raw.optBoolean("hp", true),
+            options = run {
+                val op = raw.optJSONObject("op")
+                ElementOptions(
+                    dpad8 = op?.optBoolean("d8") ?: false,
+                    deadzone = op?.optDouble("dz", 0.12)?.toFloat()?.coerceIn(0f, 0.9f) ?: 0.12f,
+                    saturation = op?.optDouble("sat", 1.0)?.toFloat()?.coerceIn(0.5f, 1f) ?: 1f,
+                    curve = op?.optDouble("cv", 1.0)?.toFloat()?.coerceIn(0.5f, 3f) ?: 1f,
+                    floating = op?.optBoolean("fl") ?: false,
+                    digital = op?.optBoolean("dg") ?: false,
+                    digitalThreshold = op?.optDouble("dth", 0.5)?.toFloat()?.coerceIn(0.1f, 0.9f) ?: 0.5f,
+                    sensitivity = op?.optDouble("se", 1.0)?.toFloat()?.coerceIn(0.25f, 4f) ?: 1f,
+                    tapClick = op?.optBoolean("tc", true) ?: true,
+                    twoFingerRightClick = op?.optBoolean("t2", true) ?: true,
+                    analogLevel = op?.optDouble("al", 1.0)?.toFloat()?.coerceIn(0.25f, 1f) ?: 1f,
+                    axis = (op?.optInt("ax", 0) ?: 0).coerceIn(0, 1),
+                )
+            },
         )
     }.getOrNull()
 }
 
 fun encodeControlProfile(profile: ControlProfile): String = JSONObject().apply {
+    put("ver", profile.version)
     put("id", profile.id)
     put("name", profile.name)
     put("mode", profile.mode.id)
@@ -613,6 +693,7 @@ fun decodeControlProfile(raw: String?): ControlProfile? {
             mode = ControlMode.fromId(root.optString("mode")),
             elements = elements,
             cursorSpeed = root.optDouble("cursor", 1.0).toFloat().coerceIn(0.25f, 4f),
+            version = root.optInt("ver", 1),
         )
     }.getOrNull()
 }
