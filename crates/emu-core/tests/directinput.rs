@@ -5,8 +5,16 @@
 //! O callback do guest é um trechinho de x86 escrito na memória do guest
 //! (o interpretador o executa via `call_guest`, como faz com o wndproc).
 
+/// Os testes compartilham statics globais do HLE (DI_PROPS_*,
+/// DI_DATA_FORMATS, ACQUIRED_DEVS) keyeadas por endereços de guest que
+/// COLIDEM entre testes (todo teste monta a mesma máquina) — sem
+/// serializar, um teste vê props/fila de outro (corrida que quebrou o CI
+/// 50010038799). Guard adquirido em cada teste.
+static DI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
+
 
 const SCRATCH: u32 = 0x1000_0000;
 const STACK_TOP: u32 = 0x0020_0000;
@@ -135,6 +143,7 @@ fn last(m: &emu_core::Machine) -> u32 {
 
 #[test]
 fn enum_devices_gamectrl_enumerates_gamepad() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let (ret, n) = enum_devices(&mut m, 4, CB_ADDR);
     assert_eq!((ret, n), (0, 4)); // DI_OK, limpa 4 args
@@ -148,6 +157,7 @@ fn enum_devices_gamectrl_enumerates_gamepad() {
 
 #[test]
 fn enum_devices_keyboard_enumerates_keyboard() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let (ret, _n) = enum_devices(&mut m, 3, CB_ADDR);
     assert_eq!(ret, 0);
@@ -167,6 +177,7 @@ fn enum_devices_keyboard_enumerates_keyboard() {
 
 #[test]
 fn enum_devices_pointer_enumerates_mouse() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let (ret, _n) = enum_devices(&mut m, 2, CB_ADDR);
     assert_eq!(ret, 0);
@@ -186,6 +197,7 @@ fn enum_devices_pointer_enumerates_mouse() {
 
 #[test]
 fn enum_devices_all_enumerates_three() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let (ret, _n) = enum_devices(&mut m, 0, CB_ADDR);
     assert_eq!(ret, 0);
@@ -198,6 +210,7 @@ fn enum_devices_all_enumerates_three() {
 
 #[test]
 fn enum_devices_stop_halts_enumeration() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let (ret, _n) = enum_devices(&mut m, 0, CB_STOP_ADDR);
     assert_eq!(ret, 0);
@@ -262,6 +275,7 @@ fn assert_joy_idle(buf: &[u8]) {
 /// corrida entre elas.
 #[test]
 fn get_device_state_keyboard_autoenter() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let kbd = create_device(&mut m, &GUID_SYS_KEYBOARD);
     let mouse = create_device(&mut m, &GUID_SYS_MOUSE);
@@ -320,6 +334,7 @@ fn get_device_state_keyboard_autoenter() {
 /// assinaturas do `dinput.h`.
 #[test]
 fn com_arg_counts_match_dinput_signatures() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let zero_args = [0u32; 8];
     let cases: &[(usize, &str, u32)] = &[
@@ -379,6 +394,7 @@ fn com_arg_counts_match_dinput_signatures() {
 /// A limpeza da pilha continua 2 args nos dois.
 #[test]
 fn run_control_panel_is_honest() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     const DIERR_UNSUPPORTED: u32 = 0x8000_4001;
     const DIERR_INVALIDPARAM: u32 = 0x8007_0057;
     let mut m = setup();
@@ -427,6 +443,7 @@ fn run_control_panel_is_honest() {
 /// `E_NOINTERFACE` e zera o `out`.
 #[test]
 fn device_query_interface_aceita_iids_versionados() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let dev = create_device(&mut m, &GUID_SYS_KEYBOARD);
     // IIDs versionados do device, bytes little-endian como o guest os vê.
@@ -504,6 +521,7 @@ fn create_device_this(m: &mut emu_core::Machine, guid: &[u8; 16], this: u32) -> 
 /// batman-input7-findings.md).
 #[test]
 fn enum_devices_di5_usa_esquema_pre_dx8() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let di5 = m
         .create_com_object("IDirectInput", emu_core::IDIRECTINPUT, vec![0x0500, 0, 0, 0])
@@ -526,6 +544,7 @@ fn enum_devices_di5_usa_esquema_pre_dx8() {
 /// carrega a versão do criador em `data[8]` e devolve o dwDevType antigo.
 #[test]
 fn get_device_info_di5_usa_esquema_pre_dx8() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let di5 = m
         .create_com_object("IDirectInput", emu_core::IDIRECTINPUT, vec![0x0500, 0, 0, 0])
@@ -543,6 +562,7 @@ fn get_device_info_di5_usa_esquema_pre_dx8() {
 /// Controle DI8: um objeto com versão 0x0800 vê o esquema DI8.
 #[test]
 fn enum_devices_di8_usa_esquema_di8() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     let mut m = setup();
     let di8 = m
         .create_com_object(

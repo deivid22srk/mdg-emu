@@ -14,6 +14,8 @@ SHA auditado: a43f7c4 (+ b8a55b3 corrige DI-01; + fix DI-06 na corrida de testes
 
 | DI-06 | ALTO | CI 49936607329: corrida entre testes do emu-input (statics globais + threads paralelas; o roundtrip restaurava Gamepad no meio do teste da ponte) | serializar o módulo de testes com MODE_TEST_LOCK | **CORRIGIDO** (18/18 × 5 runs locais; CI revalidando) |
 
+| DI-07 | ALTO | CI 50010038799: mesma corrida de statics no emu-core (DI_PROPS_*/fila keyed por endereços que colidem entre testes paralelos de um binário) | serializar os 6 binários de teste dinput com DI_TEST_LOCK | **CORRIGIDO** (todos os testes verdes ×3 locais; CI revalidando) |
+
 Notas: Fidelidade 8,7 · Isolamento teclado 8,5 · Corretude 8,4 ·
 Desempenho 9,0 · Compatibilidade 8,0 (A12 sem prova) · Testes 8,3 ·
 Qualidade 8,8 · UX 8,5 → **média 8,5 — REVISÃO NECESSÁRIA** (DI-01/01b
