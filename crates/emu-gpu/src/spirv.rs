@@ -59,6 +59,19 @@ mod op {
     pub const SELECT: u16 = 169;
     pub const I_EQUAL: u16 = 170;
     pub const I_NOT_EQUAL: u16 = 171;
+    pub const F_ORD_EQUAL: u16 = 180;
+    pub const F_ORD_NOT_EQUAL: u16 = 182;
+    pub const F_ORD_LESS_THAN: u16 = 184;
+    pub const F_ORD_GREATER_THAN: u16 = 186;
+    pub const F_ORD_LESS_THAN_EQUAL: u16 = 188;
+    pub const F_ORD_GREATER_THAN_EQUAL: u16 = 190;
+    pub const F_DIV: u16 = 136;
+    pub const DOT: u16 = 148;
+    pub const SELECTION_MERGE: u16 = 247;
+    pub const BRANCH_CONDITIONAL: u16 = 250;
+    pub const KILL: u16 = 252;
+    /// `FClamp` do GLSL.std.450.
+    pub const GLSL_FCLAMP: u32 = 43;
     /// `Normalize`/`Reflect` do GLSL.std.450 (verificado contra o
     /// disassembly do glslangValidator no desenvolvimento).
     pub const GLSL_NORMALIZE: u32 = 69;
@@ -99,6 +112,8 @@ mod decoration {
 /// Built-ins.
 mod built_in {
     pub const POSITION: u32 = 0;
+    pub const POINT_SIZE: u32 = 1;
+    pub const POINT_COORD: u32 = 16;
 }
 
 /// Modelos de execução.
@@ -331,7 +346,11 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     // Locations: pos=0, normal=1 (se houver), difusa seguinte, uv por último.
     let col_loc = if with_normal { 2 } else { 1 };
     let uv_loc = if with_col {
-        if with_normal { 3 } else { 2 }
+        if with_normal {
+            3
+        } else {
+            2
+        }
     } else if with_normal {
         2
     } else {
@@ -357,7 +376,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         b.instr(op::DECORATE, &[in_col, decoration::LOCATION, col_loc]);
     }
     b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, uv_loc]);
-    b.instr(op::DECORATE, &[out_pos, decoration::BUILT_IN, built_in::POSITION]);
+    b.instr(
+        op::DECORATE,
+        &[out_pos, decoration::BUILT_IN, built_in::POSITION],
+    );
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
@@ -368,22 +390,43 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     //   todo device 1.1, incl. stock Adreno=128) e wv no UBO dinâmico.
     if push_wv {
         for (member, off) in [(0u32, 0u32), (1, 64), (2, 128), (3, 132)] {
-            b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+            b.instr(
+                op::MEMBER_DECORATE,
+                &[push_struct, member, decoration::OFFSET, off],
+            );
         }
     } else {
         for (member, off) in [(0u32, 0u32), (1, 64), (2, 68)] {
-            b.instr(op::MEMBER_DECORATE, &[push_struct, member, decoration::OFFSET, off]);
+            b.instr(
+                op::MEMBER_DECORATE,
+                &[push_struct, member, decoration::OFFSET, off],
+            );
         }
     }
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::MATRIX_STRIDE, 16]);
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::COL_MAJOR]);
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::MATRIX_STRIDE, 16],
+    );
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::COL_MAJOR],
+    );
     if push_wv {
-        b.instr(op::MEMBER_DECORATE, &[push_struct, 1, decoration::MATRIX_STRIDE, 16]);
-        b.instr(op::MEMBER_DECORATE, &[push_struct, 1, decoration::COL_MAJOR]);
+        b.instr(
+            op::MEMBER_DECORATE,
+            &[push_struct, 1, decoration::MATRIX_STRIDE, 16],
+        );
+        b.instr(
+            op::MEMBER_DECORATE,
+            &[push_struct, 1, decoration::COL_MAJOR],
+        );
     } else {
         b.instr(op::DECORATE, &[ubo_struct, decoration::BLOCK]);
         b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::OFFSET, 0]);
-        b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::MATRIX_STRIDE, 16]);
+        b.instr(
+            op::MEMBER_DECORATE,
+            &[ubo_struct, 0, decoration::MATRIX_STRIDE, 16],
+        );
         b.instr(op::MEMBER_DECORATE, &[ubo_struct, 0, decoration::COL_MAJOR]);
         b.instr(op::DECORATE, &[ubo_var, decoration::DESCRIPTOR_SET, 1]);
         b.instr(op::DECORATE, &[ubo_var, decoration::BINDING, 0]);
@@ -402,7 +445,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     } else {
         b.instr(op::TYPE_STRUCT, &[push_struct, mat4, int, int]);
     }
-    b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_push, storage::PUSH_CONSTANT, push_struct],
+    );
     if !push_wv {
         b.instr(op::TYPE_STRUCT, &[ubo_struct, mat4]);
         b.instr(op::TYPE_POINTER, &[ptr_ubo, storage::UNIFORM, ubo_struct]);
@@ -516,13 +562,19 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         let ncam3 = b.id();
         b.instr(op::VECTOR_SHUFFLE, &[vec3, ncam3, ncam4, ncam4, 0, 1, 2]);
         let ncam = b.id();
-        b.instr(op::EXT_INST, &[vec3, ncam, glsl_set, op::GLSL_NORMALIZE, ncam3]);
+        b.instr(
+            op::EXT_INST,
+            &[vec3, ncam, glsl_set, op::GLSL_NORMALIZE, ncam3],
+        );
         let pcam3 = b.id();
         b.instr(op::VECTOR_SHUFFLE, &[vec3, pcam3, pcam4, pcam4, 0, 1, 2]);
         let neg_p = b.id();
         b.instr(op::F_NEGATE, &[vec3, neg_p, pcam3]);
         let eye_local = b.id();
-        b.instr(op::EXT_INST, &[vec3, eye_local, glsl_set, op::GLSL_NORMALIZE, neg_p]);
+        b.instr(
+            op::EXT_INST,
+            &[vec3, eye_local, glsl_set, op::GLSL_NORMALIZE, neg_p],
+        );
         let viewer_ne = b.id();
         b.instr(op::I_NOT_EQUAL, &[bool_ty, viewer_ne, viewer, i0]);
         let eye = b.id();
@@ -530,7 +582,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         let neg_eye = b.id();
         b.instr(op::F_NEGATE, &[vec3, neg_eye, eye]);
         let refl = b.id();
-        b.instr(op::EXT_INST, &[vec3, refl, glsl_set, op::GLSL_REFLECT, neg_eye, ncam]);
+        b.instr(
+            op::EXT_INST,
+            &[vec3, refl, glsl_set, op::GLSL_REFLECT, neg_eye, ncam],
+        );
         let refl2 = b.id();
         if uv_dim == 3 {
             b.instr(op::VECTOR_SHUFFLE, &[vec3, refl2, refl, refl, 0, 1, 2]);
@@ -641,11 +696,17 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     b.instr(op::DECORATE, &[in_pos, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, 2]);
-    b.instr(op::DECORATE, &[out_pos, decoration::BUILT_IN, built_in::POSITION]);
+    b.instr(
+        op::DECORATE,
+        &[out_pos, decoration::BUILT_IN, built_in::POSITION],
+    );
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
     b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
     b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
-    b.instr(op::MEMBER_DECORATE, &[push_struct, 0, decoration::OFFSET, 0]);
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::OFFSET, 0],
+    );
 
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
@@ -657,7 +718,10 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
         b.instr(op::TYPE_VECTOR, &[vec_uv, float, 3]);
     }
     b.instr(op::TYPE_STRUCT, &[push_struct, vec4]);
-    b.instr(op::TYPE_POINTER, &[ptr_push, storage::PUSH_CONSTANT, push_struct]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_push, storage::PUSH_CONSTANT, push_struct],
+    );
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
     let ptr_in_uv = b.id();
     // Entrada: vec2 no 2D (layout do guest 0x144); vec3 no cubo/volume
@@ -972,6 +1036,997 @@ fn sampled_fs_impl(dim: u32, modulate: bool) -> Vec<u32> {
     b.finish()
 }
 
+// ---------------------------------------------------------------------------
+// Fase 3 (ACHADO-022/023/028): FS gerado por combinação da cadeia TSS,
+// alpha test com OpKill e VS passthrough estendido (specular, UVs de
+// stages extras, PointSize).
+//
+// Regra llvmpipe: o FS de cadeia usa aritmética float (OpFMul/OpFAdd)
+// e por isso só é usado fora do llvmpipe (`use_modulate_fs`); lá o
+// backend decompõe a cadeia em passes de blend de função fixa com os
+// FS `pass_fs` (só load/sample/kill — comparação float + branch não
+// é aritmética e funciona no llvmpipe, como a branch
+// fix/adreno-regress já provou headless).
+// ---------------------------------------------------------------------------
+
+/// Um stage no FS de cadeia: dimensão da textura (0 = sem textura,
+/// 1 = 2D, 2 = 3D, 3 = Cube) + operação/argumentos crus do D3D8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FsStage {
+    pub dim: u32,
+    pub color_op: u8,
+    pub color_arg1: u32,
+    pub color_arg2: u32,
+    pub color_arg0: u32,
+    pub alpha_op: u8,
+    pub alpha_arg1: u32,
+    pub alpha_arg2: u32,
+    pub alpha_arg0: u32,
+    pub result_arg: u32,
+}
+
+/// Especificação completa de um FS de cadeia (chave de cache).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FsSpec {
+    pub stages: Vec<FsStage>,
+    /// Alpha test: função `D3DCMP_*` (0 = desligado) e ref 0..255.
+    pub atest_func: u32,
+    pub atest_ref: u32,
+    /// `D3DRS_TEXTUREFACTOR` (ARGB) embutido como constante.
+    pub tfactor: u32,
+    pub point_sprite: bool,
+    /// Entrada specular (location 2) presente.
+    pub specular: bool,
+    /// UVs extras (stages 1..) como `vec3` em locations 3...
+    pub extra_uvs: u8,
+    /// Dimensão da UV do stage 0 (2 ou 3).
+    pub uv0_dim: u32,
+}
+
+/// Declara constantes do alpha test em escopo de módulo (OpConstant
+/// dentro da função é SPIR-V inválido). Devolve `(ref, zero)`.
+fn declare_atest_constants(b: &mut Builder, float_ty: u32, aref: u32) -> (u32, u32) {
+    let ref_id = b.id();
+    b.instr(
+        op::CONSTANT,
+        &[float_ty, ref_id, (aref as f32 / 255.0).to_bits()],
+    );
+    let zero_id = b.id();
+    b.instr(op::CONSTANT, &[float_ty, zero_id, 0.0f32.to_bits()]);
+    (ref_id, zero_id)
+}
+
+/// Emite o alpha test: `OpKill` quando `alpha` não passa na
+/// comparação `D3DCMP_*` contra `aref/255`. Só comparação + branch.
+fn emit_alpha_test(
+    b: &mut Builder,
+    bool_ty: u32,
+    alpha: u32,
+    func: u32,
+    ref_id: u32,
+    zero_id: u32,
+) {
+    if func == 0 || func == 8 {
+        return;
+    }
+    let keep = b.id();
+    match func {
+        1 => b.instr(op::F_ORD_LESS_THAN, &[bool_ty, keep, alpha, zero_id]), // NEVER
+        2 => b.instr(op::F_ORD_LESS_THAN, &[bool_ty, keep, alpha, ref_id]),
+        3 => b.instr(op::F_ORD_EQUAL, &[bool_ty, keep, alpha, ref_id]),
+        4 => b.instr(op::F_ORD_LESS_THAN_EQUAL, &[bool_ty, keep, alpha, ref_id]),
+        5 => b.instr(op::F_ORD_GREATER_THAN, &[bool_ty, keep, alpha, ref_id]),
+        6 => b.instr(op::F_ORD_NOT_EQUAL, &[bool_ty, keep, alpha, ref_id]),
+        _ => b.instr(
+            op::F_ORD_GREATER_THAN_EQUAL,
+            &[bool_ty, keep, alpha, ref_id],
+        ),
+    }
+    let merge = b.id();
+    let kill = b.id();
+    b.instr(op::SELECTION_MERGE, &[merge, 0]);
+    b.instr(op::BRANCH_CONDITIONAL, &[keep, merge, kill]);
+    b.instr(op::LABEL, &[kill]);
+    b.instr(op::KILL, &[]);
+    b.instr(op::LABEL, &[merge]);
+}
+
+/// FS de passe para o caminho llvmpipe (blend de função fixa):
+/// `mode` 0 = texel amostrado, 1 = difusa; com alpha test opcional.
+/// `dim` como em `FsStage`; `point_sprite` usa `gl_PointCoord`.
+pub fn pass_fs(
+    dim: u32,
+    mode: u8,
+    atest_func: u32,
+    atest_ref: u32,
+    point_sprite: bool,
+) -> Vec<u32> {
+    let coord_dim = if dim == 1 { 2 } else { 3 };
+    let mut b = Builder::new();
+    b.instr(op::CAPABILITY, &[1]);
+    b.instr(op::MEMORY_MODEL, &[0, 1]);
+    let void = b.id();
+    let float = b.id();
+    let bool_ty = b.id();
+    let vec2 = b.id();
+    let vec4 = b.id();
+    let vec_coord = b.id();
+    let image = b.id();
+    let sampled_image = b.id();
+    let ptr_in_vec4 = b.id();
+    let ptr_in_coord = b.id();
+    let ptr_in_vec2 = b.id();
+    let ptr_out_vec4 = b.id();
+    let ptr_sampled = b.id();
+    let fn_ty = b.id();
+    let in_col = b.id();
+    let in_uv = b.id();
+    let in_pc = b.id();
+    let tex = b.id();
+    let out_col = b.id();
+    let main = b.id();
+    let mut ep = vec![exec_model::FRAGMENT, main];
+    ep.extend(Builder::string_words("main"));
+    ep.extend([in_col, in_uv, out_col]);
+    if point_sprite {
+        ep.push(in_pc);
+    }
+    b.instr(op::ENTRY_POINT, &ep);
+    b.instr(op::EXECUTION_MODE, &[main, exec_mode::ORIGIN_UPPER_LEFT]);
+    b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, 1]);
+    if point_sprite {
+        b.instr(
+            op::DECORATE,
+            &[in_pc, decoration::BUILT_IN, built_in::POINT_COORD],
+        );
+    }
+    b.instr(op::DECORATE, &[tex, decoration::DESCRIPTOR_SET, 0]);
+    b.instr(op::DECORATE, &[tex, decoration::BINDING, 0]);
+    b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
+    b.instr(op::TYPE_VOID, &[void]);
+    b.instr(op::TYPE_FLOAT, &[float, 32]);
+    b.instr(op::TYPE_BOOL, &[bool_ty]);
+    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
+    b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    b.instr(op::TYPE_VECTOR, &[vec_coord, float, coord_dim]);
+    b.instr(op::TYPE_IMAGE, &[image, float, dim.max(1), 0, 0, 0, 1, 0]);
+    b.instr(op::TYPE_SAMPLED_IMAGE, &[sampled_image, image]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_coord, storage::INPUT, vec_coord]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_sampled, storage::UNIFORM_CONSTANT, sampled_image],
+    );
+    b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
+    let (aref_id, zero_id) = declare_atest_constants(&mut b, float, atest_ref);
+    b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_coord, in_uv, storage::INPUT]);
+    if point_sprite {
+        b.instr(op::VARIABLE, &[ptr_in_vec2, in_pc, storage::INPUT]);
+    }
+    b.instr(op::VARIABLE, &[ptr_sampled, tex, storage::UNIFORM_CONSTANT]);
+    b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
+    b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
+    let label = b.id();
+    b.instr(op::LABEL, &[label]);
+    let col = b.id();
+    b.instr(op::LOAD, &[vec4, col, in_col]);
+    let out = if mode == 1 {
+        col
+    } else {
+        let uv = if point_sprite && dim == 1 {
+            let pc = b.id();
+            b.instr(op::LOAD, &[vec2, pc, in_pc]);
+            pc
+        } else {
+            let uv = b.id();
+            b.instr(op::LOAD, &[vec_coord, uv, in_uv]);
+            uv
+        };
+        let sampled = b.id();
+        b.instr(op::LOAD, &[sampled_image, sampled, tex]);
+        let texel = b.id();
+        b.instr(op::IMAGE_SAMPLE_IMPLICIT_LOD, &[vec4, texel, sampled, uv]);
+        texel
+    };
+    if atest_func != 0 {
+        let alpha = b.id();
+        b.instr(op::COMPOSITE_EXTRACT, &[float, alpha, out, 3]);
+        emit_alpha_test(&mut b, bool_ty, alpha, atest_func, aref_id, zero_id);
+    }
+    b.instr(op::STORE, &[out_col, out]);
+    b.instr(op::RETURN, &[]);
+    b.instr(op::FUNCTION_END, &[]);
+    b.finish()
+}
+
+/// FS difuso com alpha test (draws sem textura / passe difuso).
+pub fn diffuse_fs_atest(atest_func: u32, atest_ref: u32) -> Vec<u32> {
+    pass_fs(1, 1, atest_func, atest_ref, false)
+}
+
+/// VS passthrough estendido (CPU pré-transforma): entradas pos(0),
+/// difusa(1), uv0(2), specular(3, opcional), UVs extras `vec3`
+/// (4...), point size float (última, opcional → `gl_PointSize`).
+/// Saídas: difusa(0), uv0(1), specular(2, se houver), extras(3...).
+/// Só load/store (regra llvmpipe).
+pub fn passthrough_vs_ex(uv_dim: u32, extra_uvs: u8, specular: bool, point_size: bool) -> Vec<u32> {
+    let mut b = Builder::new();
+    b.instr(op::CAPABILITY, &[1]);
+    b.instr(op::MEMORY_MODEL, &[0, 1]);
+    let void = b.id();
+    let float = b.id();
+    let vec3 = b.id();
+    let vec4 = b.id();
+    let vec_uv = b.id();
+    let ptr_in_f = b.id();
+    let ptr_in_vec3 = b.id();
+    let ptr_in_vec4 = b.id();
+    let ptr_in_uv = b.id();
+    let ptr_out_f = b.id();
+    let ptr_out_vec3 = b.id();
+    let ptr_out_vec4 = b.id();
+    let ptr_out_uv = b.id();
+    let fn_ty = b.id();
+    let in_pos = b.id();
+    let in_col = b.id();
+    let in_uv = b.id();
+    let in_spec = if specular { b.id() } else { 0 };
+    let in_extra: Vec<u32> = (0..extra_uvs).map(|_| b.id()).collect();
+    let in_psize = if point_size { b.id() } else { 0 };
+    let out_pos = b.id();
+    let out_psize = if point_size { b.id() } else { 0 };
+    let out_col = b.id();
+    let out_uv = b.id();
+    let out_spec = if specular { b.id() } else { 0 };
+    let out_extra: Vec<u32> = (0..extra_uvs).map(|_| b.id()).collect();
+    let main = b.id();
+    let mut ep = vec![exec_model::VERTEX, main];
+    ep.extend(Builder::string_words("main"));
+    ep.extend([in_pos, in_col, in_uv]);
+    if specular {
+        ep.push(in_spec);
+    }
+    ep.extend(in_extra.iter().copied());
+    if point_size {
+        ep.push(in_psize);
+    }
+    ep.extend([out_pos, out_col, out_uv]);
+    if point_size {
+        ep.push(out_psize);
+    }
+    if specular {
+        ep.push(out_spec);
+    }
+    ep.extend(out_extra.iter().copied());
+    b.instr(op::ENTRY_POINT, &ep);
+    b.instr(op::DECORATE, &[in_pos, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 1]);
+    b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, 2]);
+    let mut loc = 3u32;
+    if specular {
+        b.instr(op::DECORATE, &[in_spec, decoration::LOCATION, loc]);
+        loc += 1;
+    }
+    for v in &in_extra {
+        b.instr(op::DECORATE, &[*v, decoration::LOCATION, loc]);
+        loc += 1;
+    }
+    if point_size {
+        b.instr(op::DECORATE, &[in_psize, decoration::LOCATION, loc]);
+    }
+    b.instr(
+        op::DECORATE,
+        &[out_pos, decoration::BUILT_IN, built_in::POSITION],
+    );
+    if point_size {
+        b.instr(
+            op::DECORATE,
+            &[out_psize, decoration::BUILT_IN, built_in::POINT_SIZE],
+        );
+    }
+    b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[out_uv, decoration::LOCATION, 1]);
+    if specular {
+        b.instr(op::DECORATE, &[out_spec, decoration::LOCATION, 2]);
+    }
+    for (i, v) in out_extra.iter().enumerate() {
+        b.instr(op::DECORATE, &[*v, decoration::LOCATION, 3 + i as u32]);
+    }
+    b.instr(op::TYPE_VOID, &[void]);
+    b.instr(op::TYPE_FLOAT, &[float, 32]);
+    b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
+    b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    b.instr(op::TYPE_VECTOR, &[vec_uv, float, uv_dim]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_f, storage::INPUT, float]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec3, storage::INPUT, vec3]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_uv, storage::INPUT, vec_uv]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_f, storage::OUTPUT, float]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec3, storage::OUTPUT, vec3]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_uv, storage::OUTPUT, vec_uv]);
+    b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
+    b.instr(op::VARIABLE, &[ptr_in_vec4, in_pos, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_uv, in_uv, storage::INPUT]);
+    if specular {
+        b.instr(op::VARIABLE, &[ptr_in_vec4, in_spec, storage::INPUT]);
+    }
+    for v in &in_extra {
+        b.instr(op::VARIABLE, &[ptr_in_vec3, *v, storage::INPUT]);
+    }
+    if point_size {
+        b.instr(op::VARIABLE, &[ptr_in_f, in_psize, storage::INPUT]);
+    }
+    b.instr(op::VARIABLE, &[ptr_out_vec4, out_pos, storage::OUTPUT]);
+    if point_size {
+        b.instr(op::VARIABLE, &[ptr_out_f, out_psize, storage::OUTPUT]);
+    }
+    b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
+    b.instr(op::VARIABLE, &[ptr_out_uv, out_uv, storage::OUTPUT]);
+    if specular {
+        b.instr(op::VARIABLE, &[ptr_out_vec4, out_spec, storage::OUTPUT]);
+    }
+    for v in &out_extra {
+        b.instr(op::VARIABLE, &[ptr_out_vec3, *v, storage::OUTPUT]);
+    }
+    b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
+    let label = b.id();
+    b.instr(op::LABEL, &[label]);
+    let pos = b.id();
+    b.instr(op::LOAD, &[vec4, pos, in_pos]);
+    b.instr(op::STORE, &[out_pos, pos]);
+    if point_size {
+        let ps = b.id();
+        b.instr(op::LOAD, &[float, ps, in_psize]);
+        b.instr(op::STORE, &[out_psize, ps]);
+    }
+    let col = b.id();
+    b.instr(op::LOAD, &[vec4, col, in_col]);
+    b.instr(op::STORE, &[out_col, col]);
+    let uv = b.id();
+    b.instr(op::LOAD, &[vec_uv, uv, in_uv]);
+    b.instr(op::STORE, &[out_uv, uv]);
+    if specular {
+        let sp = b.id();
+        b.instr(op::LOAD, &[vec4, sp, in_spec]);
+        b.instr(op::STORE, &[out_spec, sp]);
+    }
+    for (i, v) in in_extra.iter().enumerate() {
+        let e = b.id();
+        b.instr(op::LOAD, &[vec3, e, *v]);
+        b.instr(op::STORE, &[out_extra[i], e]);
+    }
+    b.instr(op::RETURN, &[]);
+    b.instr(op::FUNCTION_END, &[]);
+    b.finish()
+}
+
+/// Contexto de emissão do FS de cadeia (tipos/constantes comuns).
+struct ChainCtx {
+    float: u32,
+    vec2: u32,
+    vec3: u32,
+    vec4: u32,
+    bool_ty: u32,
+    glsl: u32,
+    f0: u32,
+    f1: u32,
+    f05: u32,
+    zero4: u32,
+    one4: u32,
+    half4: u32,
+}
+
+impl ChainCtx {
+    fn bin(&self, b: &mut Builder, opcode: u16, a: u32, c: u32) -> u32 {
+        let r = b.id();
+        b.instr(opcode, &[self.vec4, r, a, c]);
+        r
+    }
+    fn add(&self, b: &mut Builder, a: u32, c: u32) -> u32 {
+        self.bin(b, op::F_ADD, a, c)
+    }
+    fn sub(&self, b: &mut Builder, a: u32, c: u32) -> u32 {
+        self.bin(b, op::F_SUB, a, c)
+    }
+    fn mul(&self, b: &mut Builder, a: u32, c: u32) -> u32 {
+        self.bin(b, op::F_MUL, a, c)
+    }
+    fn scale(&self, b: &mut Builder, a: u32, s: u32) -> u32 {
+        let r = b.id();
+        b.instr(op::VECTOR_TIMES_SCALAR, &[self.vec4, r, a, s]);
+        r
+    }
+    fn extract(&self, b: &mut Builder, v: u32, i: u32) -> u32 {
+        let r = b.id();
+        b.instr(op::COMPOSITE_EXTRACT, &[self.float, r, v, i]);
+        r
+    }
+    fn clamp4(&self, b: &mut Builder, v: u32) -> u32 {
+        let r = b.id();
+        b.instr(
+            op::EXT_INST,
+            &[
+                self.vec4,
+                r,
+                self.glsl,
+                op::GLSL_FCLAMP,
+                v,
+                self.zero4,
+                self.one4,
+            ],
+        );
+        r
+    }
+    /// `a×f + c×(1−f)` com `f` escalar.
+    fn mix_scalar(&self, b: &mut Builder, a: u32, c: u32, f: u32) -> u32 {
+        let one_minus = b.id();
+        b.instr(op::F_SUB, &[self.float, one_minus, self.f1, f]);
+        let x = self.scale(b, a, f);
+        let y = self.scale(b, c, one_minus);
+        self.add(b, x, y)
+    }
+    /// Avalia um argumento `D3DTA_*` (com COMPLEMENT/ALPHAREPLICATE).
+    #[allow(clippy::too_many_arguments)]
+    fn arg(
+        &self,
+        b: &mut Builder,
+        arg: u32,
+        diffuse: u32,
+        current: u32,
+        temp: u32,
+        texel: u32,
+        tfactor: u32,
+        specular: u32,
+    ) -> u32 {
+        let base = match arg & 0xF {
+            0 => diffuse,
+            2 => texel,
+            3 => tfactor,
+            4 => specular,
+            5 => temp,
+            _ => current,
+        };
+        let mut v = base;
+        if arg & 0x20 != 0 {
+            // ALPHAREPLICATE: alfa replicado em RGB (alfa mantido).
+            let a = self.extract(b, v, 3);
+            let r = b.id();
+            b.instr(op::COMPOSITE_CONSTRUCT, &[self.vec4, r, a, a, a, a]);
+            v = r;
+        }
+        if arg & 0x10 != 0 {
+            // COMPLEMENT: 1 − v.
+            v = self.sub(b, self.one4, v);
+        }
+        v
+    }
+    /// Avalia uma operação `D3DTOP_*` sobre vec4 (resultado clampado
+    /// em [0,1], como o fixed-function). `blend_alpha` é a fonte do
+    /// fator para os BLEND*ALPHA (difusa/textura/tfactor/current).
+    #[allow(clippy::too_many_arguments)]
+    fn eval_op(
+        &self,
+        b: &mut Builder,
+        op_code: u8,
+        a1: u32,
+        a2: u32,
+        a0: u32,
+        diffuse: u32,
+        texel: u32,
+        tfactor: u32,
+        current: u32,
+    ) -> u32 {
+        let r = match op_code {
+            1 => current,             // DISABLE (não chega aqui)
+            2 => a1,                  // SELECTARG1
+            3 => a2,                  // SELECTARG2
+            4 => self.mul(b, a1, a2), // MODULATE
+            5 => {
+                // MODULATE2X
+                let m = self.mul(b, a1, a2);
+                let two = b.id();
+                b.instr(op::CONSTANT, &[self.float, two, 2.0f32.to_bits()]);
+                self.scale(b, m, two)
+            }
+            6 => {
+                // MODULATE4X
+                let m = self.mul(b, a1, a2);
+                let four = b.id();
+                b.instr(op::CONSTANT, &[self.float, four, 4.0f32.to_bits()]);
+                self.scale(b, m, four)
+            }
+            7 => self.add(b, a1, a2), // ADD
+            8 => {
+                // ADDSIGNED: a1 + a2 − 0.5
+                let s = self.add(b, a1, a2);
+                self.sub(b, s, self.half4)
+            }
+            9 => {
+                // ADDSIGNED2X: (a1 + a2 − 0.5) × 2
+                let s = self.add(b, a1, a2);
+                let d = self.sub(b, s, self.half4);
+                let two = b.id();
+                b.instr(op::CONSTANT, &[self.float, two, 2.0f32.to_bits()]);
+                self.scale(b, d, two)
+            }
+            10 => self.sub(b, a1, a2), // SUBTRACT
+            11 => {
+                // ADDSMOOTH: a1 + a2 − a1×a2
+                let s = self.add(b, a1, a2);
+                let m = self.mul(b, a1, a2);
+                self.sub(b, s, m)
+            }
+            12..=16 => {
+                // BLEND*ALPHA: a1×f + a2×(1−f).
+                let src = match op_code {
+                    12 => diffuse,
+                    13 | 15 => texel,
+                    14 => tfactor,
+                    _ => current,
+                };
+                let f = self.extract(b, src, 3);
+                if op_code == 15 {
+                    // BLENDTEXTUREALPHAPM: a1 + a2×(1−f) (pré-multiplicado).
+                    let one_minus = b.id();
+                    b.instr(op::F_SUB, &[self.float, one_minus, self.f1, f]);
+                    let y = self.scale(b, a2, one_minus);
+                    self.add(b, a1, y)
+                } else {
+                    self.mix_scalar(b, a1, a2, f)
+                }
+            }
+            17 => a1, // PREMODULATE: tratado no laço de stages
+            18 => {
+                // MODULATEALPHA_ADDCOLOR: a1.rgb + a2.rgb×a2.a
+                let a2a = self.extract(b, a2, 3);
+                let m = self.scale(b, a2, a2a);
+                self.add(b, a1, m)
+            }
+            19 => {
+                // MODULATECOLOR_ADDALPHA: a1×a2 + a1.a (replicado)
+                let m = self.mul(b, a1, a2);
+                let a1a = self.extract(b, a1, 3);
+                let rep = b.id();
+                b.instr(
+                    op::COMPOSITE_CONSTRUCT,
+                    &[self.vec4, rep, a1a, a1a, a1a, a1a],
+                );
+                self.add(b, m, rep)
+            }
+            20 => {
+                // MODULATEINVALPHA_ADDCOLOR: a1 + (1−a2.a)×a2
+                let a2a = self.extract(b, a2, 3);
+                let inv = b.id();
+                b.instr(op::F_SUB, &[self.float, inv, self.f1, a2a]);
+                let m = self.scale(b, a2, inv);
+                self.add(b, a1, m)
+            }
+            21 => {
+                // MODULATEINVCOLOR_ADDALPHA: (1−a1)×a2 + a1.a
+                let inv = self.sub(b, self.one4, a1);
+                let m = self.mul(b, inv, a2);
+                let a1a = self.extract(b, a1, 3);
+                let rep = b.id();
+                b.instr(
+                    op::COMPOSITE_CONSTRUCT,
+                    &[self.vec4, rep, a1a, a1a, a1a, a1a],
+                );
+                self.add(b, m, rep)
+            }
+            22 | 23 => a1, // BUMPENVMAP(+LUMINANCE): parcial, ver docs
+            24 => {
+                // DOTPRODUCT3: 4×dot(a1.rgb−0.5, a2.rgb−0.5) replicado.
+                let x = self.sub(b, a1, self.half4);
+                let y = self.sub(b, a2, self.half4);
+                let x3 = b.id();
+                b.instr(op::VECTOR_SHUFFLE, &[self.vec3, x3, x, x, 0, 1, 2]);
+                let y3 = b.id();
+                b.instr(op::VECTOR_SHUFFLE, &[self.vec3, y3, y, y, 0, 1, 2]);
+                let d = b.id();
+                b.instr(op::DOT, &[self.float, d, x3, y3]);
+                let four = b.id();
+                b.instr(op::CONSTANT, &[self.float, four, 4.0f32.to_bits()]);
+                let s = b.id();
+                b.instr(op::F_MUL, &[self.float, s, d, four]);
+                let r = b.id();
+                b.instr(op::COMPOSITE_CONSTRUCT, &[self.vec4, r, s, s, s, s]);
+                r
+            }
+            25 => {
+                // MULTIPLYADD: a0×a1 + a2
+                let m = self.mul(b, a0, a1);
+                self.add(b, m, a2)
+            }
+            26 => {
+                // LERP: a0.a×a1 + (1−a0.a)×a2
+                let f = self.extract(b, a0, 3);
+                self.mix_scalar(b, a1, a2, f)
+            }
+            _ => a1,
+        };
+        self.clamp4(b, r)
+    }
+}
+
+/// FS da cadeia TSS completa (ACHADO-022): avalia os stages em ordem
+/// sobre `CURRENT` (inicial = difusa), com `TEMP`, TFACTOR constante,
+/// specular opcional, UVs extras e alpha test no fim. Aritmética
+/// float — só fora do llvmpipe.
+pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
+    let mut b = Builder::new();
+    b.instr(op::CAPABILITY, &[1]);
+    let glsl = b.id();
+    {
+        let mut ops = vec![glsl];
+        ops.extend(Builder::string_words("GLSL.std.450"));
+        b.instr(op::EXT_INST_IMPORT, &ops);
+    }
+    b.instr(op::MEMORY_MODEL, &[0, 1]);
+    let void = b.id();
+    let float = b.id();
+    let bool_ty = b.id();
+    let vec2 = b.id();
+    let vec3 = b.id();
+    let vec4 = b.id();
+    let vec_uv0 = b.id();
+    // Tipos de imagem por dimensão presente.
+    let mut image_ty = [0u32; 4];
+    let mut sampled_ty = [0u32; 4];
+    for dim in 1..=3usize {
+        if spec.stages.iter().any(|s| s.dim as usize == dim) {
+            image_ty[dim] = b.id();
+            sampled_ty[dim] = b.id();
+        }
+    }
+    let ptr_in_vec4 = b.id();
+    let ptr_in_uv0 = b.id();
+    let ptr_in_vec3 = b.id();
+    let ptr_in_vec2 = b.id();
+    let ptr_out_vec4 = b.id();
+    let mut ptr_sampled = [0u32; 4];
+    for dim in 1..=3usize {
+        if image_ty[dim] != 0 {
+            ptr_sampled[dim] = b.id();
+        }
+    }
+    let fn_ty = b.id();
+    let in_col = b.id();
+    let in_uv = b.id();
+    let in_spec = if spec.specular { b.id() } else { 0 };
+    let in_extra: Vec<u32> = (0..spec.extra_uvs).map(|_| b.id()).collect();
+    let in_pc = if spec.point_sprite { b.id() } else { 0 };
+    let tex_vars: Vec<u32> = spec
+        .stages
+        .iter()
+        .map(|s| if s.dim != 0 { b.id() } else { 0 })
+        .collect();
+    let out_col = b.id();
+    let main = b.id();
+    let mut ep = vec![exec_model::FRAGMENT, main];
+    ep.extend(Builder::string_words("main"));
+    ep.extend([in_col, in_uv]);
+    if spec.specular {
+        ep.push(in_spec);
+    }
+    ep.extend(in_extra.iter().copied());
+    if spec.point_sprite {
+        ep.push(in_pc);
+    }
+    ep.push(out_col);
+    b.instr(op::ENTRY_POINT, &ep);
+    b.instr(op::EXECUTION_MODE, &[main, exec_mode::ORIGIN_UPPER_LEFT]);
+    b.instr(op::DECORATE, &[in_col, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[in_uv, decoration::LOCATION, 1]);
+    if spec.specular {
+        b.instr(op::DECORATE, &[in_spec, decoration::LOCATION, 2]);
+    }
+    for (i, v) in in_extra.iter().enumerate() {
+        b.instr(op::DECORATE, &[*v, decoration::LOCATION, 3 + i as u32]);
+    }
+    if spec.point_sprite {
+        b.instr(
+            op::DECORATE,
+            &[in_pc, decoration::BUILT_IN, built_in::POINT_COORD],
+        );
+    }
+    for (i, v) in tex_vars.iter().enumerate() {
+        if *v != 0 {
+            b.instr(op::DECORATE, &[*v, decoration::DESCRIPTOR_SET, 0]);
+            b.instr(op::DECORATE, &[*v, decoration::BINDING, i as u32]);
+        }
+    }
+    b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
+    b.instr(op::TYPE_VOID, &[void]);
+    b.instr(op::TYPE_FLOAT, &[float, 32]);
+    b.instr(op::TYPE_BOOL, &[bool_ty]);
+    b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
+    b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
+    b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    b.instr(op::TYPE_VECTOR, &[vec_uv0, float, spec.uv0_dim]);
+    for dim in 1..=3usize {
+        if image_ty[dim] != 0 {
+            b.instr(
+                op::TYPE_IMAGE,
+                &[image_ty[dim], float, dim as u32, 0, 0, 0, 1, 0],
+            );
+            b.instr(op::TYPE_SAMPLED_IMAGE, &[sampled_ty[dim], image_ty[dim]]);
+        }
+    }
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_uv0, storage::INPUT, vec_uv0]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec3, storage::INPUT, vec3]);
+    b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
+    b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
+    for dim in 1..=3usize {
+        if image_ty[dim] != 0 {
+            b.instr(
+                op::TYPE_POINTER,
+                &[ptr_sampled[dim], storage::UNIFORM_CONSTANT, sampled_ty[dim]],
+            );
+        }
+    }
+    b.instr(op::TYPE_FUNCTION, &[fn_ty, void]);
+    // Constantes.
+    let f0 = b.id();
+    b.instr(op::CONSTANT, &[float, f0, 0.0f32.to_bits()]);
+    let f1 = b.id();
+    b.instr(op::CONSTANT, &[float, f1, 1.0f32.to_bits()]);
+    let f05 = b.id();
+    b.instr(op::CONSTANT, &[float, f05, 0.5f32.to_bits()]);
+    let zero4 = b.id();
+    b.instr(op::CONSTANT_COMPOSITE, &[vec4, zero4, f0, f0, f0, f0]);
+    let one4 = b.id();
+    b.instr(op::CONSTANT_COMPOSITE, &[vec4, one4, f1, f1, f1, f1]);
+    let half4 = b.id();
+    b.instr(op::CONSTANT_COMPOSITE, &[vec4, half4, f05, f05, f05, f05]);
+    let tf = spec.tfactor;
+    let tfc: Vec<u32> = [16u32, 8, 0, 24]
+        .iter()
+        .map(|sh| {
+            let id = b.id();
+            let v = ((tf >> sh) & 0xFF) as f32 / 255.0;
+            b.instr(op::CONSTANT, &[float, id, v.to_bits()]);
+            id
+        })
+        .collect();
+    let tfactor = b.id();
+    b.instr(
+        op::CONSTANT_COMPOSITE,
+        &[vec4, tfactor, tfc[0], tfc[1], tfc[2], tfc[3]],
+    );
+    let (aref_id, zero_id) = declare_atest_constants(&mut b, float, spec.atest_ref);
+    b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
+    b.instr(op::VARIABLE, &[ptr_in_uv0, in_uv, storage::INPUT]);
+    if spec.specular {
+        b.instr(op::VARIABLE, &[ptr_in_vec4, in_spec, storage::INPUT]);
+    }
+    for v in &in_extra {
+        b.instr(op::VARIABLE, &[ptr_in_vec3, *v, storage::INPUT]);
+    }
+    if spec.point_sprite {
+        b.instr(op::VARIABLE, &[ptr_in_vec2, in_pc, storage::INPUT]);
+    }
+    for (i, v) in tex_vars.iter().enumerate() {
+        if *v != 0 {
+            let dim = spec.stages[i].dim as usize;
+            b.instr(
+                op::VARIABLE,
+                &[ptr_sampled[dim], *v, storage::UNIFORM_CONSTANT],
+            );
+        }
+    }
+    b.instr(op::VARIABLE, &[ptr_out_vec4, out_col, storage::OUTPUT]);
+    b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
+    let label = b.id();
+    b.instr(op::LABEL, &[label]);
+    let ctx = ChainCtx {
+        float,
+        vec2,
+        vec3,
+        vec4,
+        bool_ty,
+        glsl,
+        f0,
+        f1,
+        f05,
+        zero4,
+        one4,
+        half4,
+    };
+    let diffuse = b.id();
+    b.instr(op::LOAD, &[vec4, diffuse, in_col]);
+    let specular = if spec.specular {
+        let sp = b.id();
+        b.instr(op::LOAD, &[vec4, sp, in_spec]);
+        sp
+    } else {
+        zero4
+    };
+    let uv0 = b.id();
+    b.instr(op::LOAD, &[vec_uv0, uv0, in_uv]);
+    let extra_uvs: Vec<u32> = in_extra
+        .iter()
+        .map(|v| {
+            let e = b.id();
+            b.instr(op::LOAD, &[vec3, e, *v]);
+            e
+        })
+        .collect();
+    let point_coord = if spec.point_sprite {
+        let pc = b.id();
+        b.instr(op::LOAD, &[vec2, pc, in_pc]);
+        pc
+    } else {
+        0
+    };
+    let mut current = diffuse;
+    let mut temp = zero4;
+    let mut premultiply_next = false;
+    for (i, stage) in spec.stages.iter().enumerate() {
+        // Texel do stage (branco quando sem textura ligada).
+        let mut texel = one4;
+        if stage.dim != 0 {
+            let dim = stage.dim as usize;
+            let coord = if i == 0 {
+                if spec.point_sprite && dim == 1 {
+                    point_coord
+                } else {
+                    uv0
+                }
+            } else if (i - 1) < extra_uvs.len() {
+                let e = extra_uvs[i - 1];
+                if dim == 1 {
+                    let xy = b.id();
+                    b.instr(op::VECTOR_SHUFFLE, &[vec2, xy, e, e, 0, 1]);
+                    xy
+                } else {
+                    e
+                }
+            } else if dim == 1 && spec.uv0_dim == 3 {
+                let xy = b.id();
+                b.instr(op::VECTOR_SHUFFLE, &[vec2, xy, uv0, uv0, 0, 1]);
+                xy
+            } else {
+                uv0
+            };
+            let sampled = b.id();
+            b.instr(op::LOAD, &[sampled_ty[dim], sampled, tex_vars[i]]);
+            let t = b.id();
+            b.instr(op::IMAGE_SAMPLE_IMPLICIT_LOD, &[vec4, t, sampled, coord]);
+            texel = t;
+            if premultiply_next {
+                // PREMODULATE do stage anterior: texel.rgb ×= current.a.
+                let ca = ctx.extract(&mut b, current, 3);
+                let tr = ctx.extract(&mut b, texel, 0);
+                let tg = ctx.extract(&mut b, texel, 1);
+                let tb = ctx.extract(&mut b, texel, 2);
+                let ta = ctx.extract(&mut b, texel, 3);
+                let mul1 = |b: &mut Builder, x: u32| {
+                    let r = b.id();
+                    b.instr(op::F_MUL, &[float, r, x, ca]);
+                    r
+                };
+                let (r, g, bl) = (mul1(&mut b, tr), mul1(&mut b, tg), mul1(&mut b, tb));
+                let nt = b.id();
+                b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, nt, r, g, bl, ta]);
+                texel = nt;
+                premultiply_next = false;
+            }
+        }
+        if stage.color_op == 17 {
+            premultiply_next = true;
+        }
+        let ca1 = ctx.arg(
+            &mut b,
+            stage.color_arg1,
+            diffuse,
+            current,
+            temp,
+            texel,
+            tfactor,
+            specular,
+        );
+        let ca2 = ctx.arg(
+            &mut b,
+            stage.color_arg2,
+            diffuse,
+            current,
+            temp,
+            texel,
+            tfactor,
+            specular,
+        );
+        let ca0 = ctx.arg(
+            &mut b,
+            stage.color_arg0,
+            diffuse,
+            current,
+            temp,
+            texel,
+            tfactor,
+            specular,
+        );
+        let rgb = ctx.eval_op(
+            &mut b,
+            stage.color_op,
+            ca1,
+            ca2,
+            ca0,
+            diffuse,
+            texel,
+            tfactor,
+            current,
+        );
+        let aa1 = ctx.arg(
+            &mut b,
+            stage.alpha_arg1,
+            diffuse,
+            current,
+            temp,
+            texel,
+            tfactor,
+            specular,
+        );
+        let aa2 = ctx.arg(
+            &mut b,
+            stage.alpha_arg2,
+            diffuse,
+            current,
+            temp,
+            texel,
+            tfactor,
+            specular,
+        );
+        let aa0 = ctx.arg(
+            &mut b,
+            stage.alpha_arg0,
+            diffuse,
+            current,
+            temp,
+            texel,
+            tfactor,
+            specular,
+        );
+        let alpha_v = ctx.eval_op(
+            &mut b,
+            stage.alpha_op,
+            aa1,
+            aa2,
+            aa0,
+            diffuse,
+            texel,
+            tfactor,
+            current,
+        );
+        let r = ctx.extract(&mut b, rgb, 0);
+        let g = ctx.extract(&mut b, rgb, 1);
+        let bl = ctx.extract(&mut b, rgb, 2);
+        let a = ctx.extract(&mut b, alpha_v, 3);
+        let result = b.id();
+        b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, result, r, g, bl, a]);
+        if stage.result_arg & 0xF == 5 {
+            temp = result;
+        } else {
+            current = result;
+        }
+    }
+    if spec.atest_func != 0 {
+        let alpha = ctx.extract(&mut b, current, 3);
+        emit_alpha_test(&mut b, bool_ty, alpha, spec.atest_func, aref_id, zero_id);
+    }
+    b.instr(op::STORE, &[out_col, current]);
+    b.instr(op::RETURN, &[]);
+    b.instr(op::FUNCTION_END, &[]);
+    let _ = (ctx.vec2, ctx.bool_ty, ctx.f05);
+    b.finish()
+}
+
 /// Checagem estrutural de um módulo SPIR-V: magic, versão, bound e o
 /// fluxo de instruções (cada instrução consome exatamente sua contagem
 /// de palavras e o módulo termina junto com a última instrução).
@@ -1096,12 +2151,12 @@ mod tests {
     fn vs_transform_e_estruturalmente_valido() {
         for with_col in [true, false] {
             for with_normal in [true, false] {
-            for uv_dim in [2u32, 3] {
-            let words = transform_vs(with_col, with_normal, uv_dim, false);
-            validate_module(&words).unwrap();
-            // OpMatrixTimesVector (145) presente.
-            assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
-            }
+                for uv_dim in [2u32, 3] {
+                    let words = transform_vs(with_col, with_normal, uv_dim, false);
+                    validate_module(&words).unwrap();
+                    // OpMatrixTimesVector (145) presente.
+                    assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
+                }
             }
         }
     }
@@ -1171,7 +2226,10 @@ mod tests {
         for words in [modulated_fs(), modulated_cube_fs(), modulated_volume_fs()] {
             validate_module(&words).unwrap();
             assert!(has(&words, op::IMAGE_SAMPLE_IMPLICIT_LOD));
-            assert!(has(&words, op::F_MUL), "MODULATE de 1 passe precisa de OpFMul");
+            assert!(
+                has(&words, op::F_MUL),
+                "MODULATE de 1 passe precisa de OpFMul"
+            );
         }
     }
 
@@ -1196,6 +2254,58 @@ mod tests {
         assert!(has_vec3, "passthrough_vs3 deve declarar um vec3 (o UV)");
         // E o vec2 continua no `passthrough_vs` (regressão do refactor).
         assert!(validate_module(&passthrough_vs()).is_ok());
+    }
+
+    #[test]
+    fn fs_cadeia_e_pass_e_vs_ex_validos() {
+        let spec = FsSpec {
+            stages: vec![
+                FsStage {
+                    dim: 1,
+                    color_op: 5,
+                    color_arg1: 2,
+                    color_arg2: 0,
+                    color_arg0: 1,
+                    alpha_op: 4,
+                    alpha_arg1: 2,
+                    alpha_arg2: 0,
+                    alpha_arg0: 1,
+                    result_arg: 1,
+                },
+                FsStage {
+                    dim: 1,
+                    color_op: 7,
+                    color_arg1: 2,
+                    color_arg2: 1,
+                    color_arg0: 1,
+                    alpha_op: 2,
+                    alpha_arg1: 1,
+                    alpha_arg2: 1,
+                    alpha_arg0: 1,
+                    result_arg: 1,
+                },
+            ],
+            atest_func: 5,
+            atest_ref: 0,
+            tfactor: 0xffff_ffff,
+            point_sprite: false,
+            specular: true,
+            extra_uvs: 1,
+            uv0_dim: 2,
+        };
+        validate_module(&chain_fs(&spec)).unwrap();
+        validate_module(&pass_fs(1, 0, 5, 0, false)).unwrap();
+        validate_module(&pass_fs(3, 0, 0, 0, false)).unwrap();
+        validate_module(&diffuse_fs_atest(2, 128)).unwrap();
+        validate_module(&passthrough_vs_ex(2, 1, true, true)).unwrap();
+        validate_module(&passthrough_vs_ex(3, 0, false, true)).unwrap();
+        // OpKill presente só com alpha test.
+        let has_kill = |w: &[u32]| w.iter().any(|x| x & 0xffff == op::KILL as u32);
+        assert!(has_kill(&chain_fs(&spec)));
+        assert!(!has_kill(&pass_fs(1, 0, 0, 0, false)));
+        // PointSize decorado no VS ex.
+        let vs = passthrough_vs_ex(2, 0, false, true);
+        assert!(vs.windows(3).any(|w| w[2] == built_in::POINT_SIZE));
     }
 
     #[test]
