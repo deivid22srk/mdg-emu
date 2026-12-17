@@ -85,12 +85,13 @@ class ControlsEngine(
         // usam o mesmo disco — alvos generosos, ≥48dp com scale padrão).
         var best: ControlElement? = null
         var bestD = Float.MAX_VALUE
-        for (el in elementsById.values) {
+        // ordem por id: desempate determinístico com elementos sobrepostos
+        for (el in elementsById.values.sortedBy { it.id }) {
             if (el.type == ControlElementType.TRACKPAD) continue
             val dx = x - el.x
             val dy = (y - el.y) * 1.0f
             val d = sqrt(dx * dx + dy * dy)
-            val r = radius(el) * (if (el.shape == ControlElementShape.RECT) 1.4f else 1.15f)
+            val r = radius(el) * (if (el.shape == ControlElementShape.RECT) 1.4f else 1.3f)
             if (d <= r && d < bestD) {
                 best = el; bestD = d
             }
@@ -219,13 +220,19 @@ class ControlsEngine(
                 }
             }
             ControlElementType.TRACKPAD -> {
+                // Tap conta só quando este é o ÚLTIMO dedo do trackpad —
+                // sem isto, cada dedo de um toque de dois dedos dispara
+                // um clique próprio.
+                val others = gestures.values.any { it.elementId == g.elementId }
+                if (others) return
                 val t = nowMs()
                 val dx = abs(g.lastX - g.baseX)
                 val dy = abs(g.lastY - g.baseY)
                 val tap = t - g.downMs < 180 && dx < 0.015f && dy < 0.015f
                 if (tap && el.options.tapClick) {
-                    listener.onMouseButton(if (g.twoFinger) 1 else 0, true)
-                    listener.onMouseButton(if (g.twoFinger) 1 else 0, false)
+                    val right = g.twoFinger
+                    listener.onMouseButton(if (right) 1 else 0, true)
+                    listener.onMouseButton(if (right) 1 else 0, false)
                 }
             }
         }
@@ -313,7 +320,10 @@ class ControlsEngine(
         val dy = y - g.lastY
         g.lastX = x; g.lastY = y
         val s = el.options.sensitivity
-        if (g.twoFinger) {
+        // Dois dedos é propriedade DO TOQUE, não de um dedo: o primeiro
+        // dedo também conta se o outro ainda está na área.
+        val isTwo = g.twoFinger || gestures.values.any { it.elementId == el.id && it !== g }
+        if (isTwo) {
             // dois dedos: arrasto vertical vira roda; horizontal ignorado.
             val notches = (dy * 40f * s).toInt()
             if (notches != 0) listener.onMouseWheel(-notches)

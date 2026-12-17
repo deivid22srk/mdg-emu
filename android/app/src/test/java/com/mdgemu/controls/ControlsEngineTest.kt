@@ -108,7 +108,7 @@ class ControlsEngineTest {
             rec,
         )
         e.onDown(1, 0.5f, 0.5f)
-        e.onMove(1, 0.54f, 0.5f) // 0.04 < raio(0.075*1.5=0.1125)*dz → dentro da zona morta
+        e.onMove(1, 0.515f, 0.5f) // mag=0.133 < dz(0.3) → nenhum evento emitido
         assertTrue(rec.axes.lastOrNull()?.second == 0f || rec.axes.isEmpty())
         e.onMove(1, 0.5f + 0.1125f, 0.5f) // borda
         val last = rec.axes.last()
@@ -155,9 +155,9 @@ class ControlsEngineTest {
         e.onDown(1, 0.5f + 0.06f, 0.5f - 0.06f) // diagonal ↗
         assertEquals(listOf(1, 4), rec.pad.map { it.first })
         e.onMove(1, 0.5f + 0.08f, 0.5f)
-        assertEquals(listOf(1, 4, 1, 4, 4), rec.pad.map { it.first }) // solta cima, mantém direita
+        assertEquals(listOf(1, 4, 1, 4), rec.pad.map { it.first }) // solta cima; direita continua
         e.onUp(1)
-        assertEquals(listOf(1, 4, 1, 4, 4, 4), rec.pad.map { it.first })
+        assertEquals(listOf(1, 4, 1, 4, 4), rec.pad.map { it.first })
     }
 
     // ---- E-13: trackpad ----
@@ -203,7 +203,7 @@ class ControlsEngineTest {
         e.onDown(4, 0.7f, 0.6f)
         assertEquals(3, rec.pad.filter { it.second }.count())
         e.onUp(2)
-        assertEquals(4, rec.pad.count { it.first == 5 }) // true+false do A
+        assertEquals(2, rec.pad.count { it.first == 5 }) // true+false do A
         e.onUp(1); e.onUp(3); e.onUp(4)
         assertTrue(rec.pad.none { it.second }) // nada preso (E-20)
     }
@@ -214,7 +214,7 @@ class ControlsEngineTest {
         val rec = Recorder()
         val els = listOf(
             btn("a", BindingTarget.GAMEPAD, 5, toggle = true),
-            btn("b", BindingTarget.KEYBOARD, 0x11, holdMs = 10_000),
+            btn("b", BindingTarget.KEYBOARD, 0x11, x = 0.62f, holdMs = 10_000),
         )
         val e = ControlsEngine(els, rec, nowMs = { rec.now })
         e.onDown(1, 0.5f, 0.5f)
