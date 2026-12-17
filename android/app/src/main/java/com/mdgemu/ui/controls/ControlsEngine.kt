@@ -246,7 +246,9 @@ class ControlsEngine(
                 if (el.options.digital || el.bindings.all { it.target == BindingTarget.KEYBOARD }) {
                     for (d in g.heldDirs) emitDir(el, d, false)
                 } else {
-                    listener.onPadAxis(if (el.id.endsWith("rs")) 1 else 0, 0f, 0f)
+                    // Mesmo índice do updateStick: zerar o eixo errado
+                    // deixava o stick direito preso no último valor.
+                    listener.onPadAxis(stickIndex(el), 0f, 0f)
                 }
             }
             ControlElementType.TRACKPAD -> {
@@ -343,8 +345,23 @@ class ControlsEngine(
         }
     }
 
-    /** Eixo do stick (C1-02): explícito em [ElementOptions.axis], 0/1. */
-    private fun stickIndex(el: ControlElement): Int = el.options.axis.coerceIn(0, 1)
+    /**
+     * Eixo do stick (C1-02): explícito em [ElementOptions.axis], 0/1.
+     * Perfis migrados antes do axis existir trazem o stick direito com
+     * axis=0 (default) e a ligação GAMEPAD código 1
+     * ([com.mdgemu.EmuInput.STICK_RIGHT]) — a ligação manda nesse caso,
+     * senão os dois sticks alimentavam o eixo esquerdo.
+     */
+    private fun stickIndex(el: ControlElement): Int {
+        val axis = el.options.axis.coerceIn(0, 1)
+        if (axis == 0 && el.bindings.any {
+                it.target == BindingTarget.GAMEPAD && it.code == com.mdgemu.EmuInput.STICK_RIGHT
+            }
+        ) {
+            return 1
+        }
+        return axis
+    }
 
     private fun moveTrackpad(g: Gesture, el: ControlElement, x: Float, y: Float) {
         val dx = x - g.lastX
