@@ -97,6 +97,17 @@ pub enum Blend {
     InvDstAlpha,
     DstColor,
     InvDstColor,
+    /// `D3DBLEND_SRCALPHASAT` (11): fator `(f, f, f, 1)`,
+    /// `f = min(αsrc, 1 − αdst)` — o Vulkan tem o fator nativo
+    /// `SRC_ALPHA_SATURATE` para a cor (o alfa usa `ONE`).
+    SrcAlphaSat,
+    /// `D3DBLEND_BOTHSRCALPHA` (12): fixa o par de uma vez —
+    /// origem `SRCALPHA`, destino `INVSRCALPHA` (o outro fator
+    /// configurado é ignorado, como no D3D8).
+    BothSrcAlpha,
+    /// `D3DBLEND_BOTHINVSRCALPHA` (13): origem `INVSRCALPHA`,
+    /// destino `SRCALPHA`.
+    BothInvSrcAlpha,
 }
 
 /// Cor de limpeza.
@@ -109,7 +120,7 @@ pub struct ClearColor {
 }
 
 /// Retângulo de viewport.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
     pub x: f32,
     pub y: f32,
@@ -119,9 +130,424 @@ pub struct Viewport {
     pub max_depth: f32,
 }
 
-/// `sampler_state` padrão do D3D8: MAG/MIN = D3DTEXF_POINT (1),
-/// ADDRESSU/V = D3DTADDRESS_WRAP (1).
-pub const SAMPLER_STATE_DEFAULT: u32 = 1 | (1 << 8) | (1 << 16) | (1 << 24);
+/// Estado completo do sampler de um stage (ACHADO-026): filtros
+/// MAG/MIN/MIP (`D3DTEXF_*` crus), endereçamento U/V/W
+/// (`D3DTADDRESS_*` crus), cor de borda (`D3DTSS_BORDERCOLOR`, ARGB),
+/// bias de LOD (`D3DTSS_MIPMAPLODBIAS`, float), nível mip inicial
+/// (`D3DTSS_MAXMIPLEVEL`) e anisotropia máxima
+/// (`D3DTSS_MAXANISOTROPY`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SamplerState {
+    pub mag: u8,
+    pub min: u8,
+    pub mip: u8,
+    pub addr_u: u8,
+    pub addr_v: u8,
+    pub addr_w: u8,
+    pub border_color: u32,
+    /// Bits do float do `MIPMAPLODBIAS` (Hash/Eq exatos).
+    pub lod_bias_bits: u32,
+    pub max_mip_level: u8,
+    pub max_anisotropy: u8,
+}
+
+impl SamplerState {
+    /// Defaults do D3D8: MAG/MIN = POINT (1), MIP = NONE (0),
+    /// ADDRESS U/V/W = WRAP (1), borda transparente, sem bias,
+    /// anisotropia 1.
+    pub const DEFAULT: SamplerState = SamplerState {
+        mag: 1,
+        min: 1,
+        mip: 0,
+        addr_u: 1,
+        addr_v: 1,
+        addr_w: 1,
+        border_color: 0,
+        lod_bias_bits: 0,
+        max_mip_level: 0,
+        max_anisotropy: 1,
+    };
+    pub fn lod_bias(&self) -> f32 {
+        f32::from_bits(self.lod_bias_bits)
+    }
+}
+
+impl Default for SamplerState {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// `sampler_state` padrão do D3D8 (ver [`SamplerState::DEFAULT`]).
+pub const SAMPLER_STATE_DEFAULT: SamplerState = SamplerState::DEFAULT;
+
+/// Um stage da cadeia de textura (ACHADO-022): operação e argumentos
+/// de cor/alfa (`D3DTOP_*`/`D3DTA_*` crus, com os flags
+/// `COMPLEMENT`/`ALPHAREPLICATE` nos bits altos do argumento), o
+/// `TEXCOORDINDEX` bruto, o sampler completo e a matriz de textura
+/// (`D3DTS_TEXTUREn`) quando `TEXTURETRANSFORMFLAGS` a habilita.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StageState {
+    pub color_op: u8,
+    pub color_arg1: u32,
+    pub color_arg2: u32,
+    pub alpha_op: u8,
+    pub alpha_arg1: u32,
+    pub alpha_arg2: u32,
+    /// `D3DTSS_RESULTARG` cru (1=CURRENT, 5=TEMP).
+    pub result_arg: u32,
+    pub texcoord_index: u32,
+    pub sampler: SamplerState,
+    /// `D3DTSS_TEXTURETRANSFORMFLAGS` cru (0 = DISABLE, 1..4 = COUNT1..4,
+    /// 256 = PROJECTED).
+    pub transform_flags: u32,
+    pub texture_transform: Option<[f32; 16]>,
+}
+
+impl Default for StageState {
+    /// Defaults do D3D8: COLOROP=MODULATE(4) TEXTURE×CURRENT,
+    /// ALPHAOP=SELECTARG1(2) TEXTURE, passthrough, sampler default.
+    fn default() -> Self {
+        StageState {
+            color_op: 4,
+            color_arg1: 2,
+            color_arg2: 1,
+            alpha_op: 2,
+            alpha_arg1: 2,
+            alpha_arg2: 1,
+            result_arg: 1,
+            texcoord_index: 0,
+            sampler: SamplerState::DEFAULT,
+            transform_flags: 0,
+            texture_transform: None,
+        }
+    }
+}
+
+/// Fog do D3D8 (ACHADO-023): modos `D3DFOG_*` crus (0=NONE, 1=EXP,
+/// 2=EXP2, 3=LINEAR) de tabela (por pixel) e de vértice, cor ARGB e
+/// parâmetros. `start`/`end`/`density` chegam como DWORD-float do
+/// `SetRenderState`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FogState {
+    pub enable: bool,
+    pub table_mode: u8,
+    pub vertex_mode: u8,
+    pub range: bool,
+    pub color: u32,
+    pub start: f32,
+    pub end: f32,
+    pub density: f32,
+}
+
+impl Default for FogState {
+    fn default() -> Self {
+        FogState {
+            enable: false,
+            table_mode: 0,
+            vertex_mode: 0,
+            range: false,
+            color: 0,
+            start: 0.0,
+            end: 1.0,
+            density: 1.0,
+        }
+    }
+}
+
+impl FogState {
+    /// Modo efetivo: tabela tem precedência sobre vértice (MSDN
+    /// "Fog (Direct3D 8)"); `None` = sem fog.
+    pub fn effective_mode(&self) -> Option<u8> {
+        if !self.enable {
+            return None;
+        }
+        if self.table_mode != 0 {
+            Some(self.table_mode)
+        } else if self.vertex_mode != 0 {
+            Some(self.vertex_mode)
+        } else {
+            None
+        }
+    }
+
+    /// Fator de fog `f` em [0,1] para a profundidade/distância `d`
+    /// (espaço de câmera, positivo à frente): a cor final é
+    /// `f × cor + (1 − f) × fog_color`. Fórmulas do MSDN:
+    /// LINEAR `f = (end − d)/(end − start)`, EXP `f = e^(−density·d)`,
+    /// EXP2 `f = e^(−(density·d)²)`.
+    pub fn factor(&self, d: f32) -> f32 {
+        let d = if d.is_finite() { d.max(0.0) } else { 0.0 };
+        let f = match self.effective_mode() {
+            Some(3) => {
+                let span = self.end - self.start;
+                if span.abs() < f32::EPSILON {
+                    if d < self.end {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    (self.end - d) / span
+                }
+            }
+            Some(1) => (-self.density * d).exp(),
+            Some(2) => {
+                let x = self.density * d;
+                (-x * x).exp()
+            }
+            _ => 1.0,
+        };
+        if f.is_finite() {
+            f.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Estado de stencil (ACHADO-025): ops `D3DSTENCILOP_*` e função
+/// `D3DCMP_*` crus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StencilState {
+    pub enable: bool,
+    pub fail: u8,
+    pub zfail: u8,
+    pub pass: u8,
+    pub func: u8,
+    pub reference: u32,
+    pub mask: u32,
+    pub write_mask: u32,
+}
+
+impl Default for StencilState {
+    fn default() -> Self {
+        StencilState {
+            enable: false,
+            fail: 1,
+            zfail: 1,
+            pass: 1,
+            func: 8,
+            reference: 0,
+            mask: 0xffff_ffff,
+            write_mask: 0xffff_ffff,
+        }
+    }
+}
+
+/// Estados de rasterização/depth/blend-op por draw (ACHADO-025).
+/// `z_enable`/`z_write`/`cull_mode` são `Option`: `None` = o jogo
+/// nunca setou o render state e o backend mantém a regra histórica
+/// (depth por FVF, sem culling — a winding dos FVFs não foi validada
+/// contra o padrão D3D, e ligar o default CCW às cegas pode esconder
+/// o mundo; ver docs/roadmap-fase3.md). Setado explicitamente, o
+/// estado é honrado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RasterState {
+    pub z_enable: Option<bool>,
+    pub z_write: Option<bool>,
+    /// `D3DCMP_*` cru (default LESSEQUAL=4).
+    pub z_func: u8,
+    /// `D3DCULL_*` cru (1=NONE, 2=CW, 3=CCW) quando setado.
+    pub cull_mode: Option<u8>,
+    /// `D3DFILL_*` cru (1=POINT, 2=WIREFRAME, 3=SOLID).
+    pub fill_mode: u8,
+    /// `D3DRS_COLORWRITEENABLE` (R=1, G=2, B=4, A=8).
+    pub color_write: u8,
+    /// `D3DBLENDOP_*` cru (1=ADD, 2=SUBTRACT, 3=REVSUBTRACT, 4=MIN, 5=MAX).
+    pub blend_op: u8,
+    /// `D3DRS_ZBIAS` cru.
+    pub zbias: i32,
+    pub stencil: StencilState,
+}
+
+impl Default for RasterState {
+    fn default() -> Self {
+        RasterState {
+            z_enable: None,
+            z_write: None,
+            z_func: 4,
+            cull_mode: None,
+            fill_mode: 3,
+            color_write: 0x0f,
+            blend_op: 1,
+            zbias: 0,
+            stencil: StencilState::default(),
+        }
+    }
+}
+
+/// Uma luz `D3DLIGHT8` decodificada (ACHADO-027). `kind` é o
+/// `D3DLIGHTTYPE` cru (1=POINT, 2=SPOT, 3=DIRECTIONAL); posição e
+/// direção em espaço de mundo, como o D3D8 define.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Light {
+    pub kind: u32,
+    pub diffuse: [f32; 4],
+    pub specular: [f32; 4],
+    pub ambient: [f32; 4],
+    pub position: [f32; 3],
+    pub direction: [f32; 3],
+    pub range: f32,
+    pub falloff: f32,
+    pub attenuation: [f32; 3],
+    pub theta: f32,
+    pub phi: f32,
+}
+
+/// `D3DMATERIAL8` decodificado.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Material {
+    pub diffuse: [f32; 4],
+    pub ambient: [f32; 4],
+    pub specular: [f32; 4],
+    pub emissive: [f32; 4],
+    pub power: f32,
+}
+
+impl Default for Material {
+    /// Material default do D3D8: difusa e ambiente brancas.
+    fn default() -> Self {
+        Material {
+            diffuse: [1.0; 4],
+            ambient: [1.0; 4],
+            specular: [0.0; 4],
+            emissive: [0.0; 4],
+            power: 0.0,
+        }
+    }
+}
+
+/// Estado de iluminação fixed-function por draw (ACHADO-027), só
+/// presente quando há luz habilitada e `D3DRS_LIGHTING` ligado —
+/// sem isso o caminho histórico (difusa do vértice / branco opaco)
+/// fica intacto.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightingState {
+    /// `D3DRS_AMBIENT` (ARGB).
+    pub ambient: u32,
+    pub material: Material,
+    pub lights: Vec<Light>,
+    pub color_vertex: bool,
+    pub normalize_normals: bool,
+    pub specular_enable: bool,
+    pub local_viewer: bool,
+    /// Fontes de cor `D3DMCS_*` (0=MATERIAL, 1=COLOR1, 2=COLOR2).
+    pub diffuse_source: u8,
+    pub specular_source: u8,
+    pub ambient_source: u8,
+    pub emissive_source: u8,
+    pub world: [f32; 16],
+    pub view: [f32; 16],
+}
+
+/// Escala de point sprite por distância (ACHADO-028):
+/// `size = viewport_height × POINTSIZE × sqrt(1/(A + B·d + C·d²))`,
+/// clampado por `POINTSIZE_MIN/MAX` (MSDN "Point Sprites").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointScale {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// Programa vs/ps 1.x corrente + constantes (ACHADO-021), só
+/// presente quando o jogo instalou um shader criado com função
+/// (`pFunc != NULL`); sem isso o draw segue o FFP.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShaderState {
+    pub vs_tokens: Vec<u32>,
+    pub ps_tokens: Vec<u32>,
+    pub vs_constants: Vec<(u32, [f32; 4])>,
+    pub ps_constants: Vec<(u32, [f32; 4])>,
+}
+
+/// Estado fixed-function completo fotografado por draw (Fase 3 do
+/// roadmap: ACHADO-021..028). O default reproduz exatamente o
+/// comportamento anterior à Fase 3 (stage 0 MODULATE, sem alpha
+/// test/fog/stencil, raster histórico, back buffer, viewport do
+/// alvo inteiro) — draws sem estado novo não mudam de pixel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawState {
+    /// Alpha test empacotado: bit 0 = `ALPHATESTENABLE`, bits 1..=8 =
+    /// `ALPHAREF`, bits 9..=12 = `ALPHAFUNC` (`D3DCMP_*` cru). Mesmo
+    /// empacotamento da branch `fix/adreno-regress` (facilita o merge
+    /// futuro das duas frentes).
+    pub alpha_test: u32,
+    /// `D3DRS_TEXTUREFACTOR` (ARGB).
+    pub texture_factor: u32,
+    pub fog: FogState,
+    /// Cadeia de stages ativa (`stage_count` entradas; a cadeia
+    /// termina no primeiro `COLOROP = DISABLE`, como no D3D8).
+    pub stages: [StageState; 8],
+    pub stage_count: u8,
+    /// Textura ligada por stage (`SetTexture`); `textures[0]` espelha
+    /// o campo `texture` do `Draw`.
+    pub textures: [Option<GpuResource>; 8],
+    pub raster: RasterState,
+    /// Viewport do draw (`SetViewport`); `None` = alvo inteiro.
+    pub viewport: Option<Viewport>,
+    /// Render target do draw; `None` = back buffer.
+    pub render_target: Option<GpuResource>,
+    pub lighting: Option<Box<LightingState>>,
+    /// Planos de clip do usuário habilitados (`CLIPPLANEENABLE` +
+    /// `SetClipPlane`), coeficientes em espaço de mundo.
+    pub clip_planes: [Option<[f32; 4]>; 6],
+    /// Matriz world (para clip planes/skinning quando não há
+    /// iluminação, que já a carrega).
+    pub world: Option<[f32; 16]>,
+    /// `D3DRS_VERTEXBLEND` cru (0=DISABLE, 1..3 = nº de matrizes−1,
+    /// 256=TWEENING) e as matrizes WORLD1..3 para skinning.
+    pub vertex_blend: u32,
+    pub blend_matrices: [Option<[f32; 16]>; 3],
+    /// Tamanho de ponto efetivo (`D3DRS_POINTSIZE` clampado).
+    pub point_size: f32,
+    pub point_sprite: bool,
+    pub point_scale: Option<PointScale>,
+    pub shader: Option<Box<ShaderState>>,
+}
+
+impl Default for DrawState {
+    fn default() -> Self {
+        DrawState {
+            alpha_test: 0,
+            texture_factor: 0xffff_ffff,
+            fog: FogState::default(),
+            stages: [StageState::default(); 8],
+            stage_count: 1,
+            textures: [None; 8],
+            raster: RasterState::default(),
+            viewport: None,
+            render_target: None,
+            lighting: None,
+            clip_planes: [None; 6],
+            world: None,
+            vertex_blend: 0,
+            blend_matrices: [None; 3],
+            point_size: 1.0,
+            point_sprite: false,
+            point_scale: None,
+            shader: None,
+        }
+    }
+}
+
+impl DrawState {
+    /// `true` se o alpha test está ligado com função ≠ ALWAYS.
+    pub fn alpha_test_active(&self) -> bool {
+        self.alpha_test & 1 != 0 && (self.alpha_test >> 9) & 0xF != 8
+    }
+    /// Função/ref do alpha test para a variante de FS.
+    pub fn alpha_test_func_ref(&self) -> (u32, u32) {
+        if self.alpha_test_active() {
+            ((self.alpha_test >> 9) & 0xF, (self.alpha_test >> 1) & 0xFF)
+        } else {
+            (0, 0)
+        }
+    }
+}
 
 /// Um comando de desenho/estado no fluxo independente de API.
 #[derive(Debug, Clone)]
@@ -134,9 +560,32 @@ pub enum GpuCommand {
         color: Option<ClearColor>,
         depth: Option<f32>,
         stencil: Option<u32>,
+        /// Retângulos do `Clear(count, pRects, ...)` (`D3DRECT`
+        /// x1,y1,x2,y2); vazio = limpa o viewport corrente (semântica
+        /// D3D8 com count=0), ou o alvo inteiro sem viewport.
+        rects: Vec<[i32; 4]>,
+        /// Alvo do clear; `None` = back buffer.
+        render_target: Option<GpuResource>,
+        /// Viewport corrente no momento do clear (para count=0).
+        viewport: Option<Viewport>,
     },
-    /// Define o alvo de renderização.
-    SetRenderTarget(GpuResource),
+    /// Define o alvo de renderização (`None` = back buffer). O
+    /// estado por draw (`DrawState::render_target`) é a fonte que o
+    /// backend diferido usa; este comando mantém o contrato e
+    /// sincroniza backends imediatos.
+    SetRenderTarget(Option<GpuResource>),
+    /// Rampa de gamma (`SetGammaRamp`): 256 entradas × RGB u16.
+    SetGammaRamp(Box<[u16; 768]>),
+    /// Cópia de retângulo entre superfícies GPU (`CopyRects` quando
+    /// origem/destino têm recurso GPU): `dst = None` é o back buffer.
+    CopyRect {
+        /// `None` = back buffer (ex.: céu do Madagascar copiado do
+        /// back buffer para a textura).
+        src: Option<GpuResource>,
+        src_rect: [u32; 4],
+        dst: Option<GpuResource>,
+        dst_xy: (u32, u32),
+    },
     /// Define o viewport.
     SetViewport(Viewport),
     /// Define o pipeline (estado fixo compilado / shader).
@@ -227,10 +676,11 @@ pub enum GpuCommand {
         world_view: Option<[f32; 16]>,
         texcoord_index: u32,
         local_viewer: bool,
-        /// Estado do sampler do stage 0 empacotado: MAGFILTER (bits 0-7),
-        /// MINFILTER (8-15), ADDRESSU (16-23), ADDRESSV (24-31) — valores
-        /// D3DTEXF_*/D3DTADDRESS_* crus do `SetTextureStageState`.
-        sampler_state: u32,
+        /// Sampler completo do stage 0 (espelha
+        /// `state.stages[0].sampler`).
+        sampler_state: SamplerState,
+        /// Estado fixed-function completo do draw (Fase 3).
+        state: DrawState,
     },
     /// Apresenta o resultado no swapchain.
     Present,
@@ -311,5 +761,48 @@ impl PipelineKey {
     /// Cria uma chave a partir de um hash de estado.
     pub fn from_hash(h: u64) -> Self {
         PipelineKey(h)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fog_linear_exp_exp2() {
+        let mut f = FogState {
+            enable: true,
+            table_mode: 3,
+            start: 10.0,
+            end: 110.0,
+            ..Default::default()
+        };
+        assert_eq!(f.factor(10.0), 1.0);
+        assert_eq!(f.factor(60.0), 0.5);
+        assert_eq!(f.factor(110.0), 0.0);
+        assert_eq!(f.factor(1000.0), 0.0);
+        f.table_mode = 1;
+        f.density = 0.01;
+        assert!((f.factor(100.0) - (-1.0f32).exp()).abs() < 1e-6);
+        f.table_mode = 2;
+        assert!((f.factor(100.0) - (-1.0f32).exp()).abs() < 1e-6);
+        f.enable = false;
+        assert_eq!(f.factor(100.0), 1.0);
+        // Vertex mode vale quando a tabela está NONE.
+        f.enable = true;
+        f.table_mode = 0;
+        f.vertex_mode = 3;
+        assert_eq!(f.factor(60.0), 0.5);
+    }
+
+    #[test]
+    fn draw_state_default_e_historico() {
+        let d = DrawState::default();
+        assert!(!d.alpha_test_active());
+        assert_eq!(d.stage_count, 1);
+        assert_eq!(d.stages[0].color_op, 4); // MODULATE
+        assert_eq!(d.stages[0].sampler, SamplerState::DEFAULT);
+        assert_eq!(d.raster.z_func, 4); // LESSEQUAL
+        assert_eq!(d.raster.cull_mode, None);
     }
 }
