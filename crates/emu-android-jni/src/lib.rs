@@ -1350,10 +1350,13 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
             // A pasta do jogo vira `C:\` no guest; as escritas vão para
             // um diretório de trabalho (o ISO é somente leitura).
             let write_root = iso_work_dir(exe);
+            // Registro persistente (ACHADO-037) no diretório gravável.
+            machine.set_registry_path(write_root.join("registry.dat"));
             machine.files.set_iso_root(iso, &exe_dir, write_root);
         }
         None => {
             if let Some(dir) = std::path::Path::new(exe).parent() {
+                machine.set_registry_path(dir.join("registry.dat"));
                 machine.files.set_root(dir.to_path_buf());
             }
         }

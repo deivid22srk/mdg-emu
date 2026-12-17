@@ -50,8 +50,10 @@ fn exit_process(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn exit_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // ExitThread termina SÓ a thread corrente (ACHADO-032; antes
+    // encerrava o processo inteiro).
     let code = ctx.arg32(0)?;
-    ctx.request_exit(code);
+    ctx.exit_current_thread(code);
     Ok(0)
 }
 
@@ -77,8 +79,8 @@ fn get_current_process_id(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0x1234)
 }
 
-fn get_current_thread_id(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    Ok(0x1238)
+fn get_current_thread_id(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    Ok(ctx.current_thread_id())
 }
 
 fn get_current_thread(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -1643,23 +1645,36 @@ fn tls_free(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn initialize_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // Zera os 24 bytes (CRITICAL_SECTION) e marca como inicializado.
+    // Zera os 24 bytes (CRITICAL_SECTION) e registra estado real
+    // por endereço no Machine (dono/recursão/fila — ACHADO-033).
     let ptr = ctx.arg32(0)?;
     for i in 0..6 {
         ctx.memory_write_u32(ptr + i * 4, 0)?;
     }
+    ctx.cs_init(ptr);
     Ok(0)
 }
 
-fn delete_critical_section(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn delete_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    ctx.cs_delete(ptr);
     Ok(0)
 }
 
-fn enter_critical_section(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn enter_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    ctx.cs_enter(ptr);
     Ok(0)
 }
 
-fn leave_critical_section(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+fn try_enter_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    Ok(ctx.cs_try_enter(ptr) as u32)
+}
+
+fn leave_critical_section(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ptr = ctx.arg32(0)?;
+    ctx.cs_leave(ptr);
     Ok(0)
 }
 
@@ -1980,25 +1995,20 @@ fn get_volume_information_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-/// Filtro de exceção não tratada instalado pelo jogo
-/// (`SetUnhandledExceptionFilter`). 0 = nenhum (o comportamento padrão do
-/// emulador é continuar a busca).
-static UNHANDLED_FILTER: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
-
 fn set_unhandled_exception_filter(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(filter):
-    // devolve o filtro ANTERIOR.
+    // devolve o filtro ANTERIOR. O estado vive no Machine (o despacho
+    // SEH do core chama o filtro; static vazava entre Machines).
     let filter = ctx.arg32(0)?;
-    Ok(UNHANDLED_FILTER.swap(filter, std::sync::atomic::Ordering::Relaxed))
+    Ok(ctx.set_unhandled_filter(filter))
 }
 
 fn unhandled_exception_filter(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // LONG UnhandledExceptionFilter(EXCEPTION_POINTERS*): chama o filtro
-    // instalado (via call_guest, como o CallWindowProcA) e devolve o que
-    // ele devolver; sem filtro, EXCEPTION_CONTINUE_SEARCH (1).
+    // instalado e devolve o que ele devolver; sem filtro,
+    // EXCEPTION_CONTINUE_SEARCH (1).
     let info = ctx.arg32(0)?;
-    let filter = UNHANDLED_FILTER.load(std::sync::atomic::Ordering::Relaxed);
+    let filter = ctx.unhandled_filter();
     if filter == 0 {
         return Ok(1);
     }
@@ -2722,28 +2732,59 @@ fn registry_dir(win_path: &str) -> String {
     p.trim_end_matches('\\').to_ascii_lowercase()
 }
 
-fn reg_open_key_impl(ctx: &mut dyn HleContext, out_arg: u32) -> EmuResult<u32> {
+/// Caminho completo de uma chave: raiz HKEY predefinida vira prefixo
+/// vazio (a seed já é relativa), handle pai concatena via
+/// `registry_handle_path` (ACHADO-037: antes o pai era ignorado e a
+/// seed duplicava o caminho p/ compensar).
+fn reg_full_path(ctx: &mut dyn HleContext, parent: u32, sub: &str) -> Option<String> {
+    let sub = registry_dir(sub);
+    match parent {
+        // HKCR/HKCU/HKLM/HKU/HKCC/HKPD: caminho é só a subchave.
+        0x8000_0000..=0x8000_0006 => Some(sub),
+        _ => {
+            let base = ctx.registry_handle_path(parent)?;
+            Some(if sub.is_empty() {
+                base
+            } else if base.is_empty() {
+                sub
+            } else {
+                format!("{base}\\{sub}")
+            })
+        }
+    }
+}
+
+fn reg_sub_arg(ctx: &mut dyn HleContext) -> EmuResult<Option<String>> {
     let sub_ptr = ctx.arg32(1)?;
-    let out = ctx.arg32(out_arg)?;
     if sub_ptr == 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&ctx.memory_read_cstr(sub_ptr, 260)?).into_owned(),
+    ))
+}
+
+fn reg_open_key_impl(ctx: &mut dyn HleContext, out_arg: u32) -> EmuResult<u32> {
+    let parent = ctx.arg32(0)?;
+    let out = ctx.arg32(out_arg)?;
+    let Some(sub) = reg_sub_arg(ctx)? else {
+        return Ok(87); // ERROR_INVALID_PARAMETER
+    };
+    if std::env::var("EMU_TRACE").is_ok() {
+        eprintln!("[RegOpenKeyA] parent={parent:#x} {sub}");
+    }
+    let Some(path) = reg_full_path(ctx, parent, &sub) else {
+        return Ok(6); // ERROR_INVALID_HANDLE
+    };
+    let handle = ctx.registry_open(&path);
+    if handle == 0 {
+        // Chave ausente: erro 2 sem tocar phkResult (ACHADO-037).
         return Ok(2); // ERROR_FILE_NOT_FOUND
     }
-    let sub = String::from_utf8_lossy(&ctx.memory_read_cstr(sub_ptr, 260)?).into_owned();
-    if std::env::var("EMU_TRACE").is_ok() {
-        eprintln!("[RegOpenKeyA] {sub}");
+    if out != 0 {
+        ctx.memory_write_u32(out, handle)?;
     }
-    let handle = ctx.registry_open(&registry_dir(&sub));
-    if handle != 0 {
-        if out != 0 {
-            ctx.memory_write_u32(out, handle)?;
-        }
-        Ok(0)
-    } else {
-        if out != 0 {
-            ctx.memory_write_u32(out, 0)?;
-        }
-        Ok(2)
-    }
+    Ok(0)
 }
 
 fn reg_open_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -2753,23 +2794,18 @@ fn reg_open_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn reg_open_key_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // RegOpenKeyExA(HKEY, lpSubKey, ulOptions, samDesired, phkResult):
-    // o resultado é arg(4). O handler antigo lia arg(2) (= ulOptions, 0)
-    // para as duas variantes — o handle nunca era entregue ao jogo, e
-    // todo RegQueryValueExA seguinte via o handle global 0 e devolvia o
-    // default (foi o que quebrou o CDroot do Antz: o jogo só importa a
-    // variante Ex e lia `c:\antz` em vez de `C:\`).
+    // o resultado é arg(4).
     reg_open_key_impl(ctx, 4)
 }
 
 fn reg_create_key_impl(ctx: &mut dyn HleContext, out_arg: u32) -> EmuResult<u32> {
-    let sub_ptr = ctx.arg32(1)?;
+    let parent = ctx.arg32(0)?;
     let out = ctx.arg32(out_arg)?;
-    let sub = if sub_ptr == 0 {
-        String::new()
-    } else {
-        String::from_utf8_lossy(&ctx.memory_read_cstr(sub_ptr, 260)?).into_owned()
+    let sub = reg_sub_arg(ctx)?.unwrap_or_default();
+    let Some(path) = reg_full_path(ctx, parent, &sub) else {
+        return Ok(6);
     };
-    let handle = ctx.registry_create(&registry_dir(&sub));
+    let handle = ctx.registry_create(&path);
     if out != 0 {
         ctx.memory_write_u32(out, handle)?;
     }
@@ -2784,7 +2820,7 @@ fn reg_create_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn reg_create_key_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // RegCreateKeyExA(HKEY, lpSubKey, Reserved, lpClass, dwOptions,
     // samDesired, lpSecurityAttributes, phkResult, lpdwDisposition):
-    // o resultado é arg(7). Mesmo bug do Open Ex (lia arg(2) = Reserved).
+    // o resultado é arg(7).
     reg_create_key_impl(ctx, 7)
 }
 
@@ -2815,6 +2851,9 @@ fn reg_query_value_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
                 let cb = ctx.memory_read_u32(cb_ptr)?;
                 ctx.memory_write_u32(cb_ptr, bytes.len() as u32)?;
                 if data == 0 || cb < bytes.len() as u32 {
+                    if type_ptr != 0 {
+                        ctx.memory_write_u32(type_ptr, ty)?;
+                    }
                     return Ok(234); // ERROR_MORE_DATA
                 }
             }
@@ -2831,8 +2870,7 @@ fn reg_query_value_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn reg_query_value_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // RegQueryValueA(HKEY, lpValueName, lpData, lpcbData): como o Ex,
-    // sem o tipo de saída. Retorna código de erro (0 = sucesso).
+    // RegQueryValueA(HKEY, lpValueName, lpData, lpcbData)
     let h = ctx.arg32(0)?;
     let name_ptr = ctx.arg32(1)?;
     let data = ctx.arg32(2)?;
@@ -2848,7 +2886,7 @@ fn reg_query_value_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
                 let cb = ctx.memory_read_u32(cb_ptr)?;
                 ctx.memory_write_u32(cb_ptr, bytes.len() as u32)?;
                 if data == 0 || cb < bytes.len() as u32 {
-                    return Ok(234); // ERROR_MORE_DATA
+                    return Ok(234);
                 }
             }
             if data != 0 {
@@ -2860,17 +2898,116 @@ fn reg_query_value_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     }
 }
 
-fn reg_delete_value_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // RegDeleteValueA: o registro virtual não expõe delete; S_OK no-op.
+fn reg_delete_value_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let h = ctx.arg32(0)?;
+    let name_ptr = ctx.arg32(1)?;
+    let name = if name_ptr == 0 {
+        String::new()
+    } else {
+        String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned()
+    };
+    Ok(if ctx.registry_delete_value(h, &name) { 0 } else { 2 })
+}
+
+fn reg_delete_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let h = ctx.arg32(0)?;
+    let sub_ptr = ctx.arg32(1)?;
+    if sub_ptr == 0 {
+        return Ok(87);
+    }
+    let sub = String::from_utf8_lossy(&ctx.memory_read_cstr(sub_ptr, 260)?).into_owned();
+    Ok(ctx.registry_delete_key(h, &registry_dir(&sub)))
+}
+
+fn reg_enum_value_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegEnumValueA(hKey, dwIndex, lpValueName, lpcchValueName,
+    // lpReserved, lpType, lpData, lpcbData)
+    let h = ctx.arg32(0)?;
+    let index = ctx.arg32(1)?;
+    let name_out = ctx.arg32(2)?;
+    let name_len_ptr = ctx.arg32(3)?;
+    let type_ptr = ctx.arg32(5)?;
+    let data = ctx.arg32(6)?;
+    let cb_ptr = ctx.arg32(7)?;
+    let Some((name, ty, bytes)) = ctx.registry_enum_value(h, index) else {
+        return Ok(259); // ERROR_NO_MORE_ITEMS
+    };
+    if name_len_ptr != 0 {
+        let cap = ctx.memory_read_u32(name_len_ptr)?;
+        // lpcchValueName entra com o tamanho do buffer (incl. NUL) e
+        // sai com o comprimento sem o NUL.
+        ctx.memory_write_u32(name_len_ptr, name.len() as u32)?;
+        if name_out == 0 || cap <= name.len() as u32 {
+            return Ok(234); // ERROR_MORE_DATA
+        }
+        let mut buf = name.into_bytes();
+        buf.push(0);
+        ctx.memory_write_buf(name_out, &buf)?;
+    }
+    if type_ptr != 0 {
+        ctx.memory_write_u32(type_ptr, ty)?;
+    }
+    if cb_ptr != 0 {
+        let cap = ctx.memory_read_u32(cb_ptr)?;
+        ctx.memory_write_u32(cb_ptr, bytes.len() as u32)?;
+        if data != 0 {
+            if cap < bytes.len() as u32 {
+                return Ok(234);
+            }
+            ctx.memory_write_buf(data, &bytes)?;
+        }
+    }
     Ok(0)
 }
-fn reg_delete_key_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
+
+fn reg_enum_key_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegEnumKeyExA(hKey, dwIndex, lpName, lpcchName, lpReserved,
+    // lpClass, lpcchClass, lpftLastWriteTime)
+    let h = ctx.arg32(0)?;
+    let index = ctx.arg32(1)?;
+    let name_out = ctx.arg32(2)?;
+    let name_len_ptr = ctx.arg32(3)?;
+    let Some(name) = ctx.registry_enum_key(h, index) else {
+        return Ok(259);
+    };
+    if name_len_ptr != 0 {
+        let cap = ctx.memory_read_u32(name_len_ptr)?;
+        ctx.memory_write_u32(name_len_ptr, name.len() as u32)?;
+        if name_out == 0 || cap <= name.len() as u32 {
+            return Ok(234);
+        }
+        let mut buf = name.into_bytes();
+        buf.push(0);
+        ctx.memory_write_buf(name_out, &buf)?;
+    }
     Ok(0)
 }
-fn reg_enum_value_a(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // RegEnumValueA: enumeração não exposta pelo trait do registro.
-    Ok(259) // ERROR_NO_MORE_ITEMS
+
+fn reg_query_info_key_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // RegQueryInfoKeyA(hKey, lpClass, lpcchClass, lpReserved,
+    // lpcSubKeys, lpcbMaxSubKeyLen, lpcbMaxClassLen, lpcValues,
+    // lpcbMaxValueNameLen, lpcbMaxValueLen, lpcbSecurityDescriptor,
+    // lpftLastWriteTime)
+    let h = ctx.arg32(0)?;
+    let Some((subkeys, values)) = ctx.registry_query_info(h) else {
+        return Ok(6); // ERROR_INVALID_HANDLE
+    };
+    for (arg, val) in [(4u32, subkeys), (7, values)] {
+        let ptr = ctx.arg32(arg)?;
+        if ptr != 0 {
+            ctx.memory_write_u32(ptr, val)?;
+        }
+    }
+    // Tamanhos máximos: folga generosa (nome <= 260, dado <= 4 KiB).
+    for (arg, val) in [(5u32, 260u32), (6, 0), (8, 260), (9, 4096), (10, 0)] {
+        let ptr = ctx.arg32(arg)?;
+        if ptr != 0 {
+            ctx.memory_write_u32(ptr, val)?;
+        }
+    }
+    Ok(0)
 }
+
 fn open_process_token(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // OpenProcessToken/OpenThreadToken(h, access, *token): token fake.
     let out = ctx.arg32(2)?;
@@ -2978,6 +3115,8 @@ pub fn advapi_module() -> HleModule {
             g("RegDeleteValueA", 2, reg_delete_value_a),
             g("RegDeleteKeyA", 2, reg_delete_key_a),
             g("RegEnumValueA", 8, reg_enum_value_a),
+            g("RegEnumKeyExA", 8, reg_enum_key_ex_a),
+            g("RegQueryInfoKeyA", 12, reg_query_info_key_a),
             g("OpenProcessToken", 3, open_process_token),
             g("OpenThreadToken", 4, open_process_token),
             g("GetTokenInformation", 5, get_token_information),
@@ -2995,41 +3134,72 @@ fn unimplemented_stub(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
-/// `RaiseException(dwExceptionCode, dwExceptionFlags, nArgs, pArgs)`.
-///
-/// Implementação mínima: loga o código (diagnóstico) e, sem um despachante de
-/// SEH real, **não faz unwinding** — devolve 0. Um jogo que usa `try/catch` do
-/// C++ depende disto; deixamos o caminho visível no trace.
+/// `RaiseException(dwExceptionCode, dwExceptionFlags, nArgs, pArgs)`:
+/// despacha ao SEH com ExceptionInformation = pArgs[0..nArgs]; sem
+/// handler (e sem filtro unhandled que retome), o processo termina
+/// com o código da exceção, como no Windows (ACHADO-007).
 fn raise_exception(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // RaiseException(dwExceptionCode, dwExceptionFlags, nArgs, pArgs).
     let code = ctx.arg32(0)?;
-    // Dispara o SEH real: o jogo usa `__try/__except` (e `_except_handler3`).
-    if ctx.dispatch_exception(code) {
+    let n_args = (ctx.arg32(2)?).min(15);
+    let p_args = ctx.arg32(3)?;
+    let mut info = Vec::new();
+    if p_args != 0 {
+        for i in 0..n_args {
+            info.push(ctx.memory_read_u32(p_args + i * 4).unwrap_or(0));
+        }
+    }
+    if ctx.dispatch_exception_ex(code, &info) {
         return Ok(0);
     }
-    // Se não houver handler, mantém o comportamento anterior (não faz unwind),
-    // para o jogo poder seguir com o `SetUnhandledExceptionFilter`.
+    ctx.request_exit(code);
     Ok(0)
 }
 
-// ---- Threads (stub cooperativo do M4) ----
+// ---- Threads cooperativas (Fase 2: ciclo de vida real) ----
 
 fn create_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // CreateThread(attrs, stack, start, param, flags, *tid)
+    let stack_size = ctx.arg32(1)?;
     let start = ctx.arg32(2)?;
     let param = ctx.arg32(3)?;
+    let flags = ctx.arg32(4)?;
     let tid_ptr = ctx.arg32(5)?;
     if std::env::var("EMU_TRACE").is_ok() {
         eprintln!("[CreateThread] start={start:#010x} param={param:#010x}");
     }
     ev_trace(ctx, "CreateThread", start, param);
+    // CREATE_SUSPENDED = 0x4; dwStackSize honrado; TID real.
+    let (handle, tid) = ctx.spawn_thread_ex(start, param, stack_size, flags & 0x4 != 0);
     if tid_ptr != 0 {
-        ctx.memory_write_u32(tid_ptr, 0x1238)?;
+        ctx.memory_write_u32(tid_ptr, tid)?;
     }
-    // Registra uma thread cooperativa; o escalonador alterna entre elas.
-    Ok(ctx.spawn_thread(start, param))
+    Ok(handle)
 }
 
+fn terminate_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // BOOL TerminateThread(HANDLE hThread, DWORD dwExitCode)
+    let handle = ctx.arg32(0)?;
+    let code = ctx.arg32(1)?;
+    if ctx.terminate_thread(handle, code) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        Ok(0)
+    }
+}
+
+fn queue_user_apc(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // DWORD QueueUserAPC(PAPCFUNC, HANDLE hThread, ULONG_PTR dwData)
+    let routine = ctx.arg32(0)?;
+    let thread = ctx.arg32(1)?;
+    let arg = ctx.arg32(2)?;
+    if ctx.queue_user_apc(routine, thread, arg) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        Ok(0)
+    }
+}
 
 fn ev_trace(ctx: &mut dyn HleContext, what: &str, handle: u32, extra: u32) {
     if std::env::var("EMU_EV_TRACE").is_ok() {
@@ -3040,72 +3210,88 @@ fn ev_trace(ctx: &mut dyn HleContext, what: &str, handle: u32, extra: u32) {
     }
 }
 
+/// Núcleo comum dos waits: valida handles e delega ao motor do
+/// Machine (`wait_for_objects`), que adquire/bloqueia com preset
+/// WAIT_FAILED corrigido ao acordar.
+fn wait_impl(
+    ctx: &mut dyn HleContext,
+    handles: &[u32],
+    wait_all: bool,
+    timeout: u32,
+    alertable: bool,
+    msg_mask: Option<u32>,
+) -> EmuResult<u32> {
+    if handles.iter().any(|&h| h == 0) {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        return Ok(0xFFFF_FFFF); // WAIT_FAILED
+    }
+    let r = ctx.wait_for_objects(handles, wait_all, timeout, alertable, msg_mask);
+    if r == 0xFFFF_FFFF && timeout != 0xFFFF_FFFF {
+        // Bloqueio com preset ou falha imediata: last_error só é
+        // significativo se o wait retornar WAIT_FAILED de verdade
+        // (o escalonador sobrescreve eax ao acordar satisfeito).
+        ctx.set_last_error(6);
+    }
+    Ok(r)
+}
+
 fn wait_for_single_object(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
     let timeout = ctx.arg32(1)?;
     ev_trace(ctx, "Wait", handle, timeout);
-    // Handle NULL (0) é inválido no Windows: `WAIT_FAILED` imediato, sem bloquear.
-    // (Sem isto a thread principal — registrada com handle 0 — esperava por si
-    // mesma e travava o jogo.)
-    if handle == 0 {
-        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
-        return Ok(0xFFFF_FFFF); // WAIT_FAILED
-    }
-    // Poll com timeout 0: nunca bloqueia. No Windows, `WaitForSingleObject(h, 0)`
-    // só testa o objeto e devolve `WAIT_TIMEOUT` (0x102) se ele não está
-    // sinalizado. Sem isto o jogo trava: o wrapper `0x50ffd0` usa o poll para
-    // testar o semáforo-token `[0x62e544]` (handle 0x10010) do sistema de jobs,
-    // e a thread principal ficava bloqueada para sempre dentro do que deveria
-    // ser um teste instantâneo — enquanto a worker esvaziava a fila e o jogo
-    // nunca avançava para a próxima cena.
-    // (Timeouts finitos != 0 bloqueiam com deadline: o escalonador acorda
-    // a thread com `WAIT_TIMEOUT` quando a deadline expira — mas só depois
-    // que as outras threads prontas tiveram sua vez desde o bloqueio (a
-    // regra do round 5; ver `deadline_may_expire` em `emu-core`). Sem a
-    // regra, o relógio virtual faz timeouts curtos expirarem antes de a
-    // thread sinalizadora rodar e o jogo prossegue com dados não
-    // inicializados — foi o que quebrou o boot do Batman no fix58 (que
-    // expirava a deadline assim que o relógio passava dela). A thread de
-    // input do Batman usa `WaitForSingleObject(stop_event, 16-elapsed)`
-    // como pacing: sem wake por timeout ela dormiria para sempre depois
-    // do 1º poll.)
-    if timeout == 0 {
-        // Thread viva: não sinalizada.
-        if ctx.thread_state(handle) == Some(0) {
-            return Ok(0x102); // WAIT_TIMEOUT
-        }
-        // Objeto de sincronização: consome uma unidade se houver.
-        if ctx.sync_count(handle).is_some() {
-            if ctx.try_acquire_sync(handle) {
-                return Ok(0); // WAIT_OBJECT_0
-            }
-            return Ok(0x102); // WAIT_TIMEOUT
-        }
-        // Thread terminada, ou objeto não-thread: sinalizado.
-        return Ok(0);
-    }
-    // Thread viva: cede a vez até ela terminar (ou até o timeout, se finito).
-    if ctx.thread_state(handle) == Some(0) {
-        ctx.block_current_thread_timeout(handle, timeout);
-        return Ok(0);
-    }
-    // Objeto de sincronização: tenta **consumir** uma unidade (semáforo/mutex).
-    // Sem isso o semáforo fica sinalizado para sempre e as threads fazem
-    // busy-wait sem progresso.
-    if ctx.sync_count(handle).is_some() {
-        if ctx.try_acquire_sync(handle) {
-            return Ok(0); // WAIT_OBJECT_0
-        }
-        ctx.block_current_thread_timeout(handle, timeout);
-        return Ok(0);
-    }
-    // Thread terminada, ou objeto não-thread: sinalizado.
-    Ok(0)
+    // Poll (timeout 0) nunca bloqueia; timeouts finitos bloqueiam com
+    // deadline que só expira depois que as outras threads rodaram
+    // (regra do round 5, `deadline_may_expire` no emu-core) — o motor
+    // de waits preserva as duas semânticas.
+    wait_impl(ctx, &[handle], false, timeout, false, None)
 }
 
-/// Prioridade por thread (handle -> prioridade; NORMAL = 0 por padrão).
-static THREAD_PRIORITY: std::sync::Mutex<std::collections::BTreeMap<u32, i32>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+fn wait_for_single_object_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // WaitForSingleObjectEx(handle, timeout, alertable)
+    let handle = ctx.arg32(0)?;
+    let timeout = ctx.arg32(1)?;
+    let alertable = ctx.arg32(2)? != 0;
+    ev_trace(ctx, "WaitEx", handle, timeout);
+    wait_impl(ctx, &[handle], false, timeout, alertable, None)
+}
+
+fn wait_for_multiple_objects(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // WaitForMultipleObjects(nCount, pHandles, bWaitAll, dwMilliseconds)
+    let n = ctx.arg32(0)?;
+    let ptr = ctx.arg32(1)?;
+    let wait_all = ctx.arg32(2)? != 0;
+    let timeout = ctx.arg32(3)?;
+    if n == 0 || n > 64 || ptr == 0 {
+        ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
+        return Ok(0xFFFF_FFFF);
+    }
+    let mut handles = Vec::new();
+    for i in 0..n {
+        handles.push(ctx.memory_read_u32(ptr + i * 4)?);
+    }
+    if std::env::var("EMU_TRACE").is_ok() {
+        eprintln!("[WaitForMultipleObjects] n={n} all={wait_all} timeout={timeout} handles={handles:x?}");
+    }
+    wait_impl(ctx, &handles, wait_all, timeout, false, None)
+}
+
+fn wait_for_multiple_objects_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // WaitForMultipleObjectsEx(n, pHandles, bWaitAll, ms, alertable)
+    let n = ctx.arg32(0)?;
+    let ptr = ctx.arg32(1)?;
+    let wait_all = ctx.arg32(2)? != 0;
+    let timeout = ctx.arg32(3)?;
+    let alertable = ctx.arg32(4)? != 0;
+    if n == 0 || n > 64 || ptr == 0 {
+        ctx.set_last_error(87);
+        return Ok(0xFFFF_FFFF);
+    }
+    let mut handles = Vec::new();
+    for i in 0..n {
+        handles.push(ctx.memory_read_u32(ptr + i * 4)?);
+    }
+    wait_impl(ctx, &handles, wait_all, timeout, alertable, None)
+}
 
 fn suspend_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // DWORD SuspendThread(HANDLE hThread): devolve o contador de suspensão
@@ -3133,47 +3319,53 @@ fn resume_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn set_thread_priority(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // BOOL SetThreadPriority(HANDLE hThread, int nPriority).
-    // Faixa válida: -15..=15 (THREAD_PRIORITY_IDLE=-15,
-    // THREAD_PRIORITY_TIME_CRITICAL=15). O escalonador cooperativo não
-    // reordena por prioridade — o valor é guardado e lido de volta.
+    // BOOL SetThreadPriority(HANDLE hThread, int nPriority): o valor
+    // vive no ThreadCtx e o escalonador pondera fatia/ordem por ele.
     let handle = ctx.arg32(0)?;
     let prio = ctx.arg32(1)? as i32;
     if !(-15..=15).contains(&prio) {
         ctx.set_last_error(87); // ERROR_INVALID_PARAMETER
         return Ok(0);
     }
-    if ctx.thread_state(handle).is_none() {
+    if ctx.set_thread_priority(handle, prio) {
+        Ok(1)
+    } else {
         ctx.set_last_error(6); // ERROR_INVALID_HANDLE
-        return Ok(0);
+        Ok(0)
     }
-    if let Ok(mut m) = THREAD_PRIORITY.lock() {
-        m.insert(handle, prio);
-    }
-    Ok(1)
 }
 
 fn get_thread_priority(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // int GetThreadPriority(HANDLE hThread): THREAD_PRIORITY_ERROR_RETURN
-    // (0) é ambíguo com NORMAL — o erro é distinguido por GetLastError.
     let handle = ctx.arg32(0)?;
-    if ctx.thread_state(handle).is_none() {
-        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
-        return Ok(0);
+    match ctx.get_thread_priority(handle) {
+        Some(prio) => Ok(prio as u32),
+        None => {
+            ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+            Ok(0x7FFF_FFFF) // THREAD_PRIORITY_ERROR_RETURN
+        }
     }
-    let prio = THREAD_PRIORITY
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&handle).copied())
-        .unwrap_or(0);
-    Ok(prio as u32)
 }
 
 fn set_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
     ev_trace(ctx, "SetEvent", handle, 0);
-    ctx.release_sync(handle, 1);
-    Ok(1)
+    if ctx.release_sync(handle, 1) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        Ok(0)
+    }
+}
+
+fn pulse_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let handle = ctx.arg32(0)?;
+    ev_trace(ctx, "PulseEvent", handle, 0);
+    if ctx.pulse_event(handle) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+        Ok(0)
+    }
 }
 
 fn reset_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -3195,14 +3387,15 @@ fn sleep_ms(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(0)
 }
 
-/// `SleepEx(ms, alertable)`: como o Sleep, mas devolve WAIT_OBJECT_0 (0)
-/// se houver APCs alertáveis pendentes (entregando-os) ou WAIT_TIMEOUT
-/// (258). Nosso modelo completa ReadFileEx/WriteFileEx sincronamente
-/// (rotina invocada na hora), então nunca há APC pendente: devolve
-/// WAIT_TIMEOUT após ceder/avançar o relógio. Sem isto, loaders
-/// assíncronos que dormem alertáveis travavam para sempre.
+/// `SleepEx(ms, alertable)`: alertável entrega APCs pendentes e
+/// devolve WAIT_IO_COMPLETION (0xC0); senão WAIT_TIMEOUT (258) após
+/// dormir. INFINITE alertável bloqueia até chegar APC (ACHADO-033).
 fn sleep_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ms = ctx.arg32(0)?;
+    let alertable = ctx.arg32(1)? != 0;
+    if alertable {
+        return Ok(ctx.sleep_alertable(ms));
+    }
     if ms != 0xFFFF_FFFF {
         ctx.advance_clock(ms as u64 * 1000);
     }
@@ -3220,21 +3413,64 @@ const OPEN_ALWAYS: u32 = 4;
 const INVALID_HANDLE_VALUE: u32 = 0xFFFF_FFFF;
 
 fn create_file_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CreateFileA(name, access, shareMode, attrs, disposition, flags, template)
     let name_ptr = ctx.arg32(0)?;
     let access = ctx.arg32(1)?;
+    let share = ctx.arg32(2)?;
     let creation = ctx.arg32(4)?;
     let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
     if std::env::var("EMU_TRACE").is_ok() || std::env::var("EMU_FILE_TRACE").is_ok() {
-        eprintln!("[CreateFileA] {name}");
+        eprintln!("[CreateFileA] {name} access={access:#x} share={share:#x} disp={creation}");
     }
-    if std::env::var("EMU_EV_TRACE").is_ok() {
-        eprintln!("[ev] CreateFileA {name} access={access:#x} flags={:#x}", ctx.arg32(6).unwrap_or(0));
+    let exists = ctx.file_exists(&name);
+    let want_write = access & GENERIC_WRITE != 0 || access & 0x2 != 0;
+    // Disposições honestas (ACHADO-036): OPEN_EXISTING não cria mais
+    // arquivo em GENERIC_WRITE; CREATE_NEW falha se já existe.
+    let (create, truncate) = match creation {
+        CREATE_NEW => {
+            if exists {
+                ctx.set_last_error(80); // ERROR_FILE_EXISTS
+                return Ok(INVALID_HANDLE_VALUE);
+            }
+            (true, false)
+        }
+        CREATE_ALWAYS => (true, true),
+        3 => {
+            // OPEN_EXISTING
+            if !exists {
+                ctx.set_last_error(2); // ERROR_FILE_NOT_FOUND
+                return Ok(INVALID_HANDLE_VALUE);
+            }
+            (false, false)
+        }
+        OPEN_ALWAYS => (!exists, false),
+        TRUNCATE_EXISTING => {
+            if !exists {
+                ctx.set_last_error(2);
+                return Ok(INVALID_HANDLE_VALUE);
+            }
+            (false, true)
+        }
+        _ => (want_write, false),
+    };
+    match ctx.file_open_ex(&name, access, share, create, truncate) {
+        Ok(h) if h != 0 => {
+            if creation == OPEN_ALWAYS && exists {
+                ctx.set_last_error(183); // ERROR_ALREADY_EXISTS
+            } else {
+                ctx.set_last_error(0);
+            }
+            Ok(h)
+        }
+        Ok(_) => {
+            ctx.set_last_error(2);
+            Ok(INVALID_HANDLE_VALUE)
+        }
+        Err(code) => {
+            ctx.set_last_error(code);
+            Ok(INVALID_HANDLE_VALUE)
+        }
     }
-    let want_write = access & GENERIC_WRITE != 0;
-    let create = matches!(creation, CREATE_ALWAYS | CREATE_NEW | OPEN_ALWAYS) || want_write;
-    let truncate = matches!(creation, CREATE_ALWAYS | TRUNCATE_EXISTING);
-    let h = ctx.file_open(&name, create && want_write, truncate);
-    Ok(if h == 0 { INVALID_HANDLE_VALUE } else { h })
 }
 
 fn read_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -3367,17 +3603,54 @@ fn write_file_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn set_file_pointer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // SetFilePointer(h, distLow, *distHigh, method): high dword
+    // entra e sai pelo ponteiro (ACHADO-036).
     let handle = ctx.arg32(0)?;
-    let dist = ctx.arg32(1)? as i32;
+    let lo = ctx.arg32(1)? as u64;
+    let high_ptr = ctx.arg32(2)?;
     let method = ctx.arg32(3)?;
-    Ok(ctx
-        .file_seek(handle, dist as i64, method)
-        .unwrap_or(0xFFFF_FFFF))
+    let dist = if high_ptr != 0 {
+        let hi = ctx.memory_read_u32(high_ptr)? as u64;
+        ((hi << 32) | lo) as i64
+    } else {
+        lo as u32 as i32 as i64
+    };
+    match ctx.file_seek64(handle, dist, method) {
+        Some(pos) => {
+            if high_ptr != 0 {
+                ctx.memory_write_u32(high_ptr, (pos >> 32) as u32)?;
+            }
+            if pos as u32 == 0xFFFF_FFFF {
+                ctx.set_last_error(0); // posição válida, não erro
+            }
+            Ok(pos as u32)
+        }
+        None => {
+            ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+            Ok(0xFFFF_FFFF) // INVALID_SET_FILE_POINTER
+        }
+    }
 }
 
 fn get_file_size(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // GetFileSize(h, *high)
     let handle = ctx.arg32(0)?;
-    Ok(ctx.file_size(handle).unwrap_or(0xFFFF_FFFF))
+    let high_ptr = ctx.arg32(1)?;
+    match ctx.file_size64(handle) {
+        Some(size) => {
+            if high_ptr != 0 {
+                ctx.memory_write_u32(high_ptr, (size >> 32) as u32)?;
+            }
+            if size as u32 == 0xFFFF_FFFF {
+                ctx.set_last_error(0);
+            }
+            Ok(size as u32)
+        }
+        None => {
+            ctx.set_last_error(6);
+            Ok(0xFFFF_FFFF)
+        }
+    }
 }
 
 fn close_handle_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -3410,8 +3683,10 @@ fn get_file_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// O engine mapeia os `.stream` de nível em memória e lê deles; sem isso o
 /// nível nunca é carregado.
 fn create_file_mapping_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // CreateFileMappingA(hFile, attrs, protect, sizeHigh, sizeLow, name)
     let file = ctx.arg32(0)?;
-    let h = ctx.file_mapping_create(file);
+    let size = ((ctx.arg32(3)? as u64) << 32) | ctx.arg32(4)? as u64;
+    let h = ctx.file_mapping_create_ex(file, size);
     if std::env::var("EMU_HLE_TRACE").is_ok() {
         eprintln!("[CreateFileMappingA] file={file:#x} -> mapping={h:#x}");
     }
@@ -3421,24 +3696,42 @@ fn create_file_mapping_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// `MapViewOfFile(hMap, dwDesiredAccess, offHigh, offLow, dwBytes)`.
 fn map_view_of_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let mapping = ctx.arg32(0)?;
-    let off = ctx.arg32(3)?;
-    let bytes = ctx.arg32(4)?;
-    let addr = ctx.file_mapping_view(mapping, off, bytes);
+    let off = ((ctx.arg32(2)? as u64) << 32) | ctx.arg32(3)? as u64;
+    let bytes = ctx.arg32(4)? as u64;
+    let addr = ctx.file_mapping_view_ex(mapping, off, bytes);
     if std::env::var("EMU_HLE_TRACE").is_ok() {
         eprintln!("[MapViewOfFile] map={mapping:#x} off={off:#x} bytes={bytes:#x} -> {addr:#x}");
     }
     Ok(addr)
 }
 
-/// `UnmapViewOfFile(lpBaseAddress)`.
+/// `UnmapViewOfFile(lpBaseAddress)`: propaga p/ o arquivo e libera
+/// a memória guest da view (antes vazava).
 fn unmap_view_of_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let addr = ctx.arg32(0)?;
-    let _ = ctx.file_mapping_unview(addr);
-    Ok(1)
+    if ctx.file_mapping_unview(addr) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(487); // ERROR_INVALID_ADDRESS
+        Ok(0)
+    }
 }
 
-/// `ReadFileEx`: leitura assíncrona. Comprimimos para síncrono: lê agora, marca
-/// o `OVERLAPPED` e invoca a rotina de conclusão (APC) imediatamente.
+/// `FlushViewOfFile(lpBaseAddress, dwBytes)`.
+fn flush_view_of_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let addr = ctx.arg32(0)?;
+    if ctx.file_mapping_flush_view(addr) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(487);
+        Ok(0)
+    }
+}
+
+/// `ReadFileEx`: o IO completa na hora, mas a rotina de conclusão é
+/// enfileirada como APC da thread corrente — só roda num wait
+/// alertável (`SleepEx`/`WaitForSingleObjectEx`), como no Windows
+/// (ACHADO-033).
 fn read_file_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
     let buf = ctx.arg32(1)?;
@@ -3474,20 +3767,42 @@ fn read_file_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
             0
         }
     };
-    // Chama a rotina de conclusão (APC) se houver.
     if routine != 0 {
-        let _ = ctx.call_guest(routine, &[0, n, ov]);
+        let me = ctx.current_thread_handle();
+        ctx.queue_user_apc_args(routine, me, &[0, n, ov]);
     }
     Ok(1)
 }
 
-/// `GetOverlappedResult`: como o IO completa na hora, devolve os bytes lidos.
+/// `GetOverlappedResult(h, ov, *bytes, bWait)`: completa na hora;
+/// se o OVERLAPPED ainda marca pendente (Internal=STATUS_PENDING) e
+/// bWait, espera o evento do struct.
 fn get_overlapped_result(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let (gh, gw) = (ctx.arg32(0)?, ctx.arg32(3)?);
     ev_trace(ctx, "GetOverlappedResult", gh, gw);
     let ov = ctx.arg32(1)?;
     let out = ctx.arg32(2)?;
-    if ov != 0 && out != 0 {
+    if ov == 0 {
+        ctx.set_last_error(87);
+        return Ok(0);
+    }
+    let internal = ctx.memory_read_u32(ov)?;
+    if internal == 0x103 {
+        // STATUS_PENDING
+        if gw == 0 {
+            ctx.set_last_error(996); // ERROR_IO_INCOMPLETE
+            return Ok(0);
+        }
+        let ev = ctx.memory_read_u32(ov + 0x10).unwrap_or(0);
+        if ev != 0 {
+            ctx.wait_for_objects(&[ev], false, 0xFFFF_FFFF, false, None);
+        }
+    } else if internal == 0xC000_0120 {
+        // STATUS_CANCELLED
+        ctx.set_last_error(995); // ERROR_OPERATION_ABORTED
+        return Ok(0);
+    }
+    if out != 0 {
         let n = ctx.memory_read_u32(ov + 4)?;
         ctx.memory_write_u32(out, n)?;
     }
@@ -3515,7 +3830,8 @@ fn write_file_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let n = ctx.file_write(handle, &data) as u32;
     overlapped_write_done(ctx, ov, ev, n);
     if routine != 0 {
-        let _ = ctx.call_guest(routine, &[0, n, ov]);
+        let me = ctx.current_thread_handle();
+        ctx.queue_user_apc_args(routine, me, &[0, n, ov]);
     }
     Ok(1)
 }
@@ -3938,6 +4254,7 @@ fn init_critical_section_spin(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     for i in 0..6 {
         ctx.memory_write_u32(ptr + i * 4, 0)?;
     }
+    ctx.cs_init(ptr);
     Ok(1)
 }
 
@@ -3954,21 +4271,15 @@ fn get_local_time(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_exit_code_thread(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // BOOL GetExitCodeThread(HANDLE hThread, LPDWORD lpExitCode).
-    // state da thread: 0 = pronta, 1 = bloqueada, 2 = terminada.
+    // BOOL GetExitCodeThread(HANDLE hThread, LPDWORD lpExitCode):
+    // STILL_ACTIVE (259) enquanto viva; código real ao terminar
+    // (ExitThread/TerminateThread/retorno em eax).
     let handle = ctx.arg32(0)?;
     let out = ctx.arg32(1)?;
-    match ctx.thread_state(handle) {
-        Some(2) => {
-            // Terminada: threads que retornam normalmente saem com 0.
+    match ctx.thread_exit_code(handle) {
+        Some(code) => {
             if out != 0 {
-                ctx.memory_write_u32(out, 0)?;
-            }
-            Ok(1)
-        }
-        Some(_) => {
-            if out != 0 {
-                ctx.memory_write_u32(out, 259)?; // STILL_ACTIVE
+                ctx.memory_write_u32(out, code.unwrap_or(259))?;
             }
             Ok(1)
         }
@@ -4192,6 +4503,7 @@ pub fn module() -> HleModule {
             f("InitializeCriticalSectionEx", 3, init_critical_section_spin),
             f("DeleteCriticalSection", 1, delete_critical_section),
             f("EnterCriticalSection", 1, enter_critical_section),
+            f("TryEnterCriticalSection", 1, try_enter_critical_section),
             f("LeaveCriticalSection", 1, leave_critical_section),
             f("InterlockedIncrement", 1, interlocked_increment),
             f("InterlockedDecrement", 1, interlocked_decrement),
@@ -4256,6 +4568,7 @@ pub fn module() -> HleModule {
             f("CreateFileMappingA", 6, create_file_mapping_a),
             f("MapViewOfFile", 5, map_view_of_file),
             f("UnmapViewOfFile", 1, unmap_view_of_file),
+            f("FlushViewOfFile", 2, flush_view_of_file),
             f("FlushFileBuffers", 1, flush_file_buffers),
             f("SetEndOfFile", 1, set_end_of_file),
             f("DeleteFileA", 1, delete_file_a),
@@ -4273,12 +4586,18 @@ pub fn module() -> HleModule {
             f("ReleaseMutex", 1, release_mutex),
             f("ReleaseSemaphore", 3, release_semaphore),
             f("WaitForSingleObject", 2, wait_for_single_object),
+            f("WaitForSingleObjectEx", 3, wait_for_single_object_ex),
+            f("WaitForMultipleObjects", 4, wait_for_multiple_objects),
+            f("WaitForMultipleObjectsEx", 5, wait_for_multiple_objects_ex),
             f("SetEvent", 1, set_event),
+            f("PulseEvent", 1, pulse_event),
+            f("QueueUserAPC", 3, queue_user_apc),
             f("ResetEvent", 1, reset_event),
             f("Sleep", 1, sleep_ms),
             f("SleepEx", 2, sleep_ex),
             // threads (cooperativas/síncronas)
             f("CreateThread", 6, create_thread),
+            f("TerminateThread", 2, terminate_thread),
             f("ResumeThread", 1, resume_thread),
             f("SuspendThread", 1, suspend_thread),
             f("SetThreadPriority", 2, set_thread_priority),
@@ -7036,6 +7355,10 @@ fn create_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let initial = ctx.arg32(1)? as i32;
     let max = ctx.arg32(2)? as i32;
     let name = sync_create_name(ctx, 3)?;
+    if let Some(h) = named_sync_handle(&name) {
+        ctx.set_last_error(183); // ERROR_ALREADY_EXISTS
+        return Ok(h);
+    }
     let h = ctx.create_sync(0, initial, max);
     register_named_sync(&name, h);
     ev_trace(ctx, "CreateSemaphore", h, initial as u32);
@@ -7052,6 +7375,10 @@ fn create_event_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let manual_reset = ctx.arg32(1)? != 0;
     let initial = ctx.arg32(2)? as i32;
     let name = sync_create_name(ctx, 3)?;
+    if let Some(h) = named_sync_handle(&name) {
+        ctx.set_last_error(183);
+        return Ok(h);
+    }
     let h = ctx.create_event(manual_reset, initial);
     register_named_sync(&name, h);
     ev_trace(ctx, "CreateEvent", h, (manual_reset as u32) | ((initial as u32) << 8));
@@ -7061,8 +7388,13 @@ fn create_event_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn release_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
     ev_trace(ctx, "ReleaseMutex", handle, 0);
-    ctx.release_sync(handle, 1);
-    Ok(1)
+    if ctx.release_sync(handle, 1) {
+        Ok(1)
+    } else {
+        // Não-dono (ou handle inválido): ERROR_NOT_OWNER.
+        ctx.set_last_error(288);
+        Ok(0)
+    }
 }
 
 fn release_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -7072,45 +7404,329 @@ fn release_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let handle = ctx.arg32(0)?;
     let n = ctx.arg32(1)? as i32;
     let prev = ctx.arg32(2)?;
-    if prev != 0 {
-        let old = ctx.sync_count(handle).unwrap_or(0);
-        ctx.memory_write_u32(prev, old as u32)?;
+    let old = ctx.sync_count(handle);
+    if ctx.release_sync(handle, n) {
+        if prev != 0 {
+            ctx.memory_write_u32(prev, old.unwrap_or(0) as u32)?;
+        }
+        Ok(1)
+    } else {
+        // Excederia o máximo (ou n<=0/handle inválido): nada muda.
+        ctx.set_last_error(298); // ERROR_TOO_MANY_POSTS
+        Ok(0)
     }
-    ctx.release_sync(handle, n);
-    Ok(1)
 }
 
 fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // CreateMutexA(attrs, initialOwner, lpName): se o nome já existe, devolve o
-    // handle e define ERROR_ALREADY_EXISTS (0xB7). O jogo usa isso para detectar
-    // outra instância; a primeira vez precisa ter sucesso.
-    let name_ptr = ctx.arg32(2)?;
-    let name = if name_ptr != 0 {
-        String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).to_ascii_lowercase()
-    } else {
-        String::new()
-    };
-    if name.is_empty() {
-        ctx.set_last_error(0);
-        let h = ctx.create_sync(2, 1, 1);
-        ev_trace(ctx, "CreateMutex", h, 1);
-        return Ok(h);
+    // CreateMutexA(attrs, bInitialOwner, lpName): nome existente
+    // devolve o MESMO handle + ERROR_ALREADY_EXISTS (detecção de
+    // outra instância); bInitialOwner dá posse à thread criadora.
+    let initial_owner = ctx.arg32(1)? != 0;
+    let name = sync_create_name(ctx, 2)?.to_ascii_lowercase();
+    if !name.is_empty() {
+        if let Some(h) = named_sync_handle(&name) {
+            ctx.set_last_error(183); // ERROR_ALREADY_EXISTS
+            return Ok(h);
+        }
+        ctx.register_named_object(&name);
     }
-    let already = ctx.named_object_exists(&name);
-    ctx.register_named_object(&name);
-    if already {
-        ctx.set_last_error(0xB7); // ERROR_ALREADY_EXISTS
-    } else {
-        ctx.set_last_error(0); // sucesso: zera o erro
-    }
-    let h = ctx.create_sync(2, 1, 1);
+    ctx.set_last_error(0);
+    let h = ctx.create_mutex_owned(initial_owner);
     register_named_sync(&name, h);
-    ev_trace(ctx, "CreateMutex", h, 0);
+    ev_trace(ctx, "CreateMutex", h, initial_owner as u32);
     Ok(h)
 }
 
 fn get_current_directory_a_real(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     get_current_directory_a(ctx)
+}
+
+// ---- msvcrt: buracos da Fase 2 (ACHADO-038) ----
+
+fn crt_memcpy(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // memcpy(dst, src, n): cópia em blocos (n grande não aloca tudo);
+    // sobreposição se comporta como memmove (buffer intermediário
+    // quando as faixas se cruzam).
+    let dst = ctx.arg32(0)?;
+    let src = ctx.arg32(1)?;
+    let n = ctx.arg32(2)? as usize;
+    if n == 0 || dst == src {
+        return Ok(dst);
+    }
+    let overlap = (dst as u64) < src as u64 + n as u64 && (src as u64) < dst as u64 + n as u64;
+    if overlap {
+        let mut buf = vec![0u8; n];
+        ctx.memory_read_buf(src, &mut buf)?;
+        ctx.memory_write_buf(dst, &buf)?;
+        return Ok(dst);
+    }
+    let mut done = 0usize;
+    while done < n {
+        let chunk = (n - done).min(4096);
+        let mut buf = vec![0u8; chunk];
+        ctx.memory_read_buf(src + done as u32, &mut buf)?;
+        ctx.memory_write_buf(dst + done as u32, &buf)?;
+        done += chunk;
+    }
+    Ok(dst)
+}
+
+fn crt_qsort(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // qsort(base, num, width, compar): ordena índices host-side
+    // chamando o comparador guest via call_guest (cdecl, 2 ponteiros).
+    let base = ctx.arg32(0)?;
+    let num = ctx.arg32(1)? as usize;
+    let width = ctx.arg32(2)? as usize;
+    let compar = ctx.arg32(3)?;
+    if base == 0 || num < 2 || width == 0 || compar == 0 {
+        return Ok(0);
+    }
+    // Lê todos os elementos (sort estável por índice original em
+    // empate — qsort não garante, mas determinismo ajuda os testes).
+    let mut elems: Vec<Vec<u8>> = Vec::with_capacity(num);
+    for i in 0..num {
+        let mut buf = vec![0u8; width];
+        ctx.memory_read_buf(base + (i * width) as u32, &mut buf)?;
+        elems.push(buf);
+    }
+    let mut idx: Vec<usize> = (0..num).collect();
+    // Insertion sort com comparador guest: O(n²) comparações, mas
+    // cada uma é um call_guest — para os tamanhos de jogo (centenas)
+    // é aceitável e simples de manter correto com erro do comparador.
+    // Para n grande usa merge sort iterativo abaixo.
+    if num <= 256 {
+        for i in 1..num {
+            let mut j = i;
+            while j > 0 {
+                let a = base + (idx[j - 1] * width) as u32;
+                let b = base + (idx[j] * width) as u32;
+                let r = ctx.call_guest(compar, &[a, b]).unwrap_or(0) as i32;
+                if r <= 0 {
+                    break;
+                }
+                idx.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+    } else {
+        // Merge sort bottom-up.
+        let mut tmp = idx.clone();
+        let mut run = 1usize;
+        while run < num {
+            let mut lo = 0usize;
+            while lo < num {
+                let mid = (lo + run).min(num);
+                let hi = (lo + 2 * run).min(num);
+                let (mut i, mut j, mut k) = (lo, mid, lo);
+                while i < mid && j < hi {
+                    let a = base + (idx[i] * width) as u32;
+                    let b = base + (idx[j] * width) as u32;
+                    let r = ctx.call_guest(compar, &[a, b]).unwrap_or(0) as i32;
+                    if r <= 0 {
+                        tmp[k] = idx[i];
+                        i += 1;
+                    } else {
+                        tmp[k] = idx[j];
+                        j += 1;
+                    }
+                    k += 1;
+                }
+                while i < mid {
+                    tmp[k] = idx[i];
+                    i += 1;
+                    k += 1;
+                }
+                while j < hi {
+                    tmp[k] = idx[j];
+                    j += 1;
+                    k += 1;
+                }
+                lo += 2 * run;
+            }
+            std::mem::swap(&mut idx, &mut tmp);
+            run *= 2;
+        }
+    }
+    for (pos, &src_i) in idx.iter().enumerate() {
+        ctx.memory_write_buf(base + (pos * width) as u32, &elems[src_i])?;
+    }
+    Ok(0)
+}
+
+fn crt_bsearch(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // bsearch(key, base, num, width, compar) -> ponteiro ou NULL.
+    let key = ctx.arg32(0)?;
+    let base = ctx.arg32(1)?;
+    let num = ctx.arg32(2)? as usize;
+    let width = ctx.arg32(3)? as usize;
+    let compar = ctx.arg32(4)?;
+    if key == 0 || base == 0 || width == 0 || compar == 0 {
+        return Ok(0);
+    }
+    let (mut lo, mut hi) = (0usize, num);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let elem = base + (mid * width) as u32;
+        let r = ctx.call_guest(compar, &[key, elem]).unwrap_or(0) as i32;
+        match r.cmp(&0) {
+            std::cmp::Ordering::Equal => return Ok(elem),
+            std::cmp::Ordering::Less => hi = mid,
+            std::cmp::Ordering::Greater => lo = mid + 1,
+        }
+    }
+    Ok(0)
+}
+
+/// Núcleo strtol/strtoul: espaços, sinal, prefixo 0x (base 0/16),
+/// 0 inicial octal (base 0), dígitos da base; saturação em
+/// LONG_MAX/LONG_MIN (strtol) ou ULONG_MAX (strtoul, sinal nega em
+/// módulo 2^32). Devolve (valor, bytes consumidos).
+fn crt_strto_common(s: &[u8], base_arg: u32, signed: bool) -> (u32, usize) {
+    let mut i = 0usize;
+    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
+        i += 1;
+    }
+    let mut neg = false;
+    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+        neg = s[i] == b'-';
+        i += 1;
+    }
+    let mut base = base_arg;
+    if base == 0 {
+        if i + 1 < s.len() && s[i] == b'0' && (s[i + 1] == b'x' || s[i + 1] == b'X') {
+            base = 16;
+            i += 2;
+        } else if i < s.len() && s[i] == b'0' {
+            base = 8;
+        } else {
+            base = 10;
+        }
+    } else if base == 16
+        && i + 1 < s.len()
+        && s[i] == b'0'
+        && (s[i + 1] == b'x' || s[i + 1] == b'X')
+    {
+        i += 2;
+    }
+    if !(2..=36).contains(&base) {
+        return (0, 0);
+    }
+    let start_digits = i;
+    let mut val: u64 = 0;
+    let mut overflow = false;
+    while i < s.len() {
+        let c = s[i];
+        let d = match c {
+            b'0'..=b'9' => (c - b'0') as u32,
+            b'a'..=b'z' => (c - b'a') as u32 + 10,
+            b'A'..=b'Z' => (c - b'A') as u32 + 10,
+            _ => break,
+        };
+        if d >= base {
+            break;
+        }
+        val = val
+            .checked_mul(base as u64)
+            .and_then(|v| v.checked_add(d as u64))
+            .unwrap_or_else(|| {
+                overflow = true;
+                u64::MAX
+            });
+        if val > 0xFFFF_FFFF {
+            overflow = true;
+        }
+        i += 1;
+    }
+    if i == start_digits {
+        return (0, 0); // nenhuma conversão: endptr = nptr
+    }
+    let out = if signed {
+        if overflow || (!neg && val > i32::MAX as u64) {
+            if neg { i32::MIN as u32 } else { i32::MAX as u32 }
+        } else if neg && val > 0x8000_0000 {
+            i32::MIN as u32
+        } else if neg {
+            (val as u32).wrapping_neg()
+        } else {
+            val as u32
+        }
+    } else if overflow {
+        u32::MAX
+    } else if neg {
+        (val as u32).wrapping_neg()
+    } else {
+        val as u32
+    };
+    (out, i)
+}
+
+fn crt_strtol_impl(ctx: &mut dyn HleContext, signed: bool) -> EmuResult<u32> {
+    let nptr = ctx.arg32(0)?;
+    let endptr = ctx.arg32(1)?;
+    let base = ctx.arg32(2)?;
+    if nptr == 0 {
+        if endptr != 0 {
+            ctx.memory_write_u32(endptr, 0)?;
+        }
+        return Ok(0);
+    }
+    let s = ctx.memory_read_cstr(nptr, 512)?;
+    let (val, consumed) = crt_strto_common(&s, base, signed);
+    if endptr != 0 {
+        ctx.memory_write_u32(endptr, nptr + consumed as u32)?;
+    }
+    Ok(val)
+}
+
+fn crt_strtol(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    crt_strtol_impl(ctx, true)
+}
+
+fn crt_strtoul(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    crt_strtol_impl(ctx, false)
+}
+
+fn crt_itoa(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _itoa(value, str, radix) / itoa: devolve str.
+    let value = ctx.arg32(0)? as i32;
+    let dst = ctx.arg32(1)?;
+    let radix = ctx.arg32(2)?;
+    if dst == 0 || !(2..=36).contains(&radix) {
+        return Ok(dst);
+    }
+    let neg = radix == 10 && value < 0;
+    let mut v = (value as i64).unsigned_abs() as u32;
+    let mut digits = Vec::new();
+    loop {
+        let d = (v % radix) as u8;
+        digits.push(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+        v /= radix;
+        if v == 0 {
+            break;
+        }
+    }
+    if neg {
+        digits.push(b'-');
+    }
+    digits.reverse();
+    digits.push(0);
+    ctx.memory_write_buf(dst, &digits)?;
+    Ok(dst)
+}
+
+fn crt_beginthreadex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // _beginthreadex(security, stack_size, start, arglist, initflag,
+    // thrdaddr): como CreateThread (initflag CREATE_SUSPENDED=0x4).
+    let stack_size = ctx.arg32(1)?;
+    let start = ctx.arg32(2)?;
+    let arg = ctx.arg32(3)?;
+    let flags = ctx.arg32(4)?;
+    let tid_ptr = ctx.arg32(5)?;
+    let (handle, tid) = ctx.spawn_thread_ex(start, arg, stack_size, flags & 0x4 != 0);
+    if tid_ptr != 0 {
+        ctx.memory_write_u32(tid_ptr, tid)?;
+    }
+    Ok(handle)
 }
 
 /// Módulo HLE de `msvcrt.dll` (CRT compartilhada do MSVC).
@@ -7260,6 +7876,15 @@ pub fn msvcrt_module() -> HleModule {
             g("??2@YAPAXI@Z", 1, crt_new),
             g("memset", 3, crt_memset),
             g("memmove", 3, crt_memmove),
+            g("memcpy", 3, crt_memcpy),
+            g("qsort", 4, crt_qsort),
+            g("bsearch", 5, crt_bsearch),
+            g("strtol", 3, crt_strtol),
+            g("strtoul", 3, crt_strtoul),
+            g("_ftol2", 0, crt_ftol),
+            g("_itoa", 3, crt_itoa),
+            g("itoa", 3, crt_itoa),
+            g("_beginthreadex", 6, crt_beginthreadex),
             g("strlen", 1, crt_strlen),
             g("strcat", 2, crt_strcat),
             g("atoi", 1, crt_atoi),
