@@ -642,3 +642,122 @@ fn dsound_loop_streaming_respeita_teto_de_escrita() {
     advance_and_poll(&mut m, 100_000);
     assert_eq!(get_position(&mut m, buf), (39690, 43218));
 }
+
+/// Lock(offset, size) + Unlock(size): escreve `size` bytes no buffer
+/// (parado = pré-preenchimento; tocando = refill/reescrita).
+fn lock_unlock(m: &mut emu_core::Machine, buf: u32, offset: u32, size: u32) {
+    let (ret, n) = dsbuf(
+        m,
+        11,
+        buf,
+        [offset, size, OUT_ADDR, OUT_ADDR + 4, OUT_ADDR + 8, OUT_ADDR + 12, 0, 0],
+    );
+    assert_eq!((ret, n), (0, 7), "Lock");
+    let p1 = read_u32(m, OUT_ADDR);
+    assert_eq!(dsbuf(m, 19, buf, [p1, size, 0, 0, 0, 0, 0, 0]), (0, 4), "Unlock");
+}
+
+#[test]
+fn dsound_loop_estatico_unlock_tocando_nao_congela() {
+    // Buraco (a) da heurística: buffer estático em loop que recebe um
+    // Unlock tocando DEPOIS de já ter girado além do total escrito
+    // virava "streaming" com teto (44100+1000) muito atrás do vpos —
+    // o poll congelava e a posição visível saltava para trás. Quem já
+    // tocou além do escrito provou que o conteúdo gira sozinho:
+    // continua estático, sem teto.
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+
+    play(&mut m, buf, true); // sem pré-preenchimento: estático
+    // 600 ms = 105840 bytes = 2 voltas + 17640.
+    advance_and_poll(&mut m, 600_000);
+    assert_eq!(get_position(&mut m, buf), (17640, 21168));
+    // Reescrita pequena tocando (ex.: o jogo retoca um trecho).
+    lock_unlock(&mut m, buf, 0, 1000);
+    // +300 ms: total 158760 bytes -> volta em 26460. Sem o fix o
+    // cursor congelava/saltava para o teto (45100 % 44100 = 1000).
+    advance_and_poll(&mut m, 300_000);
+    assert_eq!(get_position(&mut m, buf), (26460, 29988));
+    // +250 ms = mais uma volta inteira: mesma posição, continua tocando.
+    advance_and_poll(&mut m, 250_000);
+    assert_eq!(get_position(&mut m, buf), (26460, 29988));
+    assert_eq!(get_status(&mut m, buf), 0x3, "loop estático segue tocando");
+}
+
+#[test]
+fn dsound_unlock_tocando_na_primeira_volta_converte_para_streaming() {
+    // Decisão aceita, pinada: um Unlock tocando ainda na 1ª volta
+    // (cursor aquém do total escrito) converte o buffer para
+    // streaming e o teto passa a valer — é indistinguível de um
+    // streaming pré-preenchido inteiro refazendo a primeira metade, e
+    // esperar um 2º refill deixaria o cursor sem teto justamente
+    // durante o lag do decodificador (o bug original do Madagascar).
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+
+    play(&mut m, buf, true);
+    advance_and_poll(&mut m, 100_000); // 17640 bytes
+    lock_unlock(&mut m, buf, 0, 1000); // teto vira 44100 + 1000
+    // 200 ms a mais levariam a 52920; o cursor trava no teto 45100.
+    advance_and_poll(&mut m, 200_000);
+    assert_eq!(get_position(&mut m, buf), (1000, 4528));
+    advance_and_poll(&mut m, 100_000);
+    assert_eq!(get_position(&mut m, buf), (1000, 4528), "sem refill, fica no teto");
+}
+
+#[test]
+fn dsound_streaming_replay_stop_play_sem_prefill_mantem_teto() {
+    // Buraco (b): streaming em replay Stop->Play sem novo
+    // pré-preenchimento girava SEM teto até o 1º refill (o Play
+    // reclassificava como estático porque o Stop zerou o wcap). A
+    // natureza streaming sobrevive ao Stop; só um pré-preenchimento
+    // inteiro novo reclassifica como estático.
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+
+    lock_unlock(&mut m, buf, 0, 22050); // pré-preenche metade: streaming
+    play(&mut m, buf, true);
+    advance_and_poll(&mut m, 100_000); // 17640
+    lock_unlock(&mut m, buf, 22050, 22050); // refill: teto 44100
+    advance_and_poll(&mut m, 100_000); // 35280
+    assert_eq!(get_position(&mut m, buf), (35280, 38808));
+
+    stop(&mut m, buf);
+    assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
+    play(&mut m, buf, true); // replay SEM pré-preenchimento
+    // 400 ms = 70560 bytes: com teto (1 volta = 44100) trava em 0;
+    // sem teto (bug) estaria em 26460.
+    advance_and_poll(&mut m, 400_000);
+    assert_eq!(get_position(&mut m, buf), (0, 3528));
+    advance_and_poll(&mut m, 100_000);
+    assert_eq!(get_position(&mut m, buf), (0, 3528), "sem refill, fica no teto");
+    // Refill retoma do teto: +22050 escritos, +100 ms = 17640 tocados.
+    lock_unlock(&mut m, buf, 0, 22050);
+    advance_and_poll(&mut m, 100_000);
+    assert_eq!(get_position(&mut m, buf), (17640, 21168));
+}
+
+#[test]
+fn dsound_streaming_replay_apos_fim_natural_mantem_teto() {
+    // Variante do (b) sem Stop: a sessão streaming termina sozinha
+    // (sem loop) com wcap acumulado > buffer; o replay em loop
+    // continua streaming com o teto resetado para uma volta.
+    let mut m = setup();
+    let ds = create_ds8(&mut m);
+    let buf = create_buffer(&mut m, ds);
+
+    lock_unlock(&mut m, buf, 0, 22050);
+    play(&mut m, buf, false);
+    lock_unlock(&mut m, buf, 22050, 22050); // teto 44100
+    lock_unlock(&mut m, buf, 0, 22050); // teto acumulado 66150
+    advance_and_poll(&mut m, 300_000); // passa do fim: para sozinho
+    assert_eq!(get_status(&mut m, buf) & 0x1, 0, "parou no fim sem loop");
+
+    assert_eq!(dsbuf(&mut m, 13, buf, [0, 0, 0, 0, 0, 0, 0, 0]), (0, 1));
+    play(&mut m, buf, true);
+    advance_and_poll(&mut m, 400_000); // 70560 bytes se girasse livre
+    assert_eq!(get_position(&mut m, buf), (0, 3528), "teto de uma volta no replay");
+}
