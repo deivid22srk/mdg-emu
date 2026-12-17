@@ -106,7 +106,11 @@ fn oneshot_timer_fires_callback_once() {
     m.frames += 11;
     // 10k instruções ≈ 3,3 ms virtuais; o timer de 1 ms dispara 1×.
     let _ = m.run(10_000);
-    assert_eq!(m.mem.read_u32(CNT).unwrap(), 1, "o callback devia ter disparado 1×");
+    assert_eq!(
+        m.mem.read_u32(CNT).unwrap(),
+        1,
+        "o callback devia ter disparado 1×"
+    );
     // E não dispara de novo (oneshot foi removido).
     let _ = m.run(10_000);
     assert_eq!(m.mem.read_u32(CNT).unwrap(), 1);
@@ -119,6 +123,9 @@ fn oneshot_timer_fires_callback_once() {
 #[test]
 fn timer_gate_holds_first_fire_until_frames_advance() {
     let mut m = new_machine();
+    // Fase 6 (ACHADO-042): o gate é do perfil de compatibilidade do
+    // Batman, não de todo jogo.
+    m.module_path = "C:\\Data\\Batman.exe".to_string();
     write_code(&mut m);
     let _id = time_set_event(&mut m, 1, 0x1100, 0, 0);
     m.regs.esp = STACK;
@@ -160,7 +167,11 @@ fn periodic_timer_fires_multiple_times() {
     assert_eq!(time_kill_event(&mut m, id), 0);
     m.regs.esp = STACK;
     let _ = m.run(30_000);
-    assert_eq!(m.mem.read_u32(CNT).unwrap(), c, "após o kill não devia disparar mais");
+    assert_eq!(
+        m.mem.read_u32(CNT).unwrap(),
+        c,
+        "após o kill não devia disparar mais"
+    );
 }
 
 #[test]
@@ -168,12 +179,7 @@ fn event_set_timer_signals_event() {
     let mut m = new_machine();
     write_code(&mut m);
     // CreateEventA(attrs=0, manualReset=0, initialState=0, name=0).
-    let ev = call(
-        &mut m,
-        "kernel32.dll",
-        "CreateEventA",
-        &[0, 0, 0, 0],
-    );
+    let ev = call(&mut m, "kernel32.dll", "CreateEventA", &[0, 0, 0, 0]);
     assert_ne!(ev, 0);
     // timeSetEvent(1ms, ..., lpTimeProc=ev, ..., TIME_CALLBACK_EVENT_SET=0x10).
     let id = time_set_event(&mut m, 1, ev, 0, 0x10);

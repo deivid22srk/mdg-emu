@@ -53,6 +53,84 @@ pub struct HleFunction {
 /// retorno vai para `eax`.
 pub type HleHandler = fn(&mut dyn HleContext) -> EmuResult<u32>;
 
+/// Estado de um dispositivo `waveOut` aberto (winmm, ACHADO-054).
+/// Vive no `Machine` (não em static): relançar o jogo não herda
+/// dispositivos da sessão anterior.
+#[derive(Debug, Clone, Default)]
+pub struct WaveOutDevice {
+    pub handle: u32,
+    pub rate: u32,
+    pub channels: u16,
+    pub bits: u16,
+    /// Volume `waveOutSetVolume`: palavra baixa = esquerdo, alta = direito.
+    pub volume: u32,
+    /// Callback do `waveOutOpen` + tipo (`CALLBACK_*` já mascarado) e instância.
+    pub callback: u32,
+    pub callback_kind: u32,
+    pub instance: u32,
+    /// Instante virtual (µs) em que a fila atual começou a tocar.
+    pub epoch_us: Option<u64>,
+    /// Instante virtual em que a fila esgota (fim do último buffer).
+    pub queued_until_us: u64,
+    /// Tempo total pausado dentro da fila atual (µs).
+    pub paused_total_us: u64,
+    pub pause_start_us: Option<u64>,
+    /// Buffers aguardando conclusão, com as amostras decodificadas
+    /// retidas na fila do dispositivo: só a parte já vencida na
+    /// linha do tempo virtual é empurrada ao mixer (pelo `poll`), de
+    /// modo que `waveOutPause`/`waveOutReset` não deixam áudio já
+    /// misturado tocando durante a pausa.
+    pub pending: Vec<WavePending>,
+}
+
+/// Um `WAVEHDR` enfileirado no dispositivo waveOut virtual.
+#[derive(Debug, Clone, Default)]
+pub struct WavePending {
+    /// Endereço do `WAVEHDR` no guest.
+    pub hdr: u32,
+    /// Instante virtual (µs) em que o buffer começa a tocar.
+    pub start_us: u64,
+    /// Instante virtual (µs) em que o buffer termina.
+    pub end_us: u64,
+    /// Amostras PCM decodificadas (intercaladas), ainda não
+    /// empurradas ao mixer além de `released_frames`.
+    pub samples: Vec<i16>,
+    /// Frames já empurrados ao mixer.
+    pub released_frames: usize,
+}
+
+/// Estado de um dispositivo MCI aberto (`mciSendCommand/String`).
+#[derive(Debug, Clone, Default)]
+pub struct MciDevice {
+    pub id: u32,
+    pub alias: String,
+    /// `cdaudio` / `waveaudio` / `sequencer` / outro (minúsculas).
+    pub kind: String,
+    pub element: String,
+    /// `MCI_MODE_*` corrente (play/pause/stop...).
+    pub mode: u32,
+    pub length_ms: u64,
+    /// Posição (ms) no início do play corrente / quando pausado.
+    pub position_base_ms: u64,
+    pub play_start_us: Option<u64>,
+    pub play_to_ms: Option<u64>,
+    /// `MCI_FORMAT_*` (0 = milissegundos).
+    pub time_format: u32,
+    /// Formato do WAV do elemento (waveaudio), para tocar de verdade.
+    pub wav_rate: u32,
+    pub wav_channels: u16,
+    pub wav_bits: u16,
+}
+
+/// Estado winmm de áudio (waveOut + MCI) de uma máquina.
+#[derive(Debug, Clone, Default)]
+pub struct WinmmState {
+    pub next_wave_handle: u32,
+    pub wave: Vec<WaveOutDevice>,
+    pub next_mci_id: u32,
+    pub mci: Vec<MciDevice>,
+}
+
 /// Serviços que o HLE expõe a todas as DLLs do sistema.
 ///
 /// É implementado pelo `Machine` (em `emu-core`); este crate não depende dele.
@@ -455,7 +533,6 @@ pub trait HleContext {
         false
     }
 
-
     /// Entrega os APCs pendentes da thread corrente (chama as rotinas
     /// guest). Devolve `true` se algum rodou.
     fn deliver_apcs(&mut self) -> bool {
@@ -784,6 +861,21 @@ pub trait HleContext {
     /// `GetDiskFreeSpaceExA` usar `statvfs`). `None` se não resolve.
     /// Padrão: `None`.
     fn host_path(&self, _win_path: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Rótulo do volume montado no drive `drive` (letra maiúscula),
+    /// quando há um meio real por trás (ISO9660 montado no VFS).
+    /// `None` = sem meio montado; o chamador
+    /// (`GetVolumeInformationA/W`) cai para o perfil de
+    /// compatibilidade / rótulo genérico. Padrão: `None`.
+    fn volume_label(&self, _drive: u8) -> Option<String> {
+        None
+    }
+
+    /// Estado winmm (waveOut/MCI) da máquina, se houver um.
+    /// Padrão: `None` (handlers devolvem `MMSYSERR_NODRIVER`).
+    fn winmm_state(&mut self) -> Option<&mut WinmmState> {
         None
     }
 

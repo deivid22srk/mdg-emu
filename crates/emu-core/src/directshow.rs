@@ -12,15 +12,20 @@
 //! 15 sem checagem de nulo) — falha de memória em `0x00000000` (Read) aos
 //! 10M. Ver `out/validate-render/antz-video6-findings.md` §2 (cenário A).
 //!
-//! Estratégia (o "vídeo que termina instantaneamente"): um grafo stub que
-//! finge que o vídeo carregou e terminou. `RenderFile` devolve `S_OK`,
-//! `Run` devolve `S_OK` e `WaitForCompletion` devolve `S_OK` com
-//! `EC_COMPLETE` imediatamente — o jogo acha que a cutscene tocou e
-//! terminou, e segue para o título. Nenhum vídeo é decodificado (não há
-//! decoder); o stub só satisfaz o protocolo COM que o `PlayCutscene`
-//! espera. Se o jogo pedir uma interface que não implementamos, o
-//! `QueryInterface` devolve `E_NOINTERFACE` (o comportamento correto do
-//! COM) em vez de um objeto errado.
+//! Estratégia (Fase 6, ACHADO-054): o grafo tem **duração e posição
+//! reais** quando o arquivo permite medir (AVI pelo `avih`, WAV pelo
+//! chunk `data`): `RenderFile` lê o cabeçalho do VFS, `Run` começa a
+//! linha do tempo no relógio virtual, `IMediaSeeking` devolve
+//! duração/posição de verdade e `WaitForCompletion` espera (avançando
+//! o relógio virtual, como um wait) até o fim ou o timeout —
+//! `EC_COMPLETE` só no fim. Arquivo ausente/ilegível mantém o
+//! comportamento antigo (duração 0, completa na hora) para não
+//! quebrar o `PlayCutscene` do Antz. Nenhum frame de vídeo é
+//! decodificado (não há decoder MJPEG/Cinepak/WMV — parcial
+//! declarado); áudio WAV toca no mixer, áudio de AVI não é extraído.
+//! Se o jogo pedir uma interface que não implementamos, o
+//! `QueryInterface` devolve `E_NOINTERFACE` (o comportamento correto
+//! do COM) em vez de um objeto errado.
 //!
 //! INTEGRAÇÃO (NÃO aplicada aqui — `lib.rs`/`d3d8.rs` são de outros
 //! agentes; o diff exato está em
@@ -51,8 +56,7 @@ pub const CLSID_FILTER_GRAPH: [u8; 16] = [
 
 /// IID_IUnknown = {00000000-0000-0000-C000-000000000046}.
 pub const IID_IUNKNOWN: [u8; 16] = [
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x46,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
 ];
 
 /// IID_IFilterGraph = {56A8689F-0AD4-11CE-B03A-0020AF0BA770}.
@@ -107,8 +111,7 @@ pub const IID_IMEDIASEEKING: [u8; 16] = [
 
 /// IID_IMediaPosition = {56A868B2-0AD4-11CE-B03A-0020AF0BA770}.
 pub const IID_IMEDIAPOSITION: [u8; 16] = [
-    0xB2, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11, 0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7,
-    0x70,
+    0xB2, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11, 0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70,
 ];
 
 // ---- HRESULTs / eventos ----
@@ -130,6 +133,111 @@ pub const EC_COMPLETE: u32 = 0x01;
 /// FILTER_STATE: State_Stopped = 0, State_Paused = 1, State_Running = 2.
 pub const STATE_STOPPED: u32 = 0;
 pub const STATE_RUNNING: u32 = 2;
+
+/// Linha do tempo do grafo (partilhada por todas as interfaces do
+/// FilterGraph — os objetos QI são distintos, o estado é um só).
+/// Vive no `Machine`, não em static.
+#[derive(Debug, Clone, Default)]
+pub struct Timeline {
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    pub state: u32,
+    /// Posição (ms) quando pausado/parado, ou no início do Run.
+    pub base_ms: u64,
+    pub run_start_us: Option<u64>,
+    pub event_delivered: bool,
+    pub file: String,
+}
+
+impl Timeline {
+    pub fn position_ms(&self, now_us: u64) -> u64 {
+        let pos = match self.run_start_us {
+            Some(start) if self.state == STATE_RUNNING => {
+                self.base_ms + now_us.saturating_sub(start) / 1000
+            }
+            _ => self.base_ms,
+        };
+        if self.duration_ms > 0 {
+            pos.min(self.duration_ms)
+        } else {
+            pos
+        }
+    }
+    pub fn complete(&self, now_us: u64) -> bool {
+        self.duration_ms == 0 || self.position_ms(now_us) >= self.duration_ms
+    }
+}
+
+/// Mede duração (ms) e tamanho de vídeo de um arquivo do VFS pelo
+/// cabeçalho: AVI (`avih`: µs/frame × frames) ou WAV (chunk `data`).
+/// `(0,0,0)` = desconhecido (arquivo ausente ou formato não medido).
+fn probe_media(m: &mut Machine, path: &str) -> (u64, u32, u32) {
+    let h = m.file_open(path, false, false);
+    if h == 0 {
+        return (0, 0, 0);
+    }
+    let head = m.file_read(h, 256 * 1024).unwrap_or_default();
+    m.file_close(h);
+    if head.len() < 12 || &head[0..4] != b"RIFF" {
+        return (0, 0, 0);
+    }
+    let is_avi = &head[8..12] == b"AVI ";
+    let is_wav = &head[8..12] == b"WAVE";
+    if !is_avi && !is_wav {
+        return (0, 0, 0);
+    }
+    let mut off = 12usize;
+    let (mut rate, mut channels, mut bits) = (0u64, 0u64, 0u64);
+    while off + 8 <= head.len() {
+        let id = &head[off..off + 4];
+        let size = u32::from_le_bytes(head[off + 4..off + 8].try_into().unwrap()) as usize;
+        let body = &head[off + 8..(off + 8 + size).min(head.len())];
+        if is_avi && id == b"avih" && body.len() >= 40 {
+            let us_per_frame = u32::from_le_bytes(body[0..4].try_into().unwrap()) as u64;
+            let total_frames = u32::from_le_bytes(body[16..20].try_into().unwrap()) as u64;
+            let width = u32::from_le_bytes(body[32..36].try_into().unwrap());
+            let height = u32::from_le_bytes(body[36..40].try_into().unwrap());
+            return (us_per_frame * total_frames / 1000, width, height);
+        }
+        if is_wav && id == b"fmt " && body.len() >= 16 {
+            channels = u16::from_le_bytes(body[2..4].try_into().unwrap()) as u64;
+            rate = u32::from_le_bytes(body[4..8].try_into().unwrap()) as u64;
+            bits = u16::from_le_bytes(body[14..16].try_into().unwrap()) as u64;
+        }
+        if is_wav && id == b"data" {
+            let frame = channels * (bits / 8);
+            if rate > 0 && frame > 0 {
+                return ((size as u64 / frame) * 1000 / rate, 0, 0);
+            }
+            return (0, 0, 0);
+        }
+        // LIST chunks (hdrl/strl) contêm subchunks: desce neles.
+        if id == b"LIST" && body.len() >= 4 {
+            off += 12;
+            continue;
+        }
+        off += 8 + size + (size & 1);
+    }
+    (0, 0, 0)
+}
+
+fn render_file(m: &mut Machine, file: &str) {
+    let (duration_ms, width, height) = probe_media(m, file);
+    log(&format!(
+        "RenderFile(\"{file}\") -> S_OK (duração {duration_ms} ms, {width}x{height})"
+    ));
+    m.dshow = Timeline {
+        duration_ms,
+        width,
+        height,
+        state: STATE_STOPPED,
+        base_ms: 0,
+        run_start_us: None,
+        event_delivered: false,
+        file: file.to_string(),
+    };
+}
 
 // ---- Tabelas de vtable (nomes, na ordem dos slots) ----
 
@@ -429,12 +537,20 @@ pub fn create_filter_graph(ctx: &mut dyn HleContext) -> (Address, u32) {
     }
     if riid == IID_IGRAPHBUILDER || riid == IID_IUNKNOWN || riid == IID_IFILTERGRAPH {
         log("CoCreateInstance(CLSID_FilterGraph) -> IGraphBuilder (S_OK)");
-        (ctx.create_com("IGraphBuilder", IGRAPHBUILDER, &[0; 4]), S_OK)
+        (
+            ctx.create_com("IGraphBuilder", IGRAPHBUILDER, &[0; 4]),
+            S_OK,
+        )
     } else if riid == IID_IFILTERGRAPH2 {
         log("CoCreateInstance(CLSID_FilterGraph) -> IFilterGraph2 (S_OK)");
-        (ctx.create_com("IFilterGraph2", IFILTERGRAPH2, &[0; 4]), S_OK)
+        (
+            ctx.create_com("IFilterGraph2", IFILTERGRAPH2, &[0; 4]),
+            S_OK,
+        )
     } else {
-        log(&format!("CoCreateInstance(CLSID_FilterGraph) riid={riid:02x?} -> E_NOINTERFACE"));
+        log(&format!(
+            "CoCreateInstance(CLSID_FilterGraph) riid={riid:02x?} -> E_NOINTERFACE"
+        ));
         (0, E_NOINTERFACE)
     }
 }
@@ -485,12 +601,7 @@ pub fn dispatch(
 /// interfaces que o grafo expõe (`IMediaControl`, `IMediaEvent`,
 /// `IMediaEventEx`, `IVideoWindow`, `IBasicVideo`, `IMediaSeeking`).
 /// Qualquer outro `riid` devolve `E_NOINTERFACE` (e escreve 0 no `ppv`).
-fn query_interface(
-    m: &mut Machine,
-    kind: &str,
-    this: Address,
-    args: &[u32; 8],
-) -> EmuResult<u32> {
+fn query_interface(m: &mut Machine, kind: &str, this: Address, args: &[u32; 8]) -> EmuResult<u32> {
     let riid_ptr = args[0];
     let out = args[1];
     let mut guid = [0u8; 16];
@@ -565,7 +676,9 @@ fn query_interface(
     if out != 0 {
         m.memory_write_u32(out, 0)?;
     }
-    log(&format!("{kind}::QueryInterface riid={guid:02x?} -> E_NOINTERFACE"));
+    log(&format!(
+        "{kind}::QueryInterface riid={guid:02x?} -> E_NOINTERFACE"
+    ));
     Ok(E_NOINTERFACE)
 }
 
@@ -611,13 +724,13 @@ pub fn method_nargs(kind: &str, index: usize) -> u32 {
             _ => method_nargs("IGraphBuilder", index),
         },
         "IMediaControl" => match index {
-            3 => 1, // GetTypeInfoCount
-            4 => 3, // GetTypeInfo
-            5 => 5, // GetIDsOfNames
-            6 => 8, // Invoke
-            7 => 0, // Run
-            8 => 0, // Pause
-            9 => 0, // Stop
+            3 => 1,  // GetTypeInfoCount
+            4 => 3,  // GetTypeInfo
+            5 => 5,  // GetIDsOfNames
+            6 => 8,  // Invoke
+            7 => 0,  // Run
+            8 => 0,  // Pause
+            9 => 0,  // Stop
             10 => 2, // GetState
             11 => 1, // RenderFile
             12 => 2, // AddSourceFilter
@@ -627,13 +740,13 @@ pub fn method_nargs(kind: &str, index: usize) -> u32 {
             _ => 0,
         },
         "IMediaEvent" | "IMediaEventEx" => match index {
-            3 => 1, // GetTypeInfoCount
-            4 => 3, // GetTypeInfo
-            5 => 5, // GetIDsOfNames
-            6 => 8, // Invoke
-            7 => 1, // GetEventHandle
-            8 => 4, // GetEvent
-            9 => 2, // WaitForCompletion
+            3 => 1,  // GetTypeInfoCount
+            4 => 3,  // GetTypeInfo
+            5 => 5,  // GetIDsOfNames
+            6 => 8,  // Invoke
+            7 => 1,  // GetEventHandle
+            8 => 4,  // GetEvent
+            9 => 2,  // WaitForCompletion
             10 => 1, // CancelDefaultHandling
             11 => 1, // RestoreDefaultHandling
             12 => 3, // FreeEventParams
@@ -768,7 +881,7 @@ fn graph_builder(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8])
             } else {
                 String::new()
             };
-            log(&format!("IGraphBuilder::RenderFile(\"{file}\") -> S_OK"));
+            render_file(m, &file);
             m.com_set_data(_this, 0, 1); // "arquivo carregado"
             Ok(S_OK)
         }
@@ -791,24 +904,35 @@ fn media_control(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) 
     match index {
         3..=6 => idispatch(m, index, args),
         7 => {
-            // Run: finge que a reprodução começou.
+            // Run: começa a linha do tempo no relógio virtual.
             log("IMediaControl::Run() -> S_OK");
+            if m.dshow.state != STATE_RUNNING {
+                m.dshow.run_start_us = Some(m.now_micros());
+                m.dshow.state = STATE_RUNNING;
+                m.dshow.event_delivered = false;
+            }
             m.com_set_data(this, 0, STATE_RUNNING);
             Ok(S_OK)
         }
         8 => {
-            // Pause.
-            m.com_set_data(this, 0, 1); // State_Paused
+            // Pause: congela a posição.
+            m.dshow.base_ms = m.dshow.position_ms(m.now_micros());
+            m.dshow.run_start_us = None;
+            m.dshow.state = 1; // State_Paused
+            m.com_set_data(this, 0, 1);
             Ok(S_OK)
         }
         9 => {
-            // Stop.
+            // Stop: volta ao início.
+            m.dshow.base_ms = 0;
+            m.dshow.run_start_us = None;
+            m.dshow.state = STATE_STOPPED;
             m.com_set_data(this, 0, STATE_STOPPED);
             Ok(S_OK)
         }
         10 => {
             // GetState(msTimeout, *pfs): devolve o estado atual.
-            let state = m.com_data(this, 0);
+            let state = m.dshow.state;
             if args[1] != 0 {
                 m.memory_write_u32(args[1], state)?;
             }
@@ -822,7 +946,7 @@ fn media_control(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) 
             } else {
                 String::new()
             };
-            log(&format!("IMediaControl::RenderFile(\"{file}\") -> S_OK"));
+            render_file(m, &file);
             Ok(S_OK)
         }
         13 | 14 => {
@@ -852,17 +976,17 @@ fn media_event(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) ->
             Ok(S_OK)
         }
         8 => {
-            // GetEvent: fila FIFO com um único evento — o EC_COMPLETE do
-            // "vídeo que terminou". A primeira chamada devolve EC_COMPLETE;
-            // depois a fila está vazia e devolve E_ABORT (o comportamento
-            // do Wine, filtergraph.c:9153). Sem o estado, um jogo que
-            // drena a fila em loop nunca sairia do loop.
-            if m.com_data(this, 0) == 0 {
+            // GetEvent: EC_COMPLETE só quando a linha do tempo chega
+            // ao fim (duração 0 = completa na hora, comportamento
+            // antigo); antes disso a fila está vazia (E_ABORT).
+            let complete = m.dshow.complete(m.now_micros());
+            if complete && !m.dshow.event_delivered {
                 if args[0] != 0 {
                     m.memory_write_u32(args[0], EC_COMPLETE)?;
                 }
                 write_zero_out(m, args[1]);
                 write_zero_out(m, args[2]);
+                m.dshow.event_delivered = true;
                 m.com_set_data(this, 0, 1);
                 log("IMediaEvent::GetEvent() -> EC_COMPLETE (S_OK)");
                 Ok(S_OK)
@@ -874,13 +998,46 @@ fn media_event(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) ->
             }
         }
         9 => {
-            // WaitForCompletion(msTimeout, *pEvCode): o vídeo "terminou"
-            // instantaneamente — o jogo sai do PlayCutscene sem hang.
-            if args[1] != 0 {
-                m.memory_write_u32(args[1], EC_COMPLETE)?;
+            // WaitForCompletion(msTimeout, *pEvCode): espera de
+            // verdade — avança o relógio virtual pelo menor entre o
+            // timeout e o que falta do vídeo (um wait não queima
+            // instruções do guest). Timeout expirado sem completar
+            // devolve E_ABORT, como no Windows.
+            let timeout_ms = args[0] as i32;
+            let now = m.now_micros();
+            if !m.dshow.complete(now) {
+                if m.dshow.state == STATE_RUNNING {
+                    let remaining_ms = m.dshow.duration_ms - m.dshow.position_ms(now);
+                    let wait_ms = if timeout_ms < 0 {
+                        remaining_ms
+                    } else {
+                        remaining_ms.min(timeout_ms as u64)
+                    };
+                    if wait_ms > 0 {
+                        m.advance_clock(wait_ms * 1000);
+                    }
+                } else if timeout_ms > 0 {
+                    // Pausado/parado: a posição não anda, mas a espera
+                    // consome o timeout de verdade (relógio virtual
+                    // avança) antes do E_ABORT — devolver na hora
+                    // fazia loops de espera do guest girarem sem o
+                    // tempo passar. Timeout infinito pausado nunca
+                    // completaria: E_ABORT imediato em vez de travar
+                    // o emulador para sempre (parcial declarado).
+                    m.advance_clock(timeout_ms as u64 * 1000);
+                }
             }
-            log("IMediaEvent::WaitForCompletion() -> EC_COMPLETE (S_OK)");
-            Ok(S_OK)
+            if m.dshow.complete(m.now_micros()) {
+                if args[1] != 0 {
+                    m.memory_write_u32(args[1], EC_COMPLETE)?;
+                }
+                m.dshow.event_delivered = true;
+                log("IMediaEvent::WaitForCompletion() -> EC_COMPLETE (S_OK)");
+                Ok(S_OK)
+            } else {
+                log("IMediaEvent::WaitForCompletion() -> E_ABORT (timeout)");
+                Ok(E_ABORT)
+            }
         }
         _ => Ok(S_OK),
     }
@@ -905,7 +1062,10 @@ fn video_window(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8]) 
         3..=6 => idispatch(m, index, args),
         29 => {
             // put_Owner(hwnd): o jogo ancora o vídeo na janela dele.
-            log(&format!("IVideoWindow::put_Owner(hwnd=0x{:08x}) -> S_OK", args[0]));
+            log(&format!(
+                "IVideoWindow::put_Owner(hwnd=0x{:08x}) -> S_OK",
+                args[0]
+            ));
             Ok(S_OK)
         }
         39 => {
@@ -939,27 +1099,46 @@ fn basic_video(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8]) -
     match index {
         3..=6 => idispatch(m, index, args),
         10 => {
-            // get_VideoWidth: 320 (o jogo pode usar para posicionar a
-            // janela do vídeo; 0 poderia causar divisão por zero).
+            // get_VideoWidth: do cabeçalho AVI quando medido; senão 320
+            // (0 poderia causar divisão por zero no jogo).
             if args[0] != 0 {
-                m.memory_write_u32(args[0], 320)?;
+                let w = if m.dshow.width > 0 {
+                    m.dshow.width
+                } else {
+                    320
+                };
+                m.memory_write_u32(args[0], w)?;
             }
             Ok(S_OK)
         }
         11 => {
-            // get_VideoHeight: 240.
             if args[0] != 0 {
-                m.memory_write_u32(args[0], 240)?;
+                let h = if m.dshow.height > 0 {
+                    m.dshow.height
+                } else {
+                    240
+                };
+                m.memory_write_u32(args[0], h)?;
             }
             Ok(S_OK)
         }
         34 => {
             // GetVideoSize(*pWidth, *pHeight).
             if args[0] != 0 {
-                m.memory_write_u32(args[0], 320)?;
+                let w = if m.dshow.width > 0 {
+                    m.dshow.width
+                } else {
+                    320
+                };
+                m.memory_write_u32(args[0], w)?;
             }
             if args[1] != 0 {
-                m.memory_write_u32(args[1], 240)?;
+                let h = if m.dshow.height > 0 {
+                    m.dshow.height
+                } else {
+                    240
+                };
+                m.memory_write_u32(args[1], h)?;
             }
             Ok(S_OK)
         }
@@ -1003,32 +1182,86 @@ fn basic_audio(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8]) -
     }
 }
 
-/// `IMediaSeeking` (slots 3–19).
+/// `IMediaSeeking` (slots 3–19): duração/posição reais da linha do
+/// tempo (REFERENCE_TIME = 100 ns). Seek move a posição.
 fn media_seeking(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8]) -> EmuResult<u32> {
-    // Duração/posição: 0 (o vídeo "não tem" duração — consistente com o
-    // WaitForCompletion instantâneo). São REFERENCE_TIME (i64, 8 bytes).
-    let write_i64_zero = |m: &mut Machine, addr: u32| {
+    let write_rt = |m: &mut Machine, addr: u32, ms: u64| {
         if addr != 0 {
-            let _ = m.memory_write_buf(addr, &0u64.to_le_bytes());
+            let _ = m.memory_write_buf(addr, &(ms * 10_000).to_le_bytes());
         }
     };
+    let now = m.now_micros();
+    let duration = m.dshow.duration_ms;
+    let position = m.dshow.position_ms(now);
     match index {
-        10 | 11 | 12 | 18 => {
-            // GetDuration / GetStopPosition / GetCurrentPosition /
-            // GetPreroll: *p = 0.
-            write_i64_zero(m, args[0]);
+        3 => {
+            // GetCapabilities: seek absoluto/frente/trás + duração/posição.
+            if args[0] != 0 {
+                m.memory_write_u32(args[0], 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20)?;
+            }
+            Ok(S_OK)
+        }
+        10 => {
+            write_rt(m, args[0], duration); // GetDuration
+            Ok(S_OK)
+        }
+        11 => {
+            write_rt(m, args[0], duration); // GetStopPosition
+            Ok(S_OK)
+        }
+        12 => {
+            write_rt(m, args[0], position); // GetCurrentPosition
+            Ok(S_OK)
+        }
+        14 => {
+            // SetPositions(pCurrent, dwCurrentFlags, pStop, dwStopFlags).
+            // AM_SEEKING_* (strmif.h): PositioningBitsMask = 0x3;
+            // Absolute = 1, Relative = 2 (relativo à posição atual),
+            // Incremental = 3 (relativo ao fim/stop). O valor é
+            // REFERENCE_TIME com sinal; o resultado é clampado em
+            // [0, duração] — seek além do fim para no fim, não
+            // inventa posição além da mídia.
+            let mode = args[1] & 0x3;
+            if args[0] != 0 && mode != 0 {
+                let mut b = [0u8; 8];
+                if m.mem.read(args[0], &mut b).is_ok() {
+                    let delta_ms = i64::from_le_bytes(b) / 10_000;
+                    let target = match mode {
+                        1 => delta_ms,
+                        2 => position as i64 + delta_ms,
+                        _ => duration as i64 + delta_ms,
+                    };
+                    let clamped = if duration > 0 {
+                        target.clamp(0, duration as i64)
+                    } else {
+                        target.max(0)
+                    };
+                    m.dshow.base_ms = clamped as u64;
+                    if m.dshow.state == STATE_RUNNING {
+                        m.dshow.run_start_us = Some(now);
+                    }
+                    m.dshow.event_delivered = false;
+                    // AM_SEEKING_ReturnTime (0x8): devolve a posição
+                    // resultante no próprio pCurrent.
+                    if args[1] & 0x8 != 0 {
+                        write_rt(m, args[0], m.dshow.base_ms);
+                    }
+                }
+            }
             Ok(S_OK)
         }
         15 => {
-            // GetPositions(*pCurrent, *pStop): 0, 0.
-            write_i64_zero(m, args[0]);
-            write_i64_zero(m, args[1]);
+            write_rt(m, args[0], position); // GetPositions
+            write_rt(m, args[1], duration);
+            Ok(S_OK)
+        }
+        18 => {
+            write_rt(m, args[0], 0); // GetPreroll
             Ok(S_OK)
         }
         19 => {
-            // GetAvailable(*pEarliest, *pLatest): 0, 0.
-            write_i64_zero(m, args[0]);
-            write_i64_zero(m, args[1]);
+            write_rt(m, args[0], 0); // GetAvailable
+            write_rt(m, args[1], duration);
             Ok(S_OK)
         }
         16 => {
@@ -1066,9 +1299,8 @@ fn dshow_f64_set(m: &mut Machine, this: Address, slot: usize, v: f64) {
 /// (OATRUE = -1), 11 canSeekBackward (OATRUE = -1).
 fn media_position(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> EmuResult<u32> {
     // Um REFTIME passado por valor na pilha ocupa 2 dwords (low, high).
-    let arg_f64 = |i: usize| -> f64 {
-        f64::from_bits((args[i] as u64) | ((args[i + 1] as u64) << 32))
-    };
+    let arg_f64 =
+        |i: usize| -> f64 { f64::from_bits((args[i] as u64) | ((args[i + 1] as u64) << 32)) };
     let write_f64 = |m: &mut Machine, addr: u32, v: f64| {
         if addr != 0 {
             let _ = m.memory_write_buf(addr, &v.to_le_bytes());
@@ -1077,19 +1309,36 @@ fn media_position(m: &mut Machine, index: usize, this: Address, args: &[u32; 8])
     match index {
         3..=6 => idispatch(m, index, args),
         7 => {
-            // get_Duration
-            write_f64(m, args[0], dshow_f64_get(m, this, 0));
+            // get_Duration: a do objeto, ou a da linha do tempo.
+            let own = dshow_f64_get(m, this, 0);
+            let v = if own > 0.0 {
+                own
+            } else {
+                m.dshow.duration_ms as f64 / 1000.0
+            };
+            write_f64(m, args[0], v);
             Ok(S_OK)
         }
         8 => {
-            // put_CurrentPosition
+            // put_CurrentPosition: seek na linha do tempo.
             let v = arg_f64(0);
             dshow_f64_set(m, this, 2, v);
+            let target_ms = (v.max(0.0) * 1000.0) as u64;
+            m.dshow.base_ms = if m.dshow.duration_ms > 0 {
+                target_ms.min(m.dshow.duration_ms)
+            } else {
+                target_ms
+            };
+            if m.dshow.state == STATE_RUNNING {
+                m.dshow.run_start_us = Some(m.now_micros());
+            }
+            m.dshow.event_delivered = false;
             Ok(S_OK)
         }
         9 => {
-            // get_CurrentPosition
-            write_f64(m, args[0], dshow_f64_get(m, this, 2));
+            // get_CurrentPosition: posição da linha do tempo.
+            let v = m.dshow.position_ms(m.now_micros()) as f64 / 1000.0;
+            write_f64(m, args[0], v);
             Ok(S_OK)
         }
         10 => {
@@ -1162,18 +1411,54 @@ mod tests {
 
     #[test]
     fn guids_decodificam_certo() {
-        assert_eq!(guid_string(&CLSID_FILTER_GRAPH), "e436ebb3-524f-11ce-9f53-0020af0ba770");
-        assert_eq!(guid_string(&IID_IUNKNOWN), "00000000-0000-0000-c000-000000000046");
-        assert_eq!(guid_string(&IID_IFILTERGRAPH), "56a8689f-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IFILTERGRAPH2), "36b73882-c2c8-11cf-8b46-00805f6cef60");
-        assert_eq!(guid_string(&IID_IGRAPHBUILDER), "56a868a9-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IMEDIACONTROL), "56a868b1-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IMEDIAEVENT), "56a868b6-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IMEDIAEVENTEX), "56a868c0-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IVIDEOWINDOW), "56a868b4-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IBASICVIDEO), "56a868b5-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IBASICAUDIO), "56a868b3-0ad4-11ce-b03a-0020af0ba770");
-        assert_eq!(guid_string(&IID_IMEDIASEEKING), "36b73880-c2c8-11cf-8b46-00805f6cef60");
+        assert_eq!(
+            guid_string(&CLSID_FILTER_GRAPH),
+            "e436ebb3-524f-11ce-9f53-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IUNKNOWN),
+            "00000000-0000-0000-c000-000000000046"
+        );
+        assert_eq!(
+            guid_string(&IID_IFILTERGRAPH),
+            "56a8689f-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IFILTERGRAPH2),
+            "36b73882-c2c8-11cf-8b46-00805f6cef60"
+        );
+        assert_eq!(
+            guid_string(&IID_IGRAPHBUILDER),
+            "56a868a9-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IMEDIACONTROL),
+            "56a868b1-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IMEDIAEVENT),
+            "56a868b6-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IMEDIAEVENTEX),
+            "56a868c0-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IVIDEOWINDOW),
+            "56a868b4-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IBASICVIDEO),
+            "56a868b5-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IBASICAUDIO),
+            "56a868b3-0ad4-11ce-b03a-0020af0ba770"
+        );
+        assert_eq!(
+            guid_string(&IID_IMEDIASEEKING),
+            "36b73880-c2c8-11cf-8b46-00805f6cef60"
+        );
         assert_eq!(
             guid_string(&IID_IMEDIAPOSITION),
             "56a868b2-0ad4-11ce-b03a-0020af0ba770"
