@@ -464,7 +464,7 @@ fun ControlEditorScreen(
                     text = lastTrace?.let { testTraceLabel(it.label, it.target) }
                         ?: stringResource(R.string.control_editor_test_hint),
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(8.dp),
+                    modifier = Modifier.padding(spacing.sm),
                 )
                 ControlElementsLayer(
                     elements = profile.elements,
@@ -541,7 +541,7 @@ fun ControlEditorScreen(
                     profile.elements.forEach { el ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
                             Text(
                                 text = "${if (el.visible) "" else "* "}${el.label.ifBlank { el.id.take(6) }}",
@@ -551,7 +551,7 @@ fun ControlEditorScreen(
                                         selectedId = el.id
                                         propsFor = el.id
                                     }
-                                    .padding(12.dp),
+                                    .padding(spacing.md),
                             )
                         }
                     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import com.mdgemu.ui.theme.spacing
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,7 +31,6 @@ import androidx.compose.ui.HapticFeedbackType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.offset
 import com.mdgemu.data.ControlElement
 import com.mdgemu.data.ControlElementType
@@ -89,9 +89,9 @@ fun ElementVisual(
     val textColor = MaterialTheme.colorScheme.onSurface
     val shape = when (element.shape) {
         com.mdgemu.data.ControlElementShape.CIRCLE -> CircleShape
-        com.mdgemu.data.ControlElementShape.SQUARE -> RoundedCornerShape(6.dp)
-        com.mdgemu.data.ControlElementShape.RECT -> RoundedCornerShape(6.dp)
-        else -> RoundedCornerShape(12.dp)
+        com.mdgemu.data.ControlElementShape.SQUARE -> RoundedCornerShape(spacing.xs * 1.5f)
+        com.mdgemu.data.ControlElementShape.RECT -> RoundedCornerShape(spacing.xs * 1.5f)
+        else -> RoundedCornerShape(spacing.md)
     }
     Box(
         modifier = modifier
