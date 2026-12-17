@@ -127,8 +127,26 @@ struct EmuState {
     cpu_mode: AtomicI32,
     /// Modo de CPU efetivamente aceito pelo `Machine` (fallback do JIT).
     effective_cpu: AtomicI32,
-    /// `ANativeWindow*` atual (opaco).
+    /// `ANativeWindow*` aplicado (opaco; referência possuída — cada
+    /// `ANativeWindow_fromSurface` adquire uma e ela só é liberada
+    /// com `ANativeWindow_release` depois que a VkSurface morre,
+    /// ACHADO-046). Quem aplica/libera é a thread do emulador.
     window: Mutex<usize>,
+    /// Janela pendente de aplicar entre fatias: `Some(w)` = nova
+    /// superfície (referência possuída), `Some(0)` = destacada.
+    /// `nativeSurfaceChanged/Destroyed` só enfileiram aqui.
+    pending_window: Mutex<Option<usize>>,
+    /// Resume pediu reancoragem do relógio (ACHADO-046): o loop
+    /// reancora ao sair da pausa, antes da próxima fatia.
+    resume_reanchor: AtomicBool,
+    /// Pedido de save/load enfileirado: `(é_save, caminho)`. O loop
+    /// executa entre fatias (e durante a pausa); o resultado vai
+    /// para `save_status`.
+    save_request: Mutex<Option<(bool, String)>>,
+    /// Último resultado de save/load (lido por `nativeSaveStateStatus`).
+    save_status: Mutex<Option<String>>,
+    /// Nível de `onTrimMemory` pendente (-1 = nenhum).
+    trim_level: AtomicI32,
     /// Caminho do `.exe` selecionado.
     game_exe: Mutex<Option<String>>,
     /// Caminho do driver Vulkan personalizado (Turnip/AdrenoTools, `.so`
@@ -249,6 +267,11 @@ static STATE: EmuState = EmuState {
     cpu_mode: AtomicI32::new(1),
     effective_cpu: AtomicI32::new(0),
     window: Mutex::new(0),
+    pending_window: Mutex::new(None),
+    resume_reanchor: AtomicBool::new(false),
+    save_request: Mutex::new(None),
+    save_status: Mutex::new(None),
+    trim_level: AtomicI32::new(-1),
     game_exe: Mutex::new(None),
     driver_path: Mutex::new(None),
     gpu_status: Mutex::new(None),
@@ -449,6 +472,120 @@ fn window_from_surface(env: &mut JNIEnv, surface: &JObject) -> usize {
 #[cfg(not(target_os = "android"))]
 fn window_from_surface(_env: &mut JNIEnv, _surface: &JObject) -> usize {
     0
+}
+
+/// Libera uma referência de `ANativeWindow` (ACHADO-046). Só chamar
+/// depois que a VkSurface que a referencia foi destruída (ou se ela
+/// nunca foi aplicada). No host é no-op.
+fn release_window(window: usize) {
+    if window == 0 {
+        return;
+    }
+    #[cfg(target_os = "android")]
+    {
+        unsafe extern "C" {
+            fn ANativeWindow_release(window: *mut core::ffi::c_void);
+        }
+        // SAFETY: referência adquirida por ANativeWindow_fromSurface,
+        // liberada uma única vez pelo dono (thread do emulador ou o
+        // enfileiramento que a substituiu antes de aplicar).
+        unsafe { ANativeWindow_release(window as *mut core::ffi::c_void) };
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = window;
+}
+
+/// Enfileira uma nova janela (ou 0 = superfície destruída) para o
+/// loop aplicar entre fatias. Uma pendente substituída antes de
+/// aplicar é liberada aqui — ela nunca virou VkSurface.
+fn queue_window(window: usize) {
+    let old = STATE
+        .pending_window
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(window);
+    if let Some(old) = old {
+        if old != window {
+            release_window(old);
+        }
+    }
+}
+
+/// Aplica a janela pendente (thread do emulador, entre fatias):
+/// recria/destaca a VkSurface e SÓ ENTÃO libera a janela antiga.
+fn apply_pending_window(machine: &mut emu_core::Machine) {
+    let pending = STATE
+        .pending_window
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let Some(new_window) = pending else { return };
+    let old_window = *STATE.window.lock().unwrap_or_else(|e| e.into_inner());
+    if new_window == old_window {
+        // Mesma janela re-anunciada: a referência nova é excedente.
+        if new_window != 0 {
+            release_window(new_window);
+        }
+        return;
+    }
+    let result = match machine.gpu.as_mut() {
+        Some(gpu) => {
+            if new_window == 0 {
+                gpu.detach_surface()
+            } else {
+                gpu.recreate_surface(new_window)
+            }
+        }
+        None => Ok(()),
+    };
+    match result {
+        Ok(()) => {
+            *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = new_window;
+            release_window(old_window);
+        }
+        Err(e) => {
+            // Falha: mantém a janela antiga aplicada; a nova (que
+            // nunca virou VkSurface) é liberada.
+            set_last_error(format!("superfície: {e}"));
+            release_window(new_window);
+        }
+    }
+}
+
+/// Executa save/load/trim enfileirados (thread do emulador, entre
+/// fatias e durante a pausa — nunca no meio de um handler HLE).
+fn apply_pending_requests(machine: &mut emu_core::Machine) {
+    let trim = STATE.trim_level.swap(-1, Ordering::SeqCst);
+    if trim >= 0 {
+        machine.trim_memory(trim);
+    }
+    let request = STATE
+        .save_request
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some((is_save, path)) = request {
+        let result = if is_save {
+            machine.save_state_to(std::path::Path::new(&path))
+        } else {
+            machine.load_state_from(std::path::Path::new(&path))
+        };
+        let status = match result {
+            Ok(()) => format!(
+                "{} ok: {path}",
+                if is_save { "save" } else { "load" }
+            ),
+            Err(e) => {
+                let msg = format!(
+                    "{} falhou ({path}): {e}",
+                    if is_save { "save" } else { "load" }
+                );
+                set_last_error(msg.clone());
+                msg
+            }
+        };
+        *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,7 +1148,26 @@ fn native_start_inner(
         .map(|s| s.into())
         .unwrap_or_default();
     let window = window_from_surface(&mut env, &surface);
-    *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = window;
+    // Sessão anterior já terminou (a thread dela soltou a GPU antes
+    // de sair): qualquer janela restante é referência órfã — libera
+    // antes de adotar a nova (ACHADO-046).
+    let old_applied = std::mem::replace(
+        &mut *STATE.window.lock().unwrap_or_else(|e| e.into_inner()),
+        window,
+    );
+    if old_applied != window {
+        release_window(old_applied);
+    }
+    if let Some(pending) = STATE
+        .pending_window
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        if pending != window {
+            release_window(pending);
+        }
+    }
     STATE.fps_limit.store(fps, Ordering::SeqCst);
     STATE.width.store(width.max(0), Ordering::SeqCst);
     STATE.height.store(height.max(0), Ordering::SeqCst);
@@ -1190,6 +1346,26 @@ fn Java_com_mdgemu_NativeBridge_nativeSetIsoWorkDir_inner(
 /// Roda o PE indicado com o `Machine` (mesmo caminho do `emu run`).
 /// `exe` pode ser um `.exe` ou um `.iso` (montado, sem extrair).
 fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
+    let ok = run_game_inner(exe, width, height, window);
+    // A Machine (e a VkSurface) já morreu com o inner: agora é seguro
+    // liberar as referências de ANativeWindow (ACHADO-046).
+    let applied = std::mem::replace(
+        &mut *STATE.window.lock().unwrap_or_else(|e| e.into_inner()),
+        0,
+    );
+    release_window(applied);
+    if let Some(pending) = STATE
+        .pending_window
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        release_window(pending);
+    }
+    ok
+}
+
+fn run_game_inner(exe: &str, width: u32, height: u32, window: usize) -> bool {
     // Se é imagem de disco (`.iso`/`.cue`/`.bin`), monta o disco,
     // localiza o `.exe` dentro dele e lê os bytes do exe do disco.
     // Sem exe de jogo no disco, roda o instalador (`setup_exe`) —
@@ -1395,13 +1571,28 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     // O limitador abaixo controla a taxa do LAÇO de emulação (uma fatia =
     // um orçamento de 5M instruções), não a apresentação de vídeo — o backend
     // Android de GPU ainda não apresenta quadros. O rótulo da UI é explícito.
+    let mut was_paused = false;
     loop {
         if !STATE.running.load(Ordering::SeqCst) {
             return true;
         }
+        // Lifecycle/savestate entre fatias (ACHADO-045/046): janela
+        // nova/destacada, trim e save/load nunca no meio de handler.
+        apply_pending_window(&mut machine);
+        apply_pending_requests(&mut machine);
         if STATE.paused.load(Ordering::SeqCst) {
+            if !was_paused {
+                // Congela o instante guest: o tempo de pausa não
+                // entra no relógio do jogo.
+                machine.pause_wallclock();
+                was_paused = true;
+            }
             std::thread::sleep(Duration::from_millis(10));
             continue;
+        }
+        if was_paused || STATE.resume_reanchor.swap(false, Ordering::SeqCst) {
+            machine.reanchor_wallclock();
+            was_paused = false;
         }
         let slice_started = Instant::now();
         match machine.run(5_000_000) {
@@ -1481,7 +1672,10 @@ fn Java_com_mdgemu_NativeBridge_nativeStop_inner(_env: JNIEnv, _this: JClass) {
     STATE.running.store(false, Ordering::SeqCst);
     // Libera o sink de áudio (fecha o stream AAudio no Android).
     uninstall_audio_sink();
-    *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+    // A janela NÃO é zerada aqui: quem libera a referência é a
+    // thread do emulador ao sair do loop, depois de dropar a
+    // Machine/VkSurface (ACHADO-046). Zerar aqui vazaria a
+    // referência e poderia liberar com a VkSurface viva.
     emu_input::reset_all();
 }
 
@@ -1512,7 +1706,9 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeResume(_env: JNIEnv, _
 }
 
 fn Java_com_mdgemu_NativeBridge_nativeResume_inner(_env: JNIEnv, _this: JClass) {
-    STATE.paused.store(false, Ordering::SeqCst);
+    if STATE.paused.swap(false, Ordering::SeqCst) {
+        STATE.resume_reanchor.store(true, Ordering::SeqCst);
+    }
     #[cfg(target_os = "android")]
     aaudio::resume();
 }
@@ -1757,7 +1953,9 @@ fn Java_com_mdgemu_NativeBridge_nativeSurfaceChanged_inner(
     _height: jint,
 ) {
     let window = window_from_surface(&mut env, &surface);
-    *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = window;
+    // Só enfileira: quem recria a VkSurface e libera a janela antiga
+    // é a thread do emulador entre fatias (ACHADO-046).
+    queue_window(window);
 }
 
 /// `nativeSurfaceDestroyed()`.
@@ -1772,7 +1970,91 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSurfaceDestroyed(
 }
 
 fn Java_com_mdgemu_NativeBridge_nativeSurfaceDestroyed_inner(_env: JNIEnv, _this: JClass) {
-    *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+    queue_window(0);
+}
+
+/// `nativeSaveState(path) -> boolean`: enfileira o save (ACHADO-045);
+/// o loop executa entre fatias. `false` se não há jogo rodando.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSaveState(
+    mut env: JNIEnv,
+    _this: JClass,
+    path: JString,
+) -> jboolean {
+    match guarded("nativeSaveState", || {
+        let path: String = env
+            .get_string(&path)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        queue_save_request(true, path)
+    }) {
+        Some(true) => JNI_TRUE,
+        _ => JNI_FALSE,
+    }
+}
+
+/// `nativeLoadState(path) -> boolean`: enfileira o load (ACHADO-045).
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeLoadState(
+    mut env: JNIEnv,
+    _this: JClass,
+    path: JString,
+) -> jboolean {
+    match guarded("nativeLoadState", || {
+        let path: String = env
+            .get_string(&path)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        queue_save_request(false, path)
+    }) {
+        Some(true) => JNI_TRUE,
+        _ => JNI_FALSE,
+    }
+}
+
+fn queue_save_request(is_save: bool, path: String) -> bool {
+    if !STATE.running.load(Ordering::SeqCst) || path.is_empty() {
+        return false;
+    }
+    *STATE.save_request.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((is_save, path));
+    *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some("pendente".to_string());
+    true
+}
+
+/// `nativeSaveStateStatus() -> String`: último resultado de save/load.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSaveStateStatus(
+    env: JNIEnv,
+    _this: JClass,
+) -> jni::sys::jstring {
+    let status = guarded("nativeSaveStateStatus", || {
+        STATE
+            .save_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default()
+    })
+    .unwrap_or_default();
+    match env.new_string(status) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// `nativeTrimMemory(level)`: enfileira o trim (ACHADO-046); o loop
+/// aplica entre fatias.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeTrimMemory(
+    _env: JNIEnv,
+    _this: JClass,
+    level: jint,
+) {
+    let _ = guarded("nativeTrimMemory", || {
+        STATE.trim_level.store(level.max(0), Ordering::SeqCst);
+    });
 }
 
 /// `nativeSetFpsLimit(fps)`.

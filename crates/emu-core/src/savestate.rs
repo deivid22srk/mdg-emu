@@ -239,11 +239,23 @@ impl Machine {
     /// jogo. Sem efeito no modo determinístico. Também zera a
     /// dilatação anti-espiral e o ritmo de Present (deadlines velhas
     /// disparariam em cascata ao retomar).
+    /// Congela o instante guest no início da pausa (ACHADO-046).
+    /// Chamado quando o loop entra em pausa; sem ele, o resume não
+    /// saberia em que instante o jogo parou.
+    pub fn pause_wallclock(&mut self) {
+        if self.wallclock && self.wall_paused_at.is_none() {
+            self.wall_paused_at = Some(self.now_micros());
+        }
+    }
+
     pub fn reanchor_wallclock(&mut self) {
         if !self.wallclock {
+            self.wall_paused_at = None;
             return;
         }
-        let now = self.now_micros();
+        // Retoma do instante congelado na pausa; sem pausa registrada
+        // (ex.: foco perdido sem passar pelo loop), reancora no agora.
+        let now = self.wall_paused_at.take().unwrap_or_else(|| self.now_micros());
         self.wall_anchor = Some((std::time::Instant::now(), now));
         self.antispiral_anchor_micros = None;
         self.antispiral_lag_micros = 0;
@@ -459,6 +471,7 @@ impl Machine {
             self.wall_anchor = None;
             self.clock_micros = self.clock_micros.max(s.now_micros);
         }
+        self.wall_paused_at = None;
     }
 
     // --- 4. Threads ------------------------------------------------------

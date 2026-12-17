@@ -98,6 +98,20 @@ object NativeBridge {
 
     external fun nativeSurfaceDestroyed()
 
+    // --- Save states / lifecycle (Fase 5) ------------------------------------
+
+    /** Enfileira o save do estado p/ [path]; o loop executa entre fatias. */
+    external fun nativeSaveState(path: String): Boolean
+
+    /** Enfileira o load do estado de [path]; o loop executa entre fatias. */
+    external fun nativeLoadState(path: String): Boolean
+
+    /** Último resultado de save/load ("pendente", "save ok: ...", erro). */
+    external fun nativeSaveStateStatus(): String
+
+    /** Pressão de memória (onTrimMemory): o loop solta caches entre fatias. */
+    external fun nativeTrimMemory(level: Int)
+
     // --- Configurações -------------------------------------------------------
 
     external fun nativeSetFpsLimit(fps: Int)

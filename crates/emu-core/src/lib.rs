@@ -2867,6 +2867,10 @@ pub struct Machine {
     /// `now_micros` = base + decorrido: monotônico e contínuo na troca
     /// de modo (sem salto de tempo para o guest). `Some` sse `wallclock`.
     wall_anchor: Option<(std::time::Instant, u64)>,
+    /// Instante guest congelado no início da pausa (ACHADO-046):
+    /// `pause_wallclock` grava, `reanchor_wallclock` retoma dele —
+    /// sem isto a reancoragem no resume usaria o relógio já saltado.
+    wall_paused_at: Option<u64>,
     /// Ritmo do Present no modo parede (micros entre presents; 0 = sem
     /// ritmo, o padrão). O swapchain é MAILBOX (não ritma o produtor):
     /// jogo de passo fixo por frame apresentaria acima do refresh
@@ -4080,6 +4084,7 @@ impl Machine {
             tls: Vec::new(),
             clock_micros: 0,
             wallclock,
+            wall_paused_at: None,
             wall_anchor: if wallclock {
                 Some((std::time::Instant::now(), 0))
             } else {
