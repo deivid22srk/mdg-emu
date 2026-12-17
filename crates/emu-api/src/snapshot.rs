@@ -33,4 +33,9 @@ pub trait SnapshotReader {
     fn read_u32(&mut self) -> EmuResult<u32>;
     fn read_u64(&mut self) -> EmuResult<u64>;
     fn read_bytes(&mut self, len: usize) -> EmuResult<Vec<u8>>;
+    /// Avança `len` bytes sem materializar (pré-validação de payload
+    /// grande, ex.: páginas da arena no savestate transacional).
+    fn skip_bytes(&mut self, len: usize) -> EmuResult<()> {
+        self.read_bytes(len).map(|_| ())
+    }
 }

@@ -17,6 +17,7 @@ import com.mdgemu.data.LogStore
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.toPixelSize
 import java.util.concurrent.atomic.AtomicBoolean
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Estado visível da sessão de jogo. Vive fora da composição. */
@@ -66,6 +67,14 @@ class GameSession(private val appContext: android.content.Context) {
     var activeGame: GameEntry? by mutableStateOf(null)
         private set
 
+    /** Feedback visível do último save/load (drawer); null = nenhum. */
+    var saveFeedback: String? by mutableStateOf(null)
+        private set
+
+    /** O [saveFeedback] é um erro (cor de erro no drawer). */
+    var saveFeedbackError: Boolean by mutableStateOf(false)
+        private set
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val generation = AtomicInteger(0)
     private val startRunnable = Runnable { maybeStartNow() }
@@ -83,6 +92,7 @@ class GameSession(private val appContext: android.content.Context) {
     private val audioDrainRunning = AtomicBoolean(false)
     private val audioPaused = AtomicBoolean(false)
     private var audioStatusLogged = false
+    private var lastSaveStatus = ""
 
     private var launchGame: GameEntry? = null
     private var launchSettings: EffectiveSettings? = null
@@ -100,7 +110,18 @@ class GameSession(private val appContext: android.content.Context) {
             )
             return
         }
-        stopInternal(notifyNative = false)
+        stopInternal()
+        if (thread?.isAlive == true) {
+            // Sobreposição de threads (ACHADO-046): a sessão anterior
+            // ainda não morreu — iniciar outra por cima corromperia o
+            // estado global do núcleo. Recusa com erro visível.
+            state = GameRuntimeState.Error(
+                GameErrorKind.START_FAILED,
+                "sessão anterior ainda encerrando",
+            )
+            LogStore.log("game", "prepare recusado: thread anterior viva")
+            return
+        }
         activeGame = game
         launchGame = game
         launchSettings = settings
@@ -144,9 +165,63 @@ class GameSession(private val appContext: android.content.Context) {
         }
     }
 
+    /** Arquivo do slot 1 do jogo ativo em filesDir/saves/. */
+    private fun saveStateFile(): File? {
+        val game = activeGame ?: return null
+        val safeKey = game.key.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dir = File(appContext.filesDir, "saves")
+        dir.mkdirs()
+        return File(dir, "$safeKey-slot1.mgst")
+    }
+
+    /** Salva o estado (slot 1); o núcleo executa entre fatias. */
+    fun saveState() {
+        val file = saveStateFile() ?: return
+        val queued = runCatching {
+            NativeBridge.nativeSaveState(file.absolutePath)
+        }.getOrDefault(false)
+        saveFeedback = appContext.getString(
+            if (queued) R.string.drawer_save_pending else R.string.drawer_save_refused,
+        )
+        saveFeedbackError = !queued
+        LogStore.log("game", "save state ${if (queued) "enfileirado" else "recusado"}: ${file.name}")
+    }
+
+    /** Carrega o estado (slot 1); o núcleo executa entre fatias. */
+    fun loadState() {
+        val file = saveStateFile() ?: return
+        if (!file.isFile) {
+            saveFeedback = appContext.getString(R.string.drawer_load_missing)
+            saveFeedbackError = true
+            LogStore.log("game", "load state: sem arquivo ${file.name}")
+            return
+        }
+        val queued = runCatching {
+            NativeBridge.nativeLoadState(file.absolutePath)
+        }.getOrDefault(false)
+        saveFeedback = appContext.getString(
+            if (queued) R.string.drawer_load_pending else R.string.drawer_save_refused,
+        )
+        saveFeedbackError = !queued
+        LogStore.log("game", "load state ${if (queued) "enfileirado" else "recusado"}: ${file.name}")
+    }
+
+    /**
+     * Pressão de memória (ACHADO-046): repassa ao núcleo (solta
+     * caches entre fatias) e, no nível crítico, pausa o jogo.
+     */
+    fun onTrimMemory(level: Int) {
+        LogStore.log("game", "onTrimMemory level=$level")
+        runCatching { NativeBridge.nativeTrimMemory(level) }
+        // TRIM_MEMORY_RUNNING_CRITICAL = 15.
+        if (level >= 15 && state is GameRuntimeState.Running) {
+            pause()
+        }
+    }
+
     /** Encerra a sessão e volta a Idle. Seguro para chamar várias vezes. */
     fun stop() {
-        stopInternal(notifyNative = true)
+        stopInternal()
         activeGame = null
         state = GameRuntimeState.Idle
     }
@@ -255,6 +330,25 @@ class GameSession(private val appContext: android.content.Context) {
         // celular. O `readback` logado no início da sessão é anterior ao probe
         // e sempre mostra `effective=interpreter`; esta linha é a autoridade
         // sobre o JIT (o `eprintln` do Rust não chega ao logcat).
+        val saveStatus = runCatching { NativeBridge.nativeSaveStateStatus() }.getOrDefault("")
+        if (saveStatus.isNotBlank() && saveStatus != "pendente" && saveStatus != lastSaveStatus) {
+            lastSaveStatus = saveStatus
+            LogStore.log("native", saveStatus)
+            // Feedback visível no drawer (antes só ia p/ o log): o
+            // status do núcleo é "save|load ok: ..." / "... falhou".
+            val failed = saveStatus.contains("falhou") ||
+                saveStatus.startsWith("cancelado")
+            saveFeedback = appContext.getString(
+                when {
+                    saveStatus.startsWith("save ok") -> R.string.drawer_save_done
+                    saveStatus.startsWith("load ok") -> R.string.drawer_load_done
+                    saveStatus.startsWith("save") -> R.string.drawer_save_failed
+                    saveStatus.startsWith("load") -> R.string.drawer_load_failed
+                    else -> R.string.drawer_save_failed
+                },
+            )
+            saveFeedbackError = failed
+        }
         if (!jitStatusLogged) {
             val jit = runCatching { NativeBridge.nativeJitStatus() }.getOrDefault("")
             if (jit.isNotBlank()) {
@@ -264,23 +358,36 @@ class GameSession(private val appContext: android.content.Context) {
         }
     }
 
-    private fun stopInternal(notifyNative: Boolean) {
+    private fun stopInternal() {
         generation.incrementAndGet()
         mainHandler.removeCallbacks(startRunnable)
+        // Teto TOTAL de join na thread principal: antes eram até
+        // ~5 s por thread (áudio + emulador = ~10 s na UI = ANR).
+        // Agora as duas dividem um orçamento só; thread que não
+        // morreu mantém a referência e bloqueia o próximo start
+        // (sem sobreposição), como antes.
+        val deadline = SystemClock.elapsedRealtime() + STOP_JOIN_BUDGET_MS
         // Para o dreno de áudio antes do núcleo (o `nativeStop` do Rust
         // fecha o stream; o dreno não deve mais ler depois disso).
+        // Interrupt acorda os sleeps do dreno (até 1 s no retry).
         audioDrainRunning.set(false)
-        audioDrainThread?.join(1_500)
-        audioDrainThread = null
+        audioDrainThread?.interrupt()
+        joinSliced(audioDrainThread, minOf(deadline, SystemClock.elapsedRealtime() + 300))
+        if (audioDrainThread?.isAlive != true) audioDrainThread = null
         audioPaused.set(false)
         val wasActive = state is GameRuntimeState.Running ||
             state is GameRuntimeState.Paused ||
             state is GameRuntimeState.Preparing
-        if (wasActive && notifyNative) {
+        // SEMPRE avisa o núcleo quando havia sessão (ACHADO-046): o
+        // prepare antigo passava notifyNative=false e a thread velha
+        // seguia rodando por cima da nova.
+        if (wasActive || thread?.isAlive == true) {
             runCatching { NativeBridge.nativeStop() }
         }
-        thread?.join(1_500)
-        thread = null
+        joinSliced(thread, deadline)
+        // Só solta a referência se morreu; viva, ela bloqueia o
+        // próximo prepare/maybeStartNow (sem sobreposição).
+        if (thread?.isAlive != true) thread = null
         launchGame = null
         launchSettings = null
         fpsEstimator.reset()
@@ -306,6 +413,23 @@ class GameSession(private val appContext: android.content.Context) {
     }
 
     /**
+     * Join em fatias de 100 ms até [deadlineMs] (elapsedRealtime);
+     * devolve sem matar a thread. O chamador divide um orçamento
+     * total entre as threads (ver [stopInternal]).
+     */
+    private fun joinSliced(t: Thread?, deadlineMs: Long) {
+        if (t == null) return
+        while (t.isAlive) {
+            val remaining = deadlineMs - SystemClock.elapsedRealtime()
+            if (remaining <= 0) break
+            t.join(minOf(100L, remaining))
+        }
+        if (t.isAlive) {
+            LogStore.log("game", "thread ${t.name} ainda viva após join")
+        }
+    }
+
+    /**
      * Agenda o início com um atraso curto. Ao entrar no jogo a Activity muda
      * para paisagem; a primeira Surface pode ter o tamanho antigo (retrato).
      * Esperar o próximo `surfaceChanged` evita iniciar com resolução errada.
@@ -322,7 +446,8 @@ class GameSession(private val appContext: android.content.Context) {
         val game = launchGame ?: return
         val settings = launchSettings ?: return
         val currentSurface = surface ?: return
-        if (thread != null) return
+        if (thread?.isAlive == true) return
+        thread = null
 
         val config = settings.resolution.toPixelSize(
             surfaceWidth.coerceAtLeast(1),
@@ -441,7 +566,8 @@ class GameSession(private val appContext: android.content.Context) {
      * junto).
      */
     private fun startAudioDrain() {
-        if (audioDrainThread != null) return
+        if (audioDrainThread?.isAlive == true) return
+        audioDrainThread = null
         audioDrainRunning.set(true)
         audioDrainThread = Thread({
             var audioTrack: AudioTrack? = null
@@ -529,6 +655,8 @@ class GameSession(private val appContext: android.content.Context) {
 
     private companion object {
         const val START_DELAY_MS = 350L
+        /** Orçamento total de join no stop (UI; longe do ANR de 5 s). */
+        const val STOP_JOIN_BUDGET_MS = 1_500L
         /** Amostras (i16 estéreo intercalado) por `nativeAudioRead`. */
         const val PULL_CHUNK_SAMPLES = 2048
     }

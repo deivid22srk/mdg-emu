@@ -142,6 +142,16 @@
     <string name="drawer_open_menu">Abrir menu do jogo</string>
     <string name="drawer_category_game">Jogo</string>
     <string name="drawer_restart_game">Reiniciar</string>
+    <string name="drawer_save_state">Salvar estado</string>
+    <string name="drawer_load_state">Carregar estado</string>
+    <string name="drawer_save_pending">Salvando estado…</string>
+    <string name="drawer_load_pending">Carregando estado…</string>
+    <string name="drawer_save_done">Estado salvo</string>
+    <string name="drawer_load_done">Estado carregado</string>
+    <string name="drawer_save_failed">Falha ao salvar estado</string>
+    <string name="drawer_load_failed">Falha ao carregar estado</string>
+    <string name="drawer_load_missing">Nenhum estado salvo ainda</string>
+    <string name="drawer_save_refused">Não foi possível enfileirar (jogo parado?)</string>
     <string name="drawer_category_performance">Desempenho</string>
     <string name="drawer_category_controls">Controles</string>
     <string name="drawer_category_video">Vídeo</string>
@@ -420,11 +430,12 @@
 
     <!-- Estados salvos -->
     <string name="saves_title">Estados salvos</string>
-    <string name="saves_unavailable_title">Ainda não disponível neste núcleo</string>
-    <string name="saves_unavailable_short">Indisponível</string>
-    <string name="saves_unavailable_body">O crate emu-state é um esqueleto e o Machine ainda não serializa. Não existe botão de salvar que funcione hoje.</string>
-    <string name="saves_why_title">Por que não tem um botão?</string>
-    <string name="saves_why_body">Um botão que finge salvar seria pior do que a ausência. Quando o núcleo expuser snapshots, esta tela ganha a lista de estados e as ações de importar/exportar.</string>
+    <string name="saves_empty_title">Nenhum estado salvo ainda</string>
+    <string name="saves_available_short">Slot 1</string>
+    <string name="saves_available_body">Salvar e carregar pelo menu do jogo (slot 1).</string>
+    <string name="saves_empty_body">Durante o jogo, abra o menu e toque em Salvar estado. Os arquivos aparecem aqui.</string>
+    <string name="saves_why_title">Como funciona?</string>
+    <string name="saves_why_body">O estado guarda memória, CPU, relógio, threads, arquivos abertos, vídeo e áudio. Carregar é pelo menu do jogo, com o jogo aberto.</string>
 
     <!-- Jogo / overlay -->
     <string name="game_preparing">Preparando o jogo</string>

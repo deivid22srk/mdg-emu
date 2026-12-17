@@ -135,6 +135,46 @@ impl ThunkTable {
         })
     }
 
+    /// Entradas `(addr, dll, func)` ordenadas por endereço (savestate:
+    /// os endereços são referenciados pela IAT/vtables na memória do
+    /// guest, então o load restaura exatamente os mesmos).
+    pub fn entries(&self) -> Vec<(Address, String, String)> {
+        let mut v: Vec<(Address, String, String)> = self
+            .map
+            .iter()
+            .map(|(a, (d, f, _))| (*a, d.to_string(), f.to_string()))
+            .collect();
+        v.sort_by_key(|(a, _, _)| *a);
+        v
+    }
+
+    /// Restaura a tabela a partir de [`Self::entries`] (savestate).
+    /// O índice denso só vale se os endereços forem a sequência exata
+    /// a partir de `THUNK_BASE`; senão cai p/ o mapa (mesma semântica).
+    pub fn restore(&mut self, entries: Vec<(Address, String, String)>) {
+        self.map.clear();
+        self.slots.clear();
+        let dense = entries.iter().enumerate().all(|(i, (addr, _, _))| {
+            *addr == THUNK_BASE + 16 * i as u32
+        });
+        self.dense = dense;
+        self.next = entries
+            .last()
+            .map(|(addr, _, _)| addr.wrapping_add(16))
+            .unwrap_or(THUNK_BASE);
+        if self.next >= THUNK_END {
+            self.next = THUNK_BASE;
+            self.dense = false;
+        }
+        for (addr, dll, func) in entries {
+            let pair: ThunkEntry = (Rc::from(dll.as_str()), Rc::from(func.as_str()), None);
+            if self.dense {
+                self.slots.push(pair.clone());
+            }
+            self.map.insert(addr, pair);
+        }
+    }
+
     /// Quantos thunks registrados.
     pub fn len(&self) -> usize {
         self.map.len()

@@ -76,6 +76,17 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        viewModel.gameSession.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        // Equivale ao nível crítico de trim.
+        viewModel.gameSession.onTrimMemory(15)
+    }
+
     override fun onDestroy() {
         inputManager.unregisterInputDeviceListener(deviceListener)
         if (isFinishing) {

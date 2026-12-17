@@ -460,8 +460,8 @@ private fun DetailsBody(
         SettingsDivider()
         ValueRow(
             title = stringResource(R.string.game_save_states),
-            value = stringResource(R.string.saves_unavailable_short),
-            summary = stringResource(R.string.saves_unavailable_body),
+            value = stringResource(R.string.saves_available_short),
+            summary = stringResource(R.string.saves_available_body),
             leadingContent = { Icon(Icons.Filled.Save, contentDescription = null) },
             onClick = onOpenSaves,
         )

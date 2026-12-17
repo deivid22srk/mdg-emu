@@ -515,3 +515,71 @@ pub fn f80_to_f64(mant: u64, exp_sign: u16) -> f64 {
     };
     f64::from_bits(sign_bits | n)
 }
+
+/// Savestate (ACHADO-045): pilha x87 física + tags + control/status.
+/// Os valores são `f64` (representação interna) gravados por bits —
+/// round-trip exato, sem passar pelo formato de 80 bits do guest.
+impl emu_api::snapshot::Snapshot for Fpu {
+    fn snapshot_version(&self) -> u32 {
+        1
+    }
+
+    fn save(
+        &self,
+        w: &mut dyn emu_api::snapshot::SnapshotWriter,
+    ) -> emu_api::EmuResult<()> {
+        w.write_u8(self.top)?;
+        w.write_u16(self.control)?;
+        w.write_u16(self.status)?;
+        w.write_u32(self.data_ptr)?;
+        w.write_u32(self.ip)?;
+        w.write_u16(self.opcode)?;
+        for v in &self.regs {
+            w.write_u64(v.to_bits())?;
+        }
+        let mut tags = 0u8;
+        for (i, empty) in self.tags.iter().enumerate() {
+            if *empty {
+                tags |= 1 << i;
+            }
+        }
+        w.write_u8(tags)
+    }
+
+    fn load(
+        &mut self,
+        r: &mut dyn emu_api::snapshot::SnapshotReader,
+    ) -> emu_api::EmuResult<()> {
+        let top = r.read_u8()?;
+        if top > 7 {
+            return Err(emu_api::EmuError::Io(format!(
+                "savestate: x87 top inválido: {top}"
+            )));
+        }
+        let control = r.read_u16()?;
+        let status = r.read_u16()?;
+        let data_ptr = r.read_u32()?;
+        let ip = r.read_u32()?;
+        let opcode = r.read_u16()?;
+        let mut regs = [0f64; 8];
+        for v in &mut regs {
+            *v = f64::from_bits(r.read_u64()?);
+        }
+        let tags_byte = r.read_u8()?;
+        let mut tags = [false; 8];
+        for (i, t) in tags.iter_mut().enumerate() {
+            *t = tags_byte & (1 << i) != 0;
+        }
+        *self = Fpu {
+            regs,
+            top,
+            tags,
+            control,
+            status,
+            data_ptr,
+            ip,
+            opcode,
+        };
+        Ok(())
+    }
+}

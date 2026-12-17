@@ -134,6 +134,16 @@
     <string name="drawer_open_menu">Open game menu</string>
     <string name="drawer_category_game">Game</string>
     <string name="drawer_restart_game">Restart</string>
+    <string name="drawer_save_state">Save state</string>
+    <string name="drawer_load_state">Load state</string>
+    <string name="drawer_save_pending">Saving state…</string>
+    <string name="drawer_load_pending">Loading state…</string>
+    <string name="drawer_save_done">State saved</string>
+    <string name="drawer_load_done">State loaded</string>
+    <string name="drawer_save_failed">Failed to save state</string>
+    <string name="drawer_load_failed">Failed to load state</string>
+    <string name="drawer_load_missing">No saved state yet</string>
+    <string name="drawer_save_refused">Could not queue (game not running?)</string>
     <string name="drawer_category_performance">Performance</string>
     <string name="drawer_category_controls">Controls</string>
     <string name="drawer_category_video">Video</string>
@@ -406,11 +416,12 @@
     <string name="profiles_mode_keyboard_as_gamepad">Keyboard→Pad</string>
 
     <string name="saves_title">Save states</string>
-    <string name="saves_unavailable_title">Not available in this core yet</string>
-    <string name="saves_unavailable_short">Unavailable</string>
-    <string name="saves_unavailable_body">The emu-state crate is a skeleton and Machine does not serialize yet. There is no save button that works today.</string>
-    <string name="saves_why_title">Why is there no button?</string>
-    <string name="saves_why_body">A button pretending to save would be worse than none. When the core exposes snapshots, this screen gets the state list and import/export actions.</string>
+    <string name="saves_empty_title">No save states yet</string>
+    <string name="saves_available_short">Slot 1</string>
+    <string name="saves_available_body">Save and load from the in-game menu (slot 1).</string>
+    <string name="saves_empty_body">In game, open the menu and tap Save state. Files show up here.</string>
+    <string name="saves_why_title">How does it work?</string>
+    <string name="saves_why_body">A state stores memory, CPU, clock, threads, open files, video and audio. Loading happens from the in-game menu, with the game open.</string>
 
     <string name="game_preparing">Preparing the game</string>
     <string name="game_preparing_body">Handing the surface to the native core and applying the configuration.</string>

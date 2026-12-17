@@ -477,4 +477,314 @@ mod tests {
         arena.read(0x2000, &mut out3).unwrap();
         assert_eq!(out3, [9, 9, 9]);
     }
+
+    /// Writer/reader mínimos p/ o snapshot da arena.
+    struct VecWriter(Vec<u8>);
+    impl emu_api::snapshot::SnapshotWriter for VecWriter {
+        fn write_u8(&mut self, v: u8) -> EmuResult<()> {
+            self.0.push(v);
+            Ok(())
+        }
+        fn write_u16(&mut self, v: u16) -> EmuResult<()> {
+            self.0.extend_from_slice(&v.to_le_bytes());
+            Ok(())
+        }
+        fn write_u32(&mut self, v: u32) -> EmuResult<()> {
+            self.0.extend_from_slice(&v.to_le_bytes());
+            Ok(())
+        }
+        fn write_u64(&mut self, v: u64) -> EmuResult<()> {
+            self.0.extend_from_slice(&v.to_le_bytes());
+            Ok(())
+        }
+        fn write_bytes(&mut self, v: &[u8]) -> EmuResult<()> {
+            self.0.extend_from_slice(v);
+            Ok(())
+        }
+    }
+    struct SliceReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+    impl emu_api::snapshot::SnapshotReader for SliceReader<'_> {
+        fn read_u8(&mut self) -> EmuResult<u8> {
+            let v = *self
+                .data
+                .get(self.pos)
+                .ok_or_else(|| EmuError::Io("truncado".into()))?;
+            self.pos += 1;
+            Ok(v)
+        }
+        fn read_u16(&mut self) -> EmuResult<u16> {
+            Ok(u16::from_le_bytes(self.read_bytes(2)?.try_into().unwrap()))
+        }
+        fn read_u32(&mut self) -> EmuResult<u32> {
+            Ok(u32::from_le_bytes(self.read_bytes(4)?.try_into().unwrap()))
+        }
+        fn read_u64(&mut self) -> EmuResult<u64> {
+            Ok(u64::from_le_bytes(self.read_bytes(8)?.try_into().unwrap()))
+        }
+        fn read_bytes(&mut self, len: usize) -> EmuResult<Vec<u8>> {
+            let end = self.pos + len;
+            let v = self
+                .data
+                .get(self.pos..end)
+                .ok_or_else(|| EmuError::Io("truncado".into()))?
+                .to_vec();
+            self.pos = end;
+            Ok(v)
+        }
+    }
+
+    #[test]
+    fn snapshot_pagina_sem_read_zera_no_load() {
+        use emu_api::snapshot::Snapshot;
+        let mut arena = GuestArena::reserve().unwrap();
+        arena
+            .map_region(0x1000, 4096, perms::READ | perms::WRITE)
+            .unwrap();
+        arena.write(0x1000, &[0xAB; 4096]).unwrap();
+        // Sem READ o save grava só o mapa (tipo 2).
+        arena.map_region(0x1000, 4096, perms::WRITE).unwrap();
+        let mut w = VecWriter(Vec::new());
+        arena.save(&mut w).unwrap();
+        // Trajetória descartada suja a página.
+        arena
+            .map_region(0x1000, 4096, perms::READ | perms::WRITE)
+            .unwrap();
+        arena.write(0x1000, &[0xCD; 4096]).unwrap();
+        // Pré-validação aceita o payload bom e recusa kind inválido.
+        let mut r = SliceReader { data: &w.0, pos: 0 };
+        GuestArena::validate_snapshot(&mut r).unwrap();
+        assert_eq!(r.pos, w.0.len());
+        let mut bad = w.0.clone();
+        bad[13] = 9; // kind da 1ª página
+        let mut r = SliceReader { data: &bad, pos: 0 };
+        assert!(GuestArena::validate_snapshot(&mut r).is_err());
+        // Load: página volta sem READ e ZERADA (não com 0xCD).
+        let mut r = SliceReader { data: &w.0, pos: 0 };
+        arena.load(&mut r).unwrap();
+        arena.map_region(0x1000, 4096, perms::READ).unwrap();
+        let mut out = [0xFFu8; 4096];
+        arena.read(0x1000, &mut out).unwrap();
+        assert!(out.iter().all(|b| *b == 0), "página sem READ zerada");
+    }
+}
+
+/// Savestate (ACHADO-045): páginas mapeadas esparsas — nunca a arena
+/// de 4 GB inteira. Por página: índice, permissões, época de escrita
+/// (o JIT valida blocos por ela; restaurá-la evita invalidação em
+/// massa e mantém a semântica SMC) e conteúdo, com elisão de página
+/// zerada. Página mapeada sem READ (só EXEC/WRITE) grava só o mapa:
+/// o conteúdo não é legível pelo host — na prática as páginas de
+/// código são R-X e entram com conteúdo.
+
+/// Uma página decodificada do snapshot da arena.
+struct SnapshotPage {
+    idx: u32,
+    perm: u8,
+    epoch: u32,
+    /// `None` = página sem READ no save (conteúdo não gravado;
+    /// o load zera a página).
+    content: Option<Vec<u8>>,
+}
+
+/// Decodifica/valida o payload da arena sem tocar em nenhuma arena.
+/// Com `keep_content=false` só valida a estrutura (contagem, ordem,
+/// permissões, tipos, limites) pulando os bytes de conteúdo — é a
+/// pré-validação transacional do savestate: payload adulterado com
+/// CRC recalculado falha aqui, antes de qualquer apply.
+fn parse_snapshot_pages(
+    r: &mut dyn emu_api::snapshot::SnapshotReader,
+    max_pages: usize,
+    keep_content: bool,
+) -> EmuResult<Vec<SnapshotPage>> {
+    let count = r.read_u32()?;
+    if count as usize > max_pages {
+        return Err(EmuError::Io(format!("savestate: páginas demais: {count}")));
+    }
+    let mut pages = Vec::with_capacity(if keep_content { count as usize } else { 0 });
+    let mut prev: Option<u32> = None;
+    for _ in 0..count {
+        let idx = r.read_u32()?;
+        let perm = r.read_u8()?;
+        let epoch = r.read_u32()?;
+        let kind = r.read_u8()?;
+        if idx as usize >= max_pages || perm > 0x07 || perm == 0 {
+            return Err(EmuError::Io(format!(
+                "savestate: página inválida idx={idx} perm={perm}"
+            )));
+        }
+        if prev.is_some_and(|p| idx <= p) {
+            return Err(EmuError::Io(
+                "savestate: páginas fora de ordem/duplicadas".into(),
+            ));
+        }
+        prev = Some(idx);
+        // Tipo 2 (sem conteúdo) só é legítimo sem READ; com READ o
+        // save sempre grava 0/1 — aceitar 2 com READ esconderia
+        // conteúdo adulterado atrás de uma página zerada.
+        if kind == 2 && perm & (perms::READ as u8) != 0 {
+            return Err(EmuError::Io(format!(
+                "savestate: página {idx} com READ sem conteúdo"
+            )));
+        }
+        let content = match kind {
+            0 => keep_content.then(|| vec![0u8; 4096]),
+            1 => {
+                if keep_content {
+                    Some(r.read_bytes(4096)?)
+                } else {
+                    r.skip_bytes(4096)?;
+                    None
+                }
+            }
+            2 => None,
+            k => {
+                return Err(EmuError::Io(format!(
+                    "savestate: tipo de página inválido: {k}"
+                )))
+            }
+        };
+        if keep_content {
+            pages.push(SnapshotPage {
+                idx,
+                perm,
+                epoch,
+                content,
+            });
+        }
+    }
+    Ok(pages)
+}
+
+impl GuestArena {
+    /// Pré-valida o payload da arena (savestate transacional): mesma
+    /// decodificação do `load`, sem aplicar e sem copiar conteúdo.
+    /// O chamador ainda exige consumo exato (`finish`).
+    pub fn validate_snapshot(r: &mut dyn emu_api::snapshot::SnapshotReader) -> EmuResult<()> {
+        parse_snapshot_pages(r, GUEST_ADDRESS_SPACE / 4096, false)?;
+        Ok(())
+    }
+}
+
+impl emu_api::snapshot::Snapshot for GuestArena {
+    fn snapshot_version(&self) -> u32 {
+        1
+    }
+
+    fn save(
+        &self,
+        w: &mut dyn emu_api::snapshot::SnapshotWriter,
+    ) -> EmuResult<()> {
+        let mapped: Vec<(u32, u8)> = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p & 0x80 != 0)
+            .map(|(i, p)| (i as u32, *p & 0x07))
+            .collect();
+        w.write_u32(mapped.len() as u32)?;
+        for (idx, perm) in mapped {
+            w.write_u32(idx)?;
+            w.write_u8(perm)?;
+            w.write_u32(self.write_epoch[idx as usize])?;
+            if perm & (perms::READ as u8) == 0 {
+                w.write_u8(2)?; // sem conteúdo legível
+                continue;
+            }
+            // SAFETY: página mapeada e legível (bit READ).
+            let page = unsafe {
+                std::slice::from_raw_parts(self.base.add(idx as usize * 4096), 4096)
+            };
+            if page.iter().all(|b| *b == 0) {
+                w.write_u8(0)?; // zerada (elisão)
+            } else {
+                w.write_u8(1)?;
+                w.write_bytes(page)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load(
+        &mut self,
+        r: &mut dyn emu_api::snapshot::SnapshotReader,
+    ) -> EmuResult<()> {
+        // Decodifica e valida tudo antes de tocar na arena viva.
+        let pages = parse_snapshot_pages(r, self.pages.len(), true)?;
+
+        // Desmapeia tudo o que está mapeado hoje (coalescido em faixas
+        // contíguas p/ não fazer um mprotect por página).
+        let mut i = 0usize;
+        while i < self.pages.len() {
+            if self.pages[i] & 0x80 == 0 {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < self.pages.len() && self.pages[i] & 0x80 != 0 {
+                i += 1;
+            }
+            // SAFETY: faixa dentro da reserva de 4 GB.
+            unsafe {
+                libc::mprotect(
+                    self.base.add(start * 4096) as *mut libc::c_void,
+                    (i - start) * 4096,
+                    libc::PROT_NONE,
+                );
+            }
+        }
+        for p in &mut self.pages {
+            *p = 0;
+        }
+        for e in &mut self.write_epoch {
+            *e = 0;
+        }
+
+        // Mapeia as páginas do snapshot (coalescendo faixas contíguas
+        // de mesma permissão), escreve o conteúdo e restaura épocas.
+        let mut j = 0usize;
+        while j < pages.len() {
+            let start = pages[j].idx;
+            let perm = pages[j].perm;
+            let mut n = 1usize;
+            while j + n < pages.len()
+                && pages[j + n].idx == start + n as u32
+                && pages[j + n].perm == perm
+            {
+                n += 1;
+            }
+            // Mapeia RW primeiro (conteúdo pode ir p/ página R-X), e
+            // só depois aplica a permissão final da faixa.
+            self.map_region(
+                start * 4096,
+                n * 4096,
+                perms::READ | perms::WRITE,
+            )?;
+            for page in &pages[j..j + n] {
+                // SAFETY: faixa recém-mapeada RW acima.
+                unsafe {
+                    let dst = self.base.add(page.idx as usize * 4096);
+                    match &page.content {
+                        Some(content) => {
+                            std::ptr::copy_nonoverlapping(content.as_ptr(), dst, 4096);
+                        }
+                        // Página sem READ no save (conteúdo não
+                        // gravado): zera — sem isto os bytes da
+                        // trajetória descartada sobreviviam no load
+                        // e vazavam p/ o guest se a permissão
+                        // mudasse depois (Fase 5, rodada 2).
+                        None => std::ptr::write_bytes(dst, 0, 4096),
+                    }
+                }
+                self.write_epoch[page.idx as usize] = page.epoch;
+            }
+            if perm as u32 != perms::READ | perms::WRITE {
+                self.map_region(start * 4096, n * 4096, perm as u32)?;
+            }
+            j += n;
+        }
+        Ok(())
+    }
 }

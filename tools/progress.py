@@ -1901,6 +1901,12 @@ D3DX_EXPORTS = [
 # ---------------------------------------------------------------------------
 # JIT coverage
 # ---------------------------------------------------------------------------
+# Roadmap Fase 5 (save states + Android, branch roadmap/fase5):
+# MGST por componente com round-trip testado (045) e lifecycle
+# (reancorar relogio, ANativeWindow_release + VkSurface, trim,
+# sem sobreposicao de threads) (046); parciais declarados em
+# docs/roadmap-fase5.md — CLI via env, conteudo de arquivo nao
+# revertido, validacao Android final em dispositivo real.
 # Roadmap Fase 4 (performance, branch roadmap/fase4): partials de
 # escopo declarados em docs/roadmap-fase4.md — regsync libm fora do
 # regsync mas sem tabela por chunk (017), VFS read_into nao feito

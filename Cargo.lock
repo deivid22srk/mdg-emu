@@ -87,6 +87,7 @@ dependencies = [
  "emu-mem",
  "emu-pe",
  "emu-platform",
+ "emu-state",
  "emu-vfs",
 ]
 
@@ -103,6 +104,7 @@ dependencies = [
  "emu-input",
  "emu-mem",
  "emu-pe",
+ "emu-state",
  "emu-vfs",
  "emu-win32-core",
  "emu-win32-ui",
@@ -201,6 +203,9 @@ dependencies = [
 [[package]]
 name = "emu-vfs"
 version = "0.1.0"
+dependencies = [
+ "emu-api",
+]
 
 [[package]]
 name = "emu-win32-core"

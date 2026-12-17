@@ -112,3 +112,54 @@ impl ComRegistry {
             .unwrap_or(0)
     }
 }
+
+/// Intern de strings do savestate: `kind`/`methods` são `&'static str`
+/// (tabelas do código); no load eles vêm do arquivo como `String`.
+/// Vazamos uma cópia por string DISTINTA já vista no processo (mapa
+/// global) — o conjunto legítimo é fechado (nomes de tipos/métodos
+/// COM), então loads repetidos não vazam de novo. Com teto: um
+/// arquivo adulterado com milhões de strings distintas vazaria
+/// memória sem fim (o leak é irreversível); acima do teto devolve
+/// `None` e o load falha com erro tipado.
+pub fn try_intern(s: &str) -> Option<&'static str> {
+    /// Teto de strings distintas internadas no processo (o conjunto
+    /// real de kinds/métodos COM tem centenas).
+    const MAX_INTERNED: usize = 8192;
+    /// Teto de comprimento (nomes COM reais têm dezenas de bytes).
+    const MAX_LEN: usize = 256;
+    if s.len() > MAX_LEN {
+        return None;
+    }
+    static INTERNED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, &'static str>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+    let mut map = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = map.get(s) {
+        return Some(v);
+    }
+    if map.len() >= MAX_INTERNED {
+        return None;
+    }
+    let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
+    map.insert(s.to_string(), leaked);
+    Some(leaked)
+}
+
+impl ComRegistry {
+    /// Próximo id a alocar (savestate: ids não podem reusar).
+    pub fn next_id(&self) -> u32 {
+        self.next_id
+    }
+
+    /// Restaura o registro inteiro de uma vez (savestate), rebuildando
+    /// os índices `this`/`id`.
+    pub fn restore(&mut self, objects: Vec<ComObject>, next_id: u32) {
+        self.by_this_idx.clear();
+        self.by_id_idx.clear();
+        for (pos, obj) in objects.iter().enumerate() {
+            self.by_this_idx.insert(obj.this, pos);
+            self.by_id_idx.insert(obj.id, pos);
+        }
+        self.objects = objects;
+        self.next_id = next_id.max(1);
+    }
+}

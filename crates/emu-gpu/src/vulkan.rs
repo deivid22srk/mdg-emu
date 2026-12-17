@@ -2062,6 +2062,45 @@ impl VulkanGpu {
     /// (device_wait_idle + destroy/create do swapchain + views) acumula em
     /// `present_recreate_ns` — é o custo por recreate que o SUBOPTIMAL
     /// persistente paga a cada frame no celular.
+    /// Destrói swapchain+views+VkSurface e passa a apresentar
+    /// offscreen (ACHADO-046). Idempotente; o chamador só libera o
+    /// `ANativeWindow` DEPOIS disto (a VkSurface referencia a janela).
+    fn destroy_surface_chain(&mut self) -> EmuResult<()> {
+        if !self.has_surface
+            && self.surface == vk::SurfaceKHR::null()
+            && self.swapchain == vk::SwapchainKHR::null()
+        {
+            return Ok(());
+        }
+        // SAFETY: device válido; espera todo o trabalho em voo antes
+        // de destruir objetos que os frames pendentes referenciam.
+        unsafe { self.device.device_wait_idle() }
+            .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
+        self.frame_pending = false;
+        self.frame_pending_slot = [false, false];
+        for v in self.swap_views.drain(..) {
+            // SAFETY: view válida e device ocioso.
+            unsafe { self.device.destroy_image_view(v, None) };
+        }
+        self.swap_images.clear();
+        if self.swapchain != vk::SwapchainKHR::null() {
+            if let Some(swl) = &self.swapchain_loader {
+                // SAFETY: swapchain válido e device ocioso.
+                unsafe { swl.destroy_swapchain(self.swapchain, None) };
+            }
+            self.swapchain = vk::SwapchainKHR::null();
+        }
+        if self.surface != vk::SurfaceKHR::null() {
+            if let Some(sl) = &self.surface_loader {
+                // SAFETY: superfície válida, swapchain já destruído.
+                unsafe { sl.destroy_surface(self.surface, None) };
+            }
+            self.surface = vk::SurfaceKHR::null();
+        }
+        self.has_surface = false;
+        Ok(())
+    }
+
     fn recreate_swapchain(&mut self) -> EmuResult<()> {
         let t0 = std::time::Instant::now();
         let r = self.recreate_swapchain_inner();
@@ -7208,6 +7247,73 @@ impl GpuBackend for VulkanGpu {
                 let _ = self.update_texture(r, mip, offset, extent, &data, pitch, layer, 0, 1);
             }
         }
+    }
+
+    fn recreate_surface(&mut self, window: usize) -> EmuResult<()> {
+        // ACHADO-046: a Surface renasceu (ex.: voltar do background).
+        // Destrói a cadeia órfã, cria VkSurface nova sobre o
+        // ANativeWindow novo e recria o swapchain (old=null). O
+        // chamador libera o ANativeWindow antigo só depois daqui.
+        if window == 0 {
+            return self.detach_surface();
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = window;
+            Err(EmuError::Gpu(
+                "recreate_surface: superfície Android só no alvo Android".into(),
+            ))
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.destroy_surface_chain()?;
+            if self.surface_loader.is_none() {
+                self.surface_loader =
+                    Some(ash::khr::surface::Instance::new(&self._entry, &self.instance));
+            }
+            if self.swapchain_loader.is_none() {
+                self.swapchain_loader =
+                    Some(ash::khr::swapchain::Device::new(&self.instance, &self.device));
+            }
+            let android = ash::khr::android_surface::Instance::new(&self._entry, &self.instance);
+            let ci = vk::AndroidSurfaceCreateInfoKHR::default().window(window as *mut _);
+            // SAFETY: `ANativeWindow*` válido (referência do chamador,
+            // viva durante esta chamada).
+            let surface = unsafe { android.create_android_surface(&ci, None) }
+                .map_err(|e| EmuError::Gpu(format!("create_android_surface: {e}")))?;
+            self.surface = surface;
+            self.has_surface = true;
+            match self.recreate_swapchain_inner() {
+                Ok(()) => {
+                    eprintln!("[vulkan] superfície recriada (lifecycle)");
+                    Ok(())
+                }
+                Err(e) => {
+                    // Sem swapchain: volta a offscreen e destrói a
+                    // VkSurface órfã; o erro sobe tipado.
+                    let _ = self.destroy_surface_chain();
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    fn detach_surface(&mut self) -> EmuResult<()> {
+        // ACHADO-046: surfaceDestroyed — destrói swapchain+VkSurface;
+        // o Present passa a offscreen até recreate_surface.
+        let r = self.destroy_surface_chain();
+        if r.is_ok() {
+            eprintln!("[vulkan] superfície destacada (offscreen)");
+        }
+        r
+    }
+
+    fn trim_memory(&mut self, _level: i32) {
+        // ACHADO-046: solta o cache de snapshots de VB (reconstruível
+        // sob demanda). Texturas/buffers vivos não saem — são do jogo.
+        self.vb_snapshots.clear();
+        self.vb_snapshots.shrink_to_fit();
+        self.vb_snapshot_bytes = 0;
     }
 
     fn prof_timings(&self) -> String {

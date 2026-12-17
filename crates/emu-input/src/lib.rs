@@ -1046,3 +1046,162 @@ mod tests {
         reset_all();
     }
 }
+
+/// Savestate (ACHADO-045): estado de entrada segurado + fila de
+/// bordas do mouse. Restaurar devolve exatamente o input do instante
+/// do save (tecla segurada continua segurada); o host pode sobrescrever
+/// logo em seguida com o input real — é o comportamento de quickload.
+pub fn snapshot_save(
+    w: &mut dyn emu_api::snapshot::SnapshotWriter,
+) -> emu_api::EmuResult<()> {
+    for v in [
+        LEFT_X.load(Ordering::Relaxed),
+        LEFT_Y.load(Ordering::Relaxed),
+        RIGHT_X.load(Ordering::Relaxed),
+        RIGHT_Y.load(Ordering::Relaxed),
+        MOUSE_DX.load(Ordering::Relaxed),
+        MOUSE_DY.load(Ordering::Relaxed),
+        MOUSE_DZ.load(Ordering::Relaxed),
+        MOUSE_X.load(Ordering::Relaxed),
+        MOUSE_Y.load(Ordering::Relaxed),
+        DISPLAY_W.load(Ordering::Relaxed),
+        DISPLAY_H.load(Ordering::Relaxed),
+    ] {
+        w.write_u32(v)?;
+    }
+    w.write_u8(MOUSE_POS_SET.load(Ordering::Relaxed) as u8)?;
+    let buttons = *BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
+    for b in buttons {
+        w.write_u8(b as u8)?;
+    }
+    let keys = *KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    for k in keys {
+        w.write_u8(k as u8)?;
+    }
+    let arrows = *STICK_ARROWS.lock().unwrap_or_else(|e| e.into_inner());
+    for a in arrows {
+        w.write_u8(a as u8)?;
+    }
+    let mouse_buttons = *MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
+    for b in mouse_buttons {
+        w.write_u8(b as u8)?;
+    }
+    let edges = MOUSE_EDGES.lock().unwrap_or_else(|e| e.into_inner());
+    w.write_u32(edges.len() as u32)?;
+    for e in edges.iter() {
+        match e {
+            MouseEdge::ButtonDown(i) => {
+                w.write_u8(0)?;
+                w.write_u32(*i as u32)?;
+            }
+            MouseEdge::ButtonUp(i) => {
+                w.write_u8(1)?;
+                w.write_u32(*i as u32)?;
+            }
+            MouseEdge::Wheel(n) => {
+                w.write_u8(2)?;
+                w.write_u32(*n as u32)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Estado de input decodificado (sem tocar nos globais).
+struct InputSnapshot {
+    vals: [u32; 11],
+    pos_set: bool,
+    buttons: [bool; BUTTON_COUNT],
+    keys: [bool; KEYBOARD_STATE_SIZE],
+    arrows: [bool; 4],
+    mouse_buttons: [bool; 8],
+    edges: VecDeque<MouseEdge>,
+}
+
+fn snapshot_decode(
+    r: &mut dyn emu_api::snapshot::SnapshotReader,
+) -> emu_api::EmuResult<InputSnapshot> {
+    let mut vals = [0u32; 11];
+    for v in &mut vals {
+        *v = r.read_u32()?;
+    }
+    let pos_set = r.read_u8()? != 0;
+    let mut buttons = [false; BUTTON_COUNT];
+    for b in &mut buttons {
+        *b = r.read_u8()? != 0;
+    }
+    let mut keys = [false; KEYBOARD_STATE_SIZE];
+    for k in &mut keys {
+        *k = r.read_u8()? != 0;
+    }
+    let mut arrows = [false; 4];
+    for a in &mut arrows {
+        *a = r.read_u8()? != 0;
+    }
+    let mut mouse_buttons = [false; 8];
+    for b in &mut mouse_buttons {
+        *b = r.read_u8()? != 0;
+    }
+    let n_edges = r.read_u32()?;
+    if n_edges as usize > MOUSE_EDGES_CAP {
+        return Err(emu_api::EmuError::Io(format!(
+            "savestate: bordas de mouse demais: {n_edges}"
+        )));
+    }
+    let mut edges = VecDeque::with_capacity(n_edges as usize);
+    for _ in 0..n_edges {
+        let kind = r.read_u8()?;
+        let v = r.read_u32()?;
+        edges.push_back(match kind {
+            0 => MouseEdge::ButtonDown(v as usize),
+            1 => MouseEdge::ButtonUp(v as usize),
+            2 => MouseEdge::Wheel(v as i32),
+            k => {
+                return Err(emu_api::EmuError::Io(format!(
+                    "savestate: borda de mouse inválida: {k}"
+                )))
+            }
+        });
+    }
+    Ok(InputSnapshot {
+        vals,
+        pos_set,
+        buttons,
+        keys,
+        arrows,
+        mouse_buttons,
+        edges,
+    })
+}
+
+/// Pré-valida o payload de input sem aplicar (savestate
+/// transacional: payload adulterado com CRC recalculado falha na
+/// decodificação, não no apply com a máquina já mutada). O chamador
+/// ainda exige consumo exato (`finish`).
+pub fn snapshot_validate(r: &mut dyn emu_api::snapshot::SnapshotReader) -> emu_api::EmuResult<()> {
+    snapshot_decode(r).map(|_| ())
+}
+
+/// Contrapartida de [`snapshot_save`]: decodifica tudo antes de tocar
+/// no estado global (payload inválido não limpa o input vivo).
+pub fn snapshot_load(r: &mut dyn emu_api::snapshot::SnapshotReader) -> emu_api::EmuResult<()> {
+    let s = snapshot_decode(r)?;
+    LEFT_X.store(s.vals[0], Ordering::Relaxed);
+    LEFT_Y.store(s.vals[1], Ordering::Relaxed);
+    RIGHT_X.store(s.vals[2], Ordering::Relaxed);
+    RIGHT_Y.store(s.vals[3], Ordering::Relaxed);
+    MOUSE_DX.store(s.vals[4], Ordering::Relaxed);
+    MOUSE_DY.store(s.vals[5], Ordering::Relaxed);
+    MOUSE_DZ.store(s.vals[6], Ordering::Relaxed);
+    MOUSE_X.store(s.vals[7], Ordering::Relaxed);
+    MOUSE_Y.store(s.vals[8], Ordering::Relaxed);
+    DISPLAY_W.store(s.vals[9], Ordering::Relaxed);
+    DISPLAY_H.store(s.vals[10], Ordering::Relaxed);
+    MOUSE_POS_SET.store(s.pos_set, Ordering::Relaxed);
+    *BUTTONS.lock().unwrap_or_else(|e| e.into_inner()) = s.buttons;
+    *KEYS.lock().unwrap_or_else(|e| e.into_inner()) = s.keys;
+    *STICK_ARROWS.lock().unwrap_or_else(|e| e.into_inner()) = s.arrows;
+    *MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner()) = s.mouse_buttons;
+    *MOUSE_EDGES.lock().unwrap_or_else(|e| e.into_inner()) = s.edges;
+    Ok(())
+}

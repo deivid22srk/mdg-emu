@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
@@ -202,6 +204,54 @@ fun GameDrawerSheet(
                         softWrap = false,
                     )
                 }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
+                val canSave = state is GameRuntimeState.Running ||
+                    state is GameRuntimeState.Paused
+                FilledTonalButton(
+                    onClick = { session.saveState() },
+                    enabled = canSave,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null)
+                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
+                    Text(
+                        text = stringResource(R.string.drawer_save_state),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                    )
+                }
+                OutlinedButton(
+                    onClick = { session.loadState() },
+                    enabled = canSave,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.FolderOpen, contentDescription = null)
+                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
+                    Text(
+                        text = stringResource(R.string.drawer_load_state),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                    )
+                }
+            }
+            // Resultado do save/load (antes só ia p/ o log).
+            session.saveFeedback?.let { feedback ->
+                Text(
+                    text = feedback,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (session.saveFeedbackError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(
+                        top = MaterialTheme.spacing.xs,
+                    ),
+                )
             }
 
             if (page != GameDrawerPage.List) {

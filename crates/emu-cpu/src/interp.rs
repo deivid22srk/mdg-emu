@@ -204,6 +204,12 @@ pub struct Interpreter {
     /// Início do TSC (`rdtsc`): o contador avança a partir da criação
     /// do interpretador (início do processo).
     tsc_start: std::time::Instant,
+    /// Base do TSC em ticks: `rdtsc` = base + decorrido×3 GHz. O
+    /// savestate grava/restaura os ticks correntes nesta base — sem
+    /// isto o load zerava o contador e qualquer delta que o guest
+    /// guardou na memória (start de busy-wait/calibração) virava um
+    /// salto enorme p/ trás, mudando a trajetória (Fase 5, rodada 2).
+    tsc_base: u64,
 }
 
 impl Default for Interpreter {
@@ -212,6 +218,7 @@ impl Default for Interpreter {
             trace: false,
             fpu: crate::x87::Fpu::default(),
             tsc_start: std::time::Instant::now(),
+            tsc_base: 0,
         }
     }
 }
@@ -222,6 +229,28 @@ impl Interpreter {
     /// Cria o interpretador.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Ticks correntes do TSC (`rdtsc`).
+    pub fn tsc_ticks(&self) -> u64 {
+        self.tsc_base.wrapping_add(
+            (self.tsc_start.elapsed().as_nanos() * TSC_FREQ_HZ as u128 / 1_000_000_000) as u64,
+        )
+    }
+
+    /// Restaura o TSC p/ `ticks` (savestate): o contador continua do
+    /// valor do save — o tempo de parede entre save e load não entra,
+    /// e nenhum delta guardado pelo guest salta.
+    pub fn set_tsc_ticks(&mut self, ticks: u64) {
+        self.tsc_base = ticks;
+        self.tsc_start = std::time::Instant::now();
+    }
+
+    /// Reancora o TSC no instante atual preservando os ticks
+    /// (resume de pausa longa sem savestate).
+    pub fn reset_tsc(&mut self) {
+        let now = self.tsc_ticks();
+        self.set_tsc_ticks(now);
     }
 
     /// Lista de registradores de 8 bits (ordem de codificação com mod/rm).
@@ -988,8 +1017,7 @@ impl Interpreter {
                 // por 2B de instruções. Agora o TSC avança com o
                 // relógio de parede a 3 GHz (3 ticks/ns; o cast para
                 // u64 trunca como um TSC real de 64 bits).
-                let ticks = (self.tsc_start.elapsed().as_nanos() * TSC_FREQ_HZ as u128
-                    / 1_000_000_000) as u64;
+                let ticks = self.tsc_ticks();
                 regs.eax = ticks as u32;
                 regs.edx = (ticks >> 32) as u32;
             }
