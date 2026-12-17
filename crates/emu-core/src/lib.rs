@@ -7901,13 +7901,8 @@ impl Machine {
             );
             let ev = jit.eviction_stats();
             eprintln!(
-                "[status] jit-evict evictions={} evicted={} live={} dead={} upload_zero_copy={} upload_zero_copy_bytes={}",
-                ev.0,
-                ev.1,
-                ev.2,
-                ev.3,
-                self.counters.upload_zero_copy,
-                self.counters.upload_zero_copy_bytes
+                "[status] jit-evict evictions={} evicted={} live={} dead={}",
+                ev.0, ev.1, ev.2, ev.3
             );
             let k = jit.resolve_fast_kinds();
             let w = jit.resolve_fast_words();

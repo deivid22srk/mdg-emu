@@ -161,10 +161,15 @@ impl GuestArena {
         // SAFETY: garantido pelo chamador.
         unsafe { std::ptr::write_unaligned(self.host(addr) as *mut u32, v) }
         // Bump das DUAS páginas se cruza a fronteira de 4 KiB
-        // (ACHADO-012: antes só a primeira).
-        for a in [addr, addr.wrapping_add(3)] {
-            let p = a as usize / 4096;
-            if let Some(e) = self.write_epoch.get_mut(p) {
+        // (ACHADO-012: antes só a primeira) — sem bumpar a mesma
+        // página duas vezes quando não cruza (rodada 2).
+        let p0 = addr as usize / 4096;
+        let p1 = addr.wrapping_add(3) as usize / 4096;
+        if let Some(e) = self.write_epoch.get_mut(p0) {
+            *e = e.wrapping_add(1);
+        }
+        if p1 != p0 {
+            if let Some(e) = self.write_epoch.get_mut(p1) {
                 *e = e.wrapping_add(1);
             }
         }
@@ -427,6 +432,25 @@ mod tests {
         assert_ne!(h1, h2, "1 bit muda o hash");
         arena.write(0x1000, &[0xAA]).unwrap();
         assert_eq!(h1, arena.hash_page(1), "voltou ao valor original");
+    }
+
+    #[test]
+    fn write_u32_unchecked_bump_uma_vez_por_pagina() {
+        // Rodada 2: sem cruzar fronteira, a época sobe 1 (não 2);
+        // cruzando, as duas páginas sobem 1 cada.
+        let mut arena = GuestArena::reserve().unwrap();
+        arena
+            .map_region(0x1000, 8192, perms::READ | perms::WRITE)
+            .unwrap();
+        let e0 = arena.page_write_epoch(0x1000);
+        // SAFETY: região mapeada acima.
+        unsafe { arena.write_u32_unchecked(0x1000, 0x1122_3344) };
+        assert_eq!(arena.page_write_epoch(0x1000), e0 + 1);
+        let (a, b) = (arena.page_write_epoch(0x1FFC), arena.page_write_epoch(0x2000));
+        // SAFETY: 0x1FFE..0x2002 dentro da região mapeada.
+        unsafe { arena.write_u32_unchecked(0x1FFE, 0x5566_7788) };
+        assert_eq!(arena.page_write_epoch(0x1FFC), a + 1);
+        assert_eq!(arena.page_write_epoch(0x2000), b + 1);
     }
 
     #[test]

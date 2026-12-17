@@ -859,8 +859,11 @@ impl Interpreter {
                         (r as u32 & mask, cf, false)
                     }
                     Insn::Rol { .. } => {
+                        // cnt == 0 com c != 0 (cl=32/64, imm=32):
+                        // resultado = operando. Sem isto, `a >> 32`
+                        // panica (shift-overflow) — rodada 2 da Fase 4.
                         let cnt = c % bits;
-                        let r = if c == 0 {
+                        let r = if cnt == 0 {
                             a
                         } else {
                             ((a << cnt) | (a >> (bits - cnt))) & mask
@@ -869,7 +872,7 @@ impl Interpreter {
                     }
                     _ => {
                         let cnt = c % bits;
-                        let r = if c == 0 {
+                        let r = if cnt == 0 {
                             a
                         } else {
                             ((a >> cnt) | (a << (bits - cnt))) & mask

@@ -2677,8 +2677,9 @@ struct DiBufferState {
     overflowed: bool,
 }
 
-static DI_BUFFERS: std::sync::LazyLock<std::sync::Mutex<HashMap<Address, DiBufferState>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static DI_BUFFERS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<Address, DiBufferState>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Contador global de sequência dos eventos com buffer (Wine: global por
 /// objeto `dinput`, começa em 1).
@@ -3572,7 +3573,7 @@ fn idirect_input8(
             } else {
                 Ok((DIERR_UNSUPPORTED, 2))
             }
-        }
+        },
         // Initialize(hinst, dwVersion) — 2 args. Guarda o hinst em
         // `data[4]` e a versão em `data[5]`; a versão tem que ser
         // `DIRECTINPUT_VERSION` (0x0800), senão `DIERR_INVALIDPARAM`.
@@ -3584,7 +3585,7 @@ fn idirect_input8(
             } else {
                 Ok((DIERR_INVALIDPARAM, 2))
             }
-        }
+        },
         // FindDevice(rguid, pszName, pguidInstance) — 3 args. Procura por
         // GUID (se `rguid != NULL`) ou por nome (`pszName`,
         // case-insensitive: "Keyboard"/"Mouse"/"Gamepad"); escreve o
@@ -3981,7 +3982,7 @@ fn idirect_input_device8(
             } else {
                 Ok((DIERR_UNSUPPORTED, 2))
             }
-        }
+        },
         // Initialize(hinst, dwVersion, rguid) — 3 args. Guarda o hinst em
         // `data[7]`; a versão tem que ser `DIRECTINPUT_VERSION` (0x0800),
         // senão `DIERR_INVALIDPARAM`.
@@ -4684,7 +4685,9 @@ fn dsbuf_decode_and_push(
     let decoded: Vec<i16> = match bits {
         16 => raw
             .chunks_exact(2 * ch)
-            .flat_map(|f| (0..ch).map(move |c| i16::from_le_bytes([f[c * 2], f[c * 2 + 1]])))
+            .flat_map(|f| {
+                (0..ch).map(move |c| i16::from_le_bytes([f[c * 2], f[c * 2 + 1]]))
+            })
             .collect(),
         8 => raw
             .chunks_exact(ch)
@@ -5717,9 +5720,7 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
                 .com
                 .objects
                 .iter()
-                .find(|o| {
-                    o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == this
-                })
+                .find(|o| o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == this)
                 .map(|o| o.this)
             {
                 if let Some(o) = m.com.objects.iter_mut().find(|o| o.this == existing) {
@@ -6843,11 +6844,26 @@ fn vb_upload_to_gpu_range(m: &mut Machine, vb: Address, off: u32, size: u32) {
         // backend consome antes de retornar. Antes: `vec![0u8]` +
         // cópia guest→Vec + cópia Vec→host-visible a cada Unlock.
         if let Ok(data) = m.mem.slice(base + start as u32, end - start) {
-        if let Some(backend) = m.gpu.as_mut() {
+            if let Some(backend) = m.gpu.as_mut() {
                 let _ = backend.update_buffer_ref(GpuResource(gpu), start as u64, data);
-            m.counters.draw_update_buf += 1;
+                m.counters.draw_update_buf += 1;
                 m.counters.upload_zero_copy += 1;
                 m.counters.upload_zero_copy_bytes += (end - start) as u64;
+            }
+        } else if m.gpu.is_some() {
+            // Fatia inválida (rodada 2): antes o `read` falhava e o
+            // Vec zerado era subido mesmo assim; manter a semântica
+            // (zeros via scratch reutilizável, sem contar zero-copy)
+            // em vez de pular o upload em silêncio.
+            let mut buf = std::mem::take(&mut m.upload_scratch);
+            buf.clear();
+            buf.resize(end - start, 0);
+            if let Some(backend) = m.gpu.as_mut() {
+                let _ = backend.update_buffer_ref(GpuResource(gpu), start as u64, &buf);
+                m.counters.draw_update_buf += 1;
+            }
+            if buf.capacity() <= 16 * 1024 * 1024 {
+                m.upload_scratch = buf;
             }
         }
     }
@@ -7830,7 +7846,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 submit_texture_upload(m, dst, 0, None);
             }
             Ok((0, 2))
-        }
+        },
         // GetFrontBuffer(pDestSurface). O engine (RenderWare) usa como *getter*:
         // passa o endereço de uma global e depois libera o que ficou lá.
         // Copia de verdade o front buffer (último frame apresentado, via
@@ -8044,7 +8060,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 xform_store(m, slot, mat_mul(&cur, &mat), state);
             }
             Ok((0, 2))
-        }
+        },
         // SetViewport(pViewport): guarda o viewport (D3DVIEWPORT8: X, Y,
         // Width, Height, MinZ, MaxZ — 24 bytes). Antes era stub puro, e
         // o `GetViewport` também — o jogo (RenderWare) lia o viewport de
@@ -9752,12 +9768,7 @@ fn emit_draw_resolved(
     // filtro pedido — POINT nos fundos 2D evita a costura de tile que
     // o LINEAR fixo produzia (bleeding com WRAP na borda).
     let sampler_state = with_dev_state(m, device, |st| {
-        let g = |ty: u32| {
-            st.tss
-                .get(&(0, ty))
-                .copied()
-                .unwrap_or_else(|| tss_default(ty))
-        };
+        let g = |ty: u32| st.tss.get(&(0, ty)).copied().unwrap_or_else(|| tss_default(ty));
         (g(16) & 0xFF) | ((g(17) & 0xFF) << 8) | ((g(13) & 0xFF) << 16) | ((g(14) & 0xFF) << 24)
     });
     let cmd = GpuCommand::Draw {
