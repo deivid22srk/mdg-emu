@@ -46,16 +46,26 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# ACHADO-049: `panic = "unwind"` (não "abort") nos profiles de build
+# reais. Com "abort", qualquer invariante violada no núcleo matava o
+# processo do app com SIGABRT, sem log e sem `nativeLastError` — e o
+# `catch_unwind` da fronteira JNI (emu-android-jni) nunca capturaria
+# nada. Com "unwind", o panic na thread do emulador é contido na
+# fronteira e vira erro legível no Kotlin; o hook de panic registra
+# motivo+localização mesmo nos caminhos que ainda abortam (panic
+# dentro de código JIT gerado, sem CFI, não desenrola — o hook é o
+# canal de diagnóstico nesses casos). Custo: tabelas de unwind no
+# binário; o caminho quente não paga landing pads.
 [profile.fastdev]
 inherits = "release"
 opt-level = 2
 lto = "thin"
 codegen-units = 4
-panic = "abort"
+panic = "unwind"
 
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = true

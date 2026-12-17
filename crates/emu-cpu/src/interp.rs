@@ -701,60 +701,114 @@ impl Interpreter {
                     Self::set_of_cf(regs, prod > 0xFFFF_FFFF);
                 }
             }
+            // ACHADO-002: DIV/IDIV nos três tamanhos com a semântica do
+            // SDM — r/m8: AX -> AL/AH; r/m16: DX:AX -> AX/DX; r/m32:
+            // EDX:EAX -> EAX/EDX. Divisor zero levanta #DE com
+            // EXCEPTION_INT_DIVIDE_BY_ZERO (0xC0000094); quociente que
+            // não cabe no destino levanta #DE com
+            // EXCEPTION_INT_OVERFLOW (0xC0000095) — antes o 16-bit caía
+            // no caminho 32-bit (corrompendo os bits altos), o 8-bit
+            // lia EAX inteiro e escrevia o resto em DL, o overflow
+            // truncava em silêncio e `i64::MIN / -1` panicava o
+            // processo (com panic=abort, abort do app).
             Insn::Div(op) => {
                 let size = operand_size(&op);
                 let b = Self::read_op(&op, size, mem, regs)?;
-                if b == 0 {
-                    return Ok(StepResult::Raise(emu_api::cpu::Exception {
-                        code: 0xC000_0094,
+                let raise = |code: u32| {
+                    Ok(StepResult::Raise(emu_api::cpu::Exception {
+                        code,
                         address: 0,
                         faulting_eip: regs.eip,
-                    }));
+                    }))
+                };
+                if b == 0 {
+                    return raise(0xC000_0094);
                 }
-                if size == 1 {
-                    let dividend = regs.eax;
-                    let q = dividend / b;
-                    let r = dividend % b;
-                    if q > 0xFF {
-                        return Ok(StepResult::Raise(emu_api::cpu::Exception {
-                            code: 0xC000_0094,
-                            address: 0,
-                            faulting_eip: regs.eip,
-                        }));
+                match size {
+                    1 => {
+                        let dividend = regs.eax & 0xFFFF;
+                        let (q, r) = (dividend / b, dividend % b);
+                        if q > 0xFF {
+                            return raise(0xC000_0095);
+                        }
+                        regs.eax = (regs.eax & 0xFFFF_0000) | (r << 8) | q;
                     }
-                    regs.eax = (regs.eax & 0xFFFF_FF00) | (q & 0xFF);
-                    regs.edx = (regs.edx & 0xFFFF_FF00) | (r & 0xFF);
-                } else {
-                    let dividend = ((regs.edx as u64) << 32) | regs.eax as u64;
-                    let q = dividend / b as u64;
-                    let r = dividend % b as u64;
-                    regs.eax = q as u32;
-                    regs.edx = r as u32;
+                    2 => {
+                        let dividend = ((regs.edx & 0xFFFF) << 16) | (regs.eax & 0xFFFF);
+                        let (q, r) = (dividend / b, dividend % b);
+                        if q > 0xFFFF {
+                            return raise(0xC000_0095);
+                        }
+                        regs.eax = (regs.eax & 0xFFFF_0000) | q;
+                        regs.edx = (regs.edx & 0xFFFF_0000) | r;
+                    }
+                    _ => {
+                        let dividend = ((regs.edx as u64) << 32) | regs.eax as u64;
+                        let (q, r) = (dividend / b as u64, dividend % b as u64);
+                        if q > 0xFFFF_FFFF {
+                            return raise(0xC000_0095);
+                        }
+                        regs.eax = q as u32;
+                        regs.edx = r as u32;
+                    }
                 }
             }
             Insn::Idiv(op) => {
                 let size = operand_size(&op);
-                let b = Self::read_op(&op, size, mem, regs)? as i32;
-                if b == 0 {
-                    return Ok(StepResult::Raise(emu_api::cpu::Exception {
-                        code: 0xC000_0094,
+                let raw = Self::read_op(&op, size, mem, regs)?;
+                let raise = |code: u32| {
+                    Ok(StepResult::Raise(emu_api::cpu::Exception {
+                        code,
                         address: 0,
                         faulting_eip: regs.eip,
-                    }));
+                    }))
+                };
+                // Divisor sinal-estendido da largura do operando (antes
+                // o r/m8 era zero-estendido: divisor negativo virava
+                // positivo grande).
+                let divisor: i64 = match size {
+                    1 => raw as u8 as i8 as i64,
+                    2 => raw as u16 as i16 as i64,
+                    _ => raw as i32 as i64,
+                };
+                if divisor == 0 {
+                    return raise(0xC000_0094);
                 }
-                if size == 1 {
-                    let dividend = regs.eax as i16 as i32;
-                    let q = dividend / b;
-                    let r = dividend % b;
-                    regs.eax = (regs.eax & 0xFFFF_FF00) | ((q as u32) & 0xFF);
-                    regs.edx = (regs.edx & 0xFFFF_FF00) | ((r as u32) & 0xFF);
-                } else {
-                    let dividend = (((regs.edx as u64) << 32) | regs.eax as u64) as i64;
-                    let divisor = b as i64;
-                    let q = dividend / divisor;
-                    let r = dividend % divisor;
-                    regs.eax = q as u32;
-                    regs.edx = r as u32;
+                match size {
+                    1 => {
+                        let dividend = regs.eax as u16 as i16 as i64;
+                        let (q, r) = (dividend / divisor, dividend % divisor);
+                        if !(-0x80..=0x7F).contains(&q) {
+                            return raise(0xC000_0095);
+                        }
+                        regs.eax = (regs.eax & 0xFFFF_0000)
+                            | (((r as u32) & 0xFF) << 8)
+                            | ((q as u32) & 0xFF);
+                    }
+                    2 => {
+                        let dividend =
+                            (((regs.edx & 0xFFFF) << 16) | (regs.eax & 0xFFFF)) as i32 as i64;
+                        let (q, r) = (dividend / divisor, dividend % divisor);
+                        if !(-0x8000..=0x7FFF).contains(&q) {
+                            return raise(0xC000_0095);
+                        }
+                        regs.eax = (regs.eax & 0xFFFF_0000) | ((q as u32) & 0xFFFF);
+                        regs.edx = (regs.edx & 0xFFFF_0000) | ((r as u32) & 0xFFFF);
+                    }
+                    _ => {
+                        let dividend = (((regs.edx as u64) << 32) | regs.eax as u64) as i64;
+                        // checked_div: i64::MIN / -1 é overflow de
+                        // divisão no Rust (panic incondicional) e #DE no
+                        // hardware — nunca dividir direto.
+                        let Some(q) = dividend.checked_div(divisor) else {
+                            return raise(0xC000_0095);
+                        };
+                        if !(-0x8000_0000..=0x7FFF_FFFF).contains(&q) {
+                            return raise(0xC000_0095);
+                        }
+                        regs.eax = q as u32;
+                        regs.edx = (dividend % divisor) as u32;
+                    }
                 }
             }
             Insn::Shl { dst, count }
@@ -887,7 +941,9 @@ impl Interpreter {
                 regs.eax = (regs.eax & 0xFFFF_00FF) | (ah << 8);
             }
             Insn::Cpuid => {
-                // Conservador: família 6, MMX+SSE2, sem AVX (seção 6.2).
+                // Conservador: família 6, MMX+SSE2+SSE3 (ECX bit 0,
+                // ACHADO-001: hadd/hsub/addsub/movdup/lddqu/fisttp
+                // implementados), sem SSSE3/AVX (seção 6.2).
                 // O bit MMX (EDX bit 23) é obrigatório: um CPU real com SSE
                 // sempre tem MMX, e o Batman: Vengeance testa MMX via CPUID
                 // em SNDDsoundDLL (0x10037a50) e recusa iniciar o som sem
@@ -905,7 +961,7 @@ impl Interpreter {
                     1 => {
                         regs.eax = 0x0000_06F2;
                         regs.ebx = 0;
-                        regs.ecx = 0;
+                        regs.ecx = 1; // SSE3 (PNI)
                         regs.edx =
                             (1 << 4) | (1 << 23) | (1 << 25) | (1 << 26) | (1 << 15);
                     }
@@ -1043,8 +1099,35 @@ impl Interpreter {
             Insn::Sse(s) => {
                 self.exec_sse(s, regs, mem)?;
             }
-            Insn::Jecxz(rel) => {
-                if regs.ecx == 0 {
+            Insn::Jecxz { rel, addr16 } => {
+                let count = if addr16 {
+                    regs.ecx & 0xFFFF
+                } else {
+                    regs.ecx
+                };
+                if count == 0 {
+                    regs.eip = (next_eip_after as i32).wrapping_add(rel) as u32;
+                }
+            }
+            Insn::Loop { rel, kind, addr16 } => {
+                // ACHADO-001: decrementa ECX (CX com 67, preservando
+                // os bits altos) e salta se != 0; loopne/loope ainda
+                // consultam o ZF. Flags não são tocadas.
+                let count = if addr16 {
+                    let c = (regs.ecx & 0xFFFF).wrapping_sub(1) & 0xFFFF;
+                    regs.ecx = (regs.ecx & 0xFFFF_0000) | c;
+                    c
+                } else {
+                    regs.ecx = regs.ecx.wrapping_sub(1);
+                    regs.ecx
+                };
+                let zf = regs.eflags & EFlags::ZF.bits() != 0;
+                let cond_ok = match kind {
+                    0 => !zf, // loopne
+                    1 => zf,  // loope
+                    _ => true,
+                };
+                if count != 0 && cond_ok {
                     regs.eip = (next_eip_after as i32).wrapping_add(rel) as u32;
                 }
             }
@@ -2520,6 +2603,110 @@ impl Interpreter {
             }
             // Fences, prefetch e clflush são no-ops no modelo de memória
             // do emulador (sem modelo de cache, sem reordenação).
+            Sse::HaddSub {
+                dst,
+                src,
+                mem: m,
+                op,
+            } => {
+                // ACHADO-001 (SSE3): hadd/hsub somam/subtraem pares
+                // adjacentes de cada operando; addsub alterna -/+.
+                let a = regs.xmm[dst as usize];
+                let b = xmm_src(regs, mem, src, &m)?;
+                let f = |x: u32| f32::from_bits(x);
+                let d = |x: [u32; 4], i: usize| crate::sse::f64_of(x[i], x[i + 1]);
+                regs.xmm[dst as usize] = match op {
+                    0 => [
+                        (f(a[0]) + f(a[1])).to_bits(),
+                        (f(a[2]) + f(a[3])).to_bits(),
+                        (f(b[0]) + f(b[1])).to_bits(),
+                        (f(b[2]) + f(b[3])).to_bits(),
+                    ],
+                    2 => [
+                        (f(a[0]) - f(a[1])).to_bits(),
+                        (f(a[2]) - f(a[3])).to_bits(),
+                        (f(b[0]) - f(b[1])).to_bits(),
+                        (f(b[2]) - f(b[3])).to_bits(),
+                    ],
+                    4 => [
+                        (f(a[0]) - f(b[0])).to_bits(),
+                        (f(a[1]) + f(b[1])).to_bits(),
+                        (f(a[2]) - f(b[2])).to_bits(),
+                        (f(a[3]) + f(b[3])).to_bits(),
+                    ],
+                    1 | 3 => {
+                        let (x, y) = if op == 1 {
+                            (d(a, 0) + d(a, 2), d(b, 0) + d(b, 2))
+                        } else {
+                            (d(a, 0) - d(a, 2), d(b, 0) - d(b, 2))
+                        };
+                        let (l0, h0) = crate::sse::split_f64(x);
+                        let (l1, h1) = crate::sse::split_f64(y);
+                        [l0, h0, l1, h1]
+                    }
+                    _ => {
+                        // addsubpd
+                        let (l0, h0) = crate::sse::split_f64(d(a, 0) - d(b, 0));
+                        let (l1, h1) = crate::sse::split_f64(d(a, 2) + d(b, 2));
+                        [l0, h0, l1, h1]
+                    }
+                };
+            }
+            Sse::MovDup {
+                dst,
+                src,
+                mem: m,
+                kind,
+            } => {
+                // ACHADO-001 (SSE3). Da memória, movddup lê só m64
+                // (não faulta nos 8 bytes seguintes como um load128).
+                let s = if kind == 2 {
+                    if let Some(m) = &m {
+                        let addr = effective_address_seg(m, regs);
+                        [
+                            mem.read_u32(addr)?,
+                            mem.read_u32(addr.wrapping_add(4))?,
+                            0,
+                            0,
+                        ]
+                    } else {
+                        regs.xmm[src as usize]
+                    }
+                } else {
+                    xmm_src(regs, mem, src, &m)?
+                };
+                regs.xmm[dst as usize] = match kind {
+                    0 => [s[0], s[0], s[2], s[2]], // movsldup
+                    1 => [s[1], s[1], s[3], s[3]], // movshdup
+                    _ => [s[0], s[1], s[0], s[1]], // movddup
+                };
+            }
+            Sse::MaskMov { src, mask, mmx } => {
+                // Store mascarado em [EDI]: só os bytes cuja máscara
+                // tem o MSB setado são escritos.
+                let (data, msk, n): ([u8; 16], [u8; 16], usize) = if mmx {
+                    let mut d = [0u8; 16];
+                    let mut k = [0u8; 16];
+                    d[..8].copy_from_slice(&regs.mm[src as usize].to_le_bytes());
+                    k[..8].copy_from_slice(&regs.mm[mask as usize].to_le_bytes());
+                    (d, k, 8)
+                } else {
+                    let mut d = [0u8; 16];
+                    let mut k = [0u8; 16];
+                    for i in 0..4 {
+                        d[i * 4..i * 4 + 4]
+                            .copy_from_slice(&regs.xmm[src as usize][i].to_le_bytes());
+                        k[i * 4..i * 4 + 4]
+                            .copy_from_slice(&regs.xmm[mask as usize][i].to_le_bytes());
+                    }
+                    (d, k, 16)
+                };
+                for i in 0..n {
+                    if msk[i] & 0x80 != 0 {
+                        mem.write_u8(regs.edi.wrapping_add(i as u32), data[i])?;
+                    }
+                }
+            }
             Sse::Fence | Sse::Prefetch | Sse::Clflush | Sse::Other => {}
         }
         Ok(())

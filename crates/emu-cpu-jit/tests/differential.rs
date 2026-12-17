@@ -1706,8 +1706,9 @@ fn diferencial_idiv32() {
         0xF7, 0xFB, // idiv ebx
     ];
     compare_one_block(&code, Registers::default());
-    // Quociente fora de i32 (semantica do interpretador: trunca via `as u32`):
-    // EDX:EAX = 0x2_00000000, /1 -> eax=0, edx=0
+    // Quociente fora de i32 (ACHADO-002): o JIT desvia p/ o stub de
+    // saida no eip do idiv e o interpretador levanta #DE la — nenhum
+    // registrador muda. EDX:EAX = 0x2_00000000, /1
     let code = [
         0xBAu8, 0x02, 0x00, 0x00, 0x00, // mov edx,2
         0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax,0
@@ -1719,7 +1720,7 @@ fn diferencial_idiv32() {
 
 #[test]
 fn diferencial_idiv1() {
-    // size1: AX=100 / BL=7 -> AL=14, DL=2 (altos de EAX/EDX preservados)
+    // size1: AX=100 / BL=7 -> AL=14, AH=2 (EDX e altos de EAX intactos)
     let code = [
         0xBAu8, 0x78, 0x56, 0x34, 0x12, // mov edx,0x12345678
         0xB8, 0x64, 0x00, 0x00, 0x00, // mov eax,100
@@ -1731,8 +1732,7 @@ fn diferencial_idiv1() {
 
 #[test]
 fn diferencial_idiv2() {
-    // size2 (semantica do interpretador: dividendo EDX:EAX, divisor u16):
-    // 1000 / 7 -> eax=142, edx=6
+    // size2: DX:AX=1000 / BX=7 -> AX=142, DX=6 (altos preservados)
     let code = [
         0xBAu8, 0x00, 0x00, 0x00, 0x00, // mov edx,0
         0xB8, 0xE8, 0x03, 0x00, 0x00, // mov eax,1000
@@ -1818,8 +1818,9 @@ fn diferencial_mul_div_imul1() {
         0xF7, 0xF3, // div ebx
     ];
     compare_one_block(&code, Registers::default());
-    // div size4 quociente truncado (semantica do interpretador):
-    // EDX:EAX=0x2_00000000 /1 -> eax=0, edx=0
+    // div size4 com overflow de quociente (ACHADO-002): stub de
+    // saida no eip do div, registradores intactos.
+    // EDX:EAX=0x2_00000000 /1
     let code = [
         0xBAu8, 0x02, 0x00, 0x00, 0x00, // mov edx,2
         0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax,0
@@ -1827,7 +1828,7 @@ fn diferencial_mul_div_imul1() {
         0xF7, 0xF3, // div ebx
     ];
     compare_one_block(&code, Registers::default());
-    // div size2: 1000/7 -> 142 r6 (stores cheios, semantica do interpretador)
+    // div size2: DX:AX=1000/7 -> AX=142, DX=6
     let code = [
         0xBAu8, 0x00, 0x00, 0x00, 0x00, // mov edx,0
         0xB8, 0xE8, 0x03, 0x00, 0x00, // mov eax,1000
@@ -1835,12 +1836,92 @@ fn diferencial_mul_div_imul1() {
         0x66, 0xF7, 0xF3, // div bx
     ];
     compare_one_block(&code, Registers::default());
-    // div size1: dividendo = EAX inteiro (quirk): 100/7 -> AL=14, DL=2
+    // div size1: AX=100/7 -> AL=14, AH=2 (EDX intacto)
     let code = [
         0xBAu8, 0x78, 0x56, 0x34, 0x12, // mov edx,0x12345678
         0xB8, 0x64, 0x00, 0x00, 0x00, // mov eax,100
         0xB3, 0x07, // mov bl,7
         0xF6, 0xF3, // div bl
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_div_idiv_fase1() {
+    // ACHADO-002: formas 8/16 com bits altos vivos, divisor negativo
+    // sinal-estendido e overflow (#DE via stub de saida) nos 3 tamanhos.
+    // idiv bl: AX=100 / BL=-7 -> AL=-14, AH=2, EDX intacto
+    let code = [
+        0xBAu8, 0x78, 0x56, 0x34, 0x12, // mov edx,0x12345678
+        0xB8, 0x64, 0x00, 0xCD, 0xAB, // mov eax,0xABCD0064
+        0xB3, 0xF9, // mov bl,-7
+        0xF6, 0xFB, // idiv bl
+    ];
+    compare_one_block(&code, Registers::default());
+    // idiv bx: DX:AX=-100000 / BX=7 -> AX=-14285, DX=-5, altos intactos
+    let code = [
+        0xBAu8, 0xFE, 0xFF, 0x34, 0x12, // mov edx,0x1234FFFE
+        0xB8, 0x60, 0x79, 0xCD, 0xAB, // mov eax,0xABCD7960
+        0x66, 0xBB, 0x07, 0x00, // mov bx,7
+        0x66, 0xF7, 0xFB, // idiv bx
+    ];
+    compare_one_block(&code, Registers::default());
+    // div bx: DX:AX=0x00010000 / BX=256 -> AX=256, DX=0, altos intactos
+    let code = [
+        0xBAu8, 0x01, 0x00, 0x34, 0x12, // mov edx,0x12340001
+        0xB8, 0x00, 0x00, 0xCD, 0xAB, // mov eax,0xABCD0000
+        0x66, 0xBB, 0x00, 0x01, // mov bx,256
+        0x66, 0xF7, 0xF3, // div bx
+    ];
+    compare_one_block(&code, Registers::default());
+    // Overflow size1: AX=0x1000 / BL=1 -> stub de saida (#DE no interp)
+    let code = [
+        0xB8u8, 0x00, 0x10, 0x00, 0x00, // mov eax,0x1000
+        0xB3, 0x01, // mov bl,1
+        0xF6, 0xF3, // div bl
+    ];
+    compare_one_block(&code, Registers::default());
+    // Overflow size2: DX:AX=0xFFFFFFFF / BX=1 -> stub de saida
+    let code = [
+        0xBAu8, 0xFF, 0xFF, 0x00, 0x00, // mov edx,0xFFFF
+        0xB8, 0xFF, 0xFF, 0x00, 0x00, // mov eax,0xFFFF
+        0x66, 0xBB, 0x01, 0x00, // mov bx,1
+        0x66, 0xF7, 0xF3, // div bx
+    ];
+    compare_one_block(&code, Registers::default());
+    // i64::MIN / -1: stub de saida (nunca SIGFPE/panic no host)
+    let code = [
+        0xBAu8, 0x00, 0x00, 0x00, 0x80, // mov edx,0x80000000
+        0xB8, 0x00, 0x00, 0x00, 0x00, // mov eax,0
+        0xBB, 0xFF, 0xFF, 0xFF, 0xFF, // mov ebx,-1
+        0xF7, 0xFB, // idiv ebx
+    ];
+    compare_one_block(&code, Registers::default());
+    // Divisor zero size2: stub de saida
+    let code = [
+        0xB8u8, 0x64, 0x00, 0x00, 0x00, // mov eax,100
+        0x66, 0xBB, 0x00, 0x00, // mov bx,0
+        0x66, 0xF7, 0xFB, // idiv bx
+    ];
+    compare_one_block(&code, Registers::default());
+}
+
+#[test]
+fn diferencial_nop_longo_e_loop() {
+    // ACHADO-001: NOP multi-byte traduz como Nop; LOOP nao tem
+    // traducao nativa (o bloco termina antes e o interpretador
+    // executa) — o diferencial cobre o prefixo ate o loop.
+    let code = [
+        0xB8u8, 0x05, 0x00, 0x00, 0x00, // mov eax,5
+        0x0F, 0x1F, 0x44, 0x00, 0x00, // nop [eax+eax+0]
+        0x0F, 0x19, 0x00, // hint-nop [eax]
+        0x83, 0xC0, 0x03, // add eax,3
+    ];
+    compare_one_block(&code, Registers::default());
+    let code = [
+        0xB9u8, 0x03, 0x00, 0x00, 0x00, // mov ecx,3
+        0x40, // inc eax
+        0xE2, 0xFD, // loop -3 (interpretador)
     ];
     compare_one_block(&code, Registers::default());
 }

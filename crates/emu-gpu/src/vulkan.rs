@@ -1896,7 +1896,13 @@ impl VulkanGpu {
             .wait_semaphores(std::slice::from_ref(&render_finished))
             .swapchains(std::slice::from_ref(&self.swapchain))
             .image_indices(std::slice::from_ref(&index));
-        let swl = self.swapchain_loader.as_ref().unwrap();
+        // ACHADO-049: sem loader (init parcial da superfície) é erro
+        // tipado contado no status, não panic/abort do app.
+        let Some(swl) = self.swapchain_loader.as_ref() else {
+            self.present_err_present += 1;
+            self.set_present_err("queue_present: sem swapchain_loader".into());
+            return Err(EmuError::Gpu("queue_present: sem swapchain_loader".into()));
+        };
         // SAFETY: swapchain válido.
         let res = unsafe { swl.queue_present(queue, &present) };
         match res {
@@ -1949,7 +1955,14 @@ impl VulkanGpu {
     /// ainda é apresentada — a recriação só acontece depois do Present.
     fn acquire_swap_image(&mut self) -> EmuResult<(u32, vk::Image, bool)> {
         for attempt in 0..2 {
-            let swl = self.swapchain_loader.as_ref().unwrap();
+            // ACHADO-049: idem queue_present — erro tipado, sem panic.
+            let Some(swl) = self.swapchain_loader.as_ref() else {
+                self.present_err_acquire += 1;
+                self.set_present_err("acquire_next_image: sem swapchain_loader".into());
+                return Err(EmuError::Gpu(
+                    "acquire_next_image: sem swapchain_loader".into(),
+                ));
+            };
             // SAFETY: swapchain e semáforo válidos.
             let res = unsafe {
                 swl.acquire_next_image(
@@ -2598,7 +2611,12 @@ impl VulkanGpu {
             self.ubo_new_alloc(slot, 1 << 20)?;
         }
         let mut off = self.ubo_offsets[slot].next_multiple_of(align);
-        let cur_size = self.ubo_slots[slot].last().unwrap().size;
+        // ACHADO-049: invariante (slot não-vazio após o alloc acima)
+        // como erro tipado, não panic.
+        let cur_size = self.ubo_slots[slot]
+            .last()
+            .ok_or_else(|| EmuError::Gpu("ubo_write_wv: slot sem alocação".into()))?
+            .size;
         if off + 64 > cur_size {
             let new_size = (cur_size * 4).min(64 << 20);
             if new_size <= cur_size {
@@ -2616,14 +2634,18 @@ impl VulkanGpu {
                 self.ubo_offsets[slot] = 0;
                 off = 0;
             } else {
-                let old = self.ubo_slots[slot].pop().unwrap();
+                let old = self.ubo_slots[slot]
+                    .pop()
+                    .ok_or_else(|| EmuError::Gpu("ubo_write_wv: slot esvaziou".into()))?;
                 unsafe { self.device.unmap_memory(old.memory) };
                 self.retired_ubos.push((old.buffer, old.memory));
                 self.ubo_new_alloc(slot, new_size)?;
                 off = 0;
             }
         }
-        let alloc = self.ubo_slots[slot].last().unwrap();
+        let alloc = self.ubo_slots[slot]
+            .last()
+            .ok_or_else(|| EmuError::Gpu("ubo_write_wv: sem alocação corrente".into()))?;
         let set = alloc.set;
         let mapped = alloc.mapped;
         // SAFETY: slot dentro do buffer mapeado (verificado acima);
@@ -2847,8 +2869,14 @@ impl VulkanGpu {
             }
         }
         // Upload maior que o anel inteiro: cresce (espera 1ª p/ não
-        // destruir buffer que a GPU ainda lê).
-        if size.next_multiple_of(ALIGN) > self.staging_ring.as_ref().unwrap().alloc.capacity() {
+        // destruir buffer que a GPU ainda lê). ACHADO-049: anel ausente
+        // aqui (init parcial) cai no fallback dedicado, sem panic.
+        let ring_capacity = self
+            .staging_ring
+            .as_ref()
+            .map(|r| r.alloc.capacity())
+            .unwrap_or(0);
+        if size.next_multiple_of(ALIGN) > ring_capacity {
             if size <= 256 * 1024 * 1024 {
                 self.wait_pending()?;
                 self.staging_ring_destroy();
@@ -2882,10 +2910,16 @@ impl VulkanGpu {
         owned_fallback(self)
     }
 
-    fn staging_buffer(&self, lease: &StagingLease) -> vk::Buffer {
+    fn staging_buffer(&self, lease: &StagingLease) -> EmuResult<vk::Buffer> {
         match lease {
-            StagingLease::Ring { .. } => self.staging_ring.as_ref().unwrap().buffer,
-            StagingLease::Owned { buffer, .. } => *buffer,
+            // ACHADO-049: lease do anel sem anel (destruído no meio) é
+            // erro tipado, não panic.
+            StagingLease::Ring { .. } => self
+                .staging_ring
+                .as_ref()
+                .map(|r| r.buffer)
+                .ok_or_else(|| EmuError::Gpu("staging_buffer: anel ausente".into())),
+            StagingLease::Owned { buffer, .. } => Ok(*buffer),
         }
     }
 
@@ -2899,12 +2933,14 @@ impl VulkanGpu {
     }
 
     /// Ponteiro host do início do slot (escrita imediata no acquire).
-    fn staging_ptr(&self, lease: &StagingLease) -> *mut u8 {
+    fn staging_ptr(&self, lease: &StagingLease) -> EmuResult<*mut u8> {
         match lease {
-            StagingLease::Ring { offset, .. } => {
-                (self.staging_ring.as_ref().unwrap().mapped + *offset as usize) as *mut u8
-            }
-            StagingLease::Owned { ptr, .. } => *ptr as *mut u8,
+            StagingLease::Ring { offset, .. } => self
+                .staging_ring
+                .as_ref()
+                .map(|r| (r.mapped + *offset as usize) as *mut u8)
+                .ok_or_else(|| EmuError::Gpu("staging_ptr: anel ausente".into())),
+            StagingLease::Owned { ptr, .. } => Ok(*ptr as *mut u8),
         }
     }
 
@@ -3253,7 +3289,11 @@ impl VulkanGpu {
             // os próprios bytes convertidos (BGRA). Idêntico ao caminho
             // recursivo antigo.
             let (mut cur, mut cur_pitch) = if is_astc {
-                let (b, p) = bgra_mip_src.clone().unwrap();
+                // ACHADO-049: `want_mips` já exige `bgra_mip_src` no
+                // caminho ASTC; se faltar, erro tipado em vez de panic.
+                let (b, p) = bgra_mip_src.clone().ok_or_else(|| {
+                    EmuError::Gpu("update_texture: fonte BGRA do mip ASTC ausente".into())
+                })?;
                 (b, p)
             } else {
                 (bytes.clone(), eff_pitch)
@@ -3323,9 +3363,9 @@ impl VulkanGpu {
         // pendentes só voltam no `wait_pending`), então não há corrida
         // com a leitura da GPU do submit anterior.
         let lease = self.staging_acquire(total as usize)?;
-        let staging_buf = self.staging_buffer(&lease);
+        let staging_buf = self.staging_buffer(&lease)?;
         let base = self.staging_base(&lease);
-        let ptr = self.staging_ptr(&lease);
+        let ptr = self.staging_ptr(&lease)?;
         // SAFETY: slot de `total` bytes mapeado/escritável; intervalos
         // calculados acima a partir dos tamanhos reais dos níveis.
         unsafe {
@@ -3496,7 +3536,10 @@ impl VulkanGpu {
             });
             offset = 0;
         }
-        let s = self.scratch[slot].as_ref().unwrap();
+        // ACHADO-049: arena ausente após o crescimento é erro tipado.
+        let s = self.scratch[slot]
+            .as_ref()
+            .ok_or_else(|| EmuError::Gpu("scratch_alloc: arena ausente".into()))?;
         self.scratch_offset[slot] = offset + size;
         Ok((s.buffer, s.memory, offset))
     }

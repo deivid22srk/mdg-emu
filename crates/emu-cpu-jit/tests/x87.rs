@@ -711,7 +711,7 @@ fn p2_cpuid_vendor_e_familia() {
     assert_eq!(get_u32(&out, 44), 0x6c65_746e, "cpuid(0): edx deve ser 'ntel'");
     assert_eq!(get_u32(&out, 48), 0x6F2, "cpuid(1): eax deve ser 0x6F2");
     assert_eq!(get_u32(&out, 52), 0, "cpuid(1): ebx deve ser 0");
-    assert_eq!(get_u32(&out, 56), 0, "cpuid(1): ecx deve ser 0");
+    assert_eq!(get_u32(&out, 56), 1, "cpuid(1): ecx deve ter SSE3 (bit 0)");
     assert_eq!(get_u32(&out, 60), 0x0680_8010, "cpuid(1): edx deve ter TSC+CMOV+MMX+SSE+SSE2");
 }
 

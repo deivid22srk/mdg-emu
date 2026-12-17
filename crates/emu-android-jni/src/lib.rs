@@ -23,7 +23,82 @@ use jni::JNIEnv;
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 fn set_last_error(msg: String) {
-    *LAST_ERROR.lock().unwrap() = Some(msg);
+    *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+}
+
+/// Extrai a mensagem de um payload de panic (`&str`/`String`).
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "panic sem mensagem".to_string()
+    }
+}
+
+/// Instala (uma vez) o hook de panic do processo (ACHADO-049).
+///
+/// O hook roda antes de qualquer abort/unwind, em qualquer thread:
+/// serializa motivo + localização para o `LAST_ERROR` que o Kotlin lê
+/// via `nativeLastError()` e para o stderr. Sem ele, um panic no
+/// núcleo virava SIGABRT mudo no aparelho (o stderr do Rust não chega
+/// ao logcat e o diálogo de erro ficava sem detalhe). O hook anterior
+/// (o padrão, que imprime o backtrace) continua sendo chamado.
+///
+/// Não usa `set_last_error` (lock bloqueante): se o panic aconteceu
+/// com o `LAST_ERROR` travado nesta thread, o hook travaria junto.
+/// `try_lock` + recuperação de veneno cobre os dois casos; se o lock
+/// estiver ocupado por outra thread, o registro no stderr já basta
+/// (o `catch_unwind` da fronteira grava o erro logo em seguida).
+fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let msg = panic_message(info.payload());
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "?".to_string());
+            let thread = std::thread::current()
+                .name()
+                .unwrap_or("<sem nome>")
+                .to_string();
+            let text = format!("panic na thread '{thread}' em {loc}: {msg}");
+            eprintln!("[mdg-emu] {text}");
+            match LAST_ERROR.try_lock() {
+                Ok(mut g) => *g = Some(text),
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    *e.into_inner() = Some(text);
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            prev(info);
+        }));
+    });
+}
+
+/// Contenção de panic na fronteira JNI (ACHADO-049): executa `f` sob
+/// `catch_unwind`; um panic vira `set_last_error` (lido pelo Kotlin
+/// via `nativeLastError()`) e `None`, em vez de desenrolar através da
+/// função `extern "system"` (abort/UB) ou matar o app com SIGABRT.
+///
+/// Requer `panic = "unwind"` nos profiles reais (ver Cargo.toml da
+/// raiz) — com "abort" o `catch_unwind` compila mas nunca captura.
+/// Limite honesto: panic originado dentro de código JIT gerado
+/// (frames sem CFI) não desenrola até aqui e aborta; nesse caminho o
+/// hook de `install_panic_hook` é quem deixa o diagnóstico.
+fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(v) => Some(v),
+        Err(payload) => {
+            let msg = panic_message(payload.as_ref());
+            eprintln!("[mdg-emu] panic contido em {what}: {msg}");
+            set_last_error(format!("panic contido em {what}: {msg}"));
+            None
+        }
+    }
 }
 
 /// `true` se o erro é o fim normal do orçamento da fatia: `Machine::run`
@@ -610,7 +685,7 @@ mod aaudio {
             unsafe {
                 // Limpa o registro do stream vivo e fecha sob o mesmo
                 // lock: nenhum pause/resume em voo toca no stream.
-                let mut cur = CURRENT.lock().unwrap();
+                let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some((_, s)) = *cur {
                     if s == self.stream as usize {
                         *cur = None;
@@ -681,7 +756,7 @@ mod aaudio {
 
     impl Drop for PullSink {
         fn drop(&mut self) {
-            let mut ring = PULL_RING.lock().unwrap();
+            let mut ring = PULL_RING.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(arc) = ring.as_ref() {
                 if Arc::ptr_eq(arc, &self.ring) {
                     *ring = None;
@@ -693,13 +768,13 @@ mod aaudio {
     /// Instala o modo Pull: marca o fallback, cria o ring e instala o
     /// `PullSink` como sink global. Nunca falha (o ring é só memória).
     fn install_pull(reason: &str) {
-        *LAST_FAILURE.lock().unwrap() = reason.to_string();
+        *LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = reason.to_string();
         FALLBACK_PULL.store(true, Ordering::SeqCst);
         STREAM_RATE.store(0, Ordering::SeqCst);
         let ring = Arc::new(RingBuffer::new(
             PULL_RATE as usize * STREAM_CHANNELS as usize * 2,
         ));
-        *PULL_RING.lock().unwrap() = Some(Arc::clone(&ring));
+        *PULL_RING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&ring));
         emu_audio::set_global_sink(Box::new(PullSink {
             ring,
             frames: 0,
@@ -772,7 +847,7 @@ mod aaudio {
                 install_pull("AAudioStream_start falhou");
                 return;
             }
-            *CURRENT.lock().unwrap() = Some((lib, stream as usize));
+            *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, stream as usize));
             STREAM_RATE.store(sample_rate, Ordering::SeqCst);
             let sink = AAudioSink {
                 ring,
@@ -818,7 +893,7 @@ mod aaudio {
     /// renderizar). No modo Pull não há nada a fazer aqui — o dreno do
     /// Kotlin para quando o jogo pausa.
     pub fn pause() {
-        let cur = CURRENT.lock().unwrap();
+        let cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((lib, stream)) = *cur {
             unsafe {
                 (lib.request_pause)(stream as *mut c_void);
@@ -828,7 +903,7 @@ mod aaudio {
 
     /// Retoma o stream após `pause()`.
     pub fn resume() {
-        let cur = CURRENT.lock().unwrap();
+        let cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((lib, stream)) = *cur {
             unsafe {
                 (lib.request_start)(stream as *mut c_void);
@@ -845,7 +920,7 @@ mod aaudio {
     /// que faltar). Devolve as amostras que vieram da fila. Sem ring
     /// (não é modo Pull), devolve 0 e zera a saída.
     pub fn read_pull(out: &mut [i16]) -> usize {
-        let ring = PULL_RING.lock().unwrap().clone();
+        let ring = PULL_RING.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match ring {
             Some(r) => r.pop_into(out),
             None => {
@@ -863,7 +938,7 @@ mod aaudio {
     /// Uma linha de diagnóstico para o logcat / `nativeAudioStatus()`.
     pub fn status() -> String {
         if FALLBACK_PULL.load(Ordering::SeqCst) {
-            let why = LAST_FAILURE.lock().unwrap().clone();
+            let why = LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).clone();
             return format!("pull {}Hz (AAudio falhou: {why})", PULL_RATE);
         }
         let rate = STREAM_RATE.load(Ordering::SeqCst);
@@ -900,10 +975,33 @@ fn uninstall_audio_sink() {
 /// `nativeStart(surface, path, fps, width, height) -> boolean`.
 ///
 /// Bloqueia enquanto o jogo roda (é chamado numa thread dedicada no Kotlin).
+/// Fronteira contida (ACHADO-049): instala o hook de panic e executa o
+/// corpo sob `catch_unwind` — um panic no núcleo vira retorno `false` +
+/// `nativeLastError()` legível no Kotlin, não SIGABRT do app.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _this: JClass,
+    surface: JObject,
+    game_path: JString,
+    fps: jint,
+    width: jint,
+    height: jint,
+) -> jboolean {
+    install_panic_hook();
+    match guarded("nativeStart", || {
+        native_start_inner(env, surface, game_path, fps, width, height)
+    }) {
+        Some(ok) => ok,
+        None => {
+            STATE.running.store(false, Ordering::SeqCst);
+            JNI_FALSE
+        }
+    }
+}
+
+fn native_start_inner(
+    mut env: JNIEnv,
     surface: JObject,
     game_path: JString,
     fps: jint,
@@ -915,11 +1013,11 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
         .map(|s| s.into())
         .unwrap_or_default();
     let window = window_from_surface(&mut env, &surface);
-    *STATE.window.lock().unwrap() = window;
+    *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = window;
     STATE.fps_limit.store(fps, Ordering::SeqCst);
     STATE.width.store(width.max(0), Ordering::SeqCst);
     STATE.height.store(height.max(0), Ordering::SeqCst);
-    *STATE.game_exe.lock().unwrap() = Some(path.clone());
+    *STATE.game_exe.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
     STATE.running.store(true, Ordering::SeqCst);
     // Áudio: instala o sink global antes do loop do jogo (AAudio no
     // Android via dlopen; no host, o sink de `EMU_AUDIO_WAV`).
@@ -929,7 +1027,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
     // (logado pelo app no stop) — é a prova de onde a thread ficou.
     // Sem spec e sem variável, nada acontece.
     let aff = {
-        let jni_spec = STATE.affinity_spec.lock().unwrap().clone();
+        let jni_spec = STATE.affinity_spec.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match jni_spec {
             Some(s) => emu_core::affinity::apply_spec(&s),
             None => emu_core::affinity::apply_from_env(),
@@ -937,7 +1035,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStart(
     };
     if let Some(rep) = aff {
         eprintln!("[mdg-emu] {rep}");
-        *STATE.affinity_status.lock().unwrap() = Some(rep.detail.clone());
+        *STATE.affinity_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(rep.detail.clone());
     }
 
     // `path` pode ser: a pasta do jogo (diretório), um `.exe` absoluto, ou um
@@ -1020,7 +1118,7 @@ fn iso_work_dir(iso_path: &str) -> std::path::PathBuf {
     let base = STATE
         .iso_work_dir
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var("EMU_ISO_WORK_DIR").ok().map(std::path::PathBuf::from))
@@ -1049,7 +1147,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetIsoWorkDir(
         "[mdg-emu] diretório de trabalho do ISO: {}",
         stored.as_deref().unwrap_or("(padrão)")
     );
-    *STATE.iso_work_dir.lock().unwrap() = stored;
+    *STATE.iso_work_dir.lock().unwrap_or_else(|e| e.into_inner()) = stored;
 }
 
 /// Roda o PE indicado com o `Machine` (mesmo caminho do `emu run`).
@@ -1129,7 +1227,7 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     // `emu run`): vão para a linha de comando do guest
     // (`"<exe>" <args>`), montada no `Machine::start`. Sem eles o Antz sai
     // com 123 (exige `-C<n>`); vazio = sem mudança de comportamento.
-    if let Some(args) = STATE.cmdline_args.lock().unwrap().clone() {
+    if let Some(args) = STATE.cmdline_args.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         machine.cmdline_args = args;
     }
 
@@ -1147,7 +1245,7 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         #[cfg(target_os = "android")]
         {
             use emu_api::gpu::GpuBackend;
-            let requested_driver = STATE.driver_path.lock().unwrap().clone();
+            let requested_driver = STATE.driver_path.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let cfg = emu_gpu::VulkanConfig {
                 surface: emu_gpu::SurfaceKind::Android { window },
                 width: display_w,
@@ -1167,12 +1265,12 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
                                 "gpu android: {name} ({display_w}x{display_h}) — {driver_status}"
                             );
                             eprintln!("[mdg-emu] {status}");
-                            *STATE.gpu_status.lock().unwrap() = Some(status);
+                            *STATE.gpu_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
                             machine.gpu = Some(Box::new(gpu));
                         }
                         Err(e) => {
                             eprintln!("[mdg-emu] gpu init falhou: {e} ({driver_status})");
-                            *STATE.gpu_status.lock().unwrap() =
+                            *STATE.gpu_status.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some(format!("gpu init falhou: {e} ({driver_status})"));
                         }
                     }
@@ -1186,7 +1284,7 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
                         ),
                         None => format!("gpu indisponivel: {e}"),
                     };
-                    *STATE.gpu_status.lock().unwrap() = Some(status);
+                    *STATE.gpu_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
                 }
             }
         }
@@ -1207,9 +1305,9 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     // método) para o app logar via `nativeJitStatus()` — só quando o JIT
     // foi pedido; com CPU=interpreter não há probe.
     if requested {
-        *STATE.jit_status.lock().unwrap() = Some(emu_cpu_jit::jit::probe_detail());
+        *STATE.jit_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(emu_cpu_jit::jit::probe_detail());
     } else {
-        *STATE.jit_status.lock().unwrap() = None;
+        *STATE.jit_status.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     eprintln!(
         "[mdg-emu] cpu requested={} effective={} display={}x{} fps_limit={}",
@@ -1284,14 +1382,14 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         // sem Present, o dado de CPU não se perde mais.
         sample_cpu();
         let cpu = cpu_summary();
-        *STATE.cpu_status.lock().unwrap() = Some(cpu.clone());
+        *STATE.cpu_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(cpu.clone());
         if let Some(s) = machine.gpu_present_status() {
             let full = if cpu.is_empty() {
                 s
             } else {
                 format!("{s} {cpu}")
             };
-            *STATE.present_status.lock().unwrap() = Some(full);
+            *STATE.present_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(full);
         }
         let fps = STATE.fps_limit.load(Ordering::SeqCst);
         if fps > 0 {
@@ -1323,7 +1421,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _th
     STATE.running.store(false, Ordering::SeqCst);
     // Libera o sink de áudio (fecha o stream AAudio no Android).
     uninstall_audio_sink();
-    *STATE.window.lock().unwrap() = 0;
+    *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = 0;
     emu_input::reset_all();
 }
 
@@ -1502,7 +1600,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSurfaceChanged(
     _height: jint,
 ) {
     let window = window_from_surface(&mut env, &surface);
-    *STATE.window.lock().unwrap() = window;
+    *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = window;
 }
 
 /// `nativeSurfaceDestroyed()`.
@@ -1511,7 +1609,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSurfaceDestroyed(
     _env: JNIEnv,
     _this: JClass,
 ) {
-    *STATE.window.lock().unwrap() = 0;
+    *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = 0;
 }
 
 /// `nativeSetFpsLimit(fps)`.
@@ -1570,7 +1668,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetDriverPath(
         "[mdg-emu] driver Vulkan personalizado: {}",
         stored.as_deref().unwrap_or("(sistema)")
     );
-    *STATE.driver_path.lock().unwrap() = stored;
+    *STATE.driver_path.lock().unwrap_or_else(|e| e.into_inner()) = stored;
 }
 
 /// Normaliza os args de linha de comando: apara e vazio vira `None`
@@ -1604,7 +1702,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetCmdlineArgs(
         "[mdg-emu] args de linha de comando: {}",
         stored.as_deref().unwrap_or("(nenhum)")
     );
-    *STATE.cmdline_args.lock().unwrap() = stored;
+    *STATE.cmdline_args.lock().unwrap_or_else(|e| e.into_inner()) = stored;
 }
 
 /// `nativeSetAffinity(spec)` — afinidade da thread do emulador
@@ -1629,7 +1727,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetAffinity(
         "[mdg-emu] afinidade pedida: {}",
         stored.as_deref().unwrap_or("(EMU_AFFINITY)")
     );
-    *STATE.affinity_spec.lock().unwrap() = stored;
+    *STATE.affinity_spec.lock().unwrap_or_else(|e| e.into_inner()) = stored;
 }
 
 /// `nativeGetConfig() -> int[6]`:
@@ -1794,7 +1892,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeLastError(
 ) -> jstring {
     let msg = LAST_ERROR
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_default();
     match env.new_string(msg) {
@@ -1816,7 +1914,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeGpuStatus(
     let msg = STATE
         .gpu_status
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_default();
     match env.new_string(msg) {
@@ -1839,7 +1937,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePresentStatus(
     let msg = STATE
         .present_status
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_default();
     match env.new_string(msg) {
@@ -1862,7 +1960,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeCpuStatus(
     let msg = STATE
         .cpu_status
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_default();
     match env.new_string(msg) {
@@ -1886,7 +1984,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeJitStatus(
     let msg = STATE
         .jit_status
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_default();
     match env.new_string(msg) {
@@ -1939,7 +2037,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeFrameTick(_env: JNIEnv
 #[cfg(test)]
 mod tests {
     use super::normalize_cmdline_args;
-    use super::{format_cpu_summary, CpuStat};
+    use super::{format_cpu_summary, guarded, CpuStat, LAST_ERROR};
 
     fn stat_with(hist: &[(usize, u64)], max_freq: &[(usize, u64)], migrations: u64) -> CpuStat {
         let mut st = CpuStat::new();
@@ -2002,6 +2100,41 @@ mod tests {
     fn cmdline_args_vazio_vira_nenhum() {
         assert_eq!(normalize_cmdline_args(""), None);
         assert_eq!(normalize_cmdline_args("   "), None);
+    }
+
+    /// ACHADO-049: panic dentro da fronteira vira `None` + erro legível
+    /// no canal que o Kotlin lê (`nativeLastError`), não abort.
+    #[test]
+    fn guarded_contem_panic_e_grava_last_error() {
+        let r: Option<i32> = guarded("teste", || panic!("boom de teste"));
+        assert_eq!(r, None);
+        let msg = LAST_ERROR
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_default();
+        assert!(
+            msg.contains("panic contido em teste") && msg.contains("boom de teste"),
+            "last_error inesperado: {msg}"
+        );
+        // Caminho feliz não é afetado.
+        assert_eq!(guarded("teste", || 42), Some(42));
+    }
+
+    /// ACHADO-049: lock envenenado por panic com o guard vivo é
+    /// recuperado via `into_inner` (padrão aplicado aos 76 sites de
+    /// `lock().unwrap()` de jni/audio/input) em vez de panicar em
+    /// cascata no próximo acesso.
+    #[test]
+    fn lock_envenenado_recupera_com_into_inner() {
+        let m = std::sync::Mutex::new(7i32);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = m.lock().unwrap();
+            panic!("envenena o lock");
+        }));
+        assert!(m.is_poisoned());
+        let v = *m.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(v, 7);
     }
 
     #[test]

@@ -313,13 +313,13 @@ fn emu_mouse() -> MouseEnv {
 /// Registra uma tecla pressionada (`true`) ou liberada (`false`).
 /// `dik` é o scan-code DirectInput (ex. `0x1C` = DIK_RETURN/Enter).
 pub fn set_key(dik: u8, pressed: bool) {
-    KEYS.lock().unwrap()[dik as usize] = pressed;
+    KEYS.lock().unwrap_or_else(|e| e.into_inner())[dik as usize] = pressed;
 }
 
 /// Lê o estado de uma tecla (`false` para `dik` fora de 0..256 — impossível
 /// para `u8` — ou não pressionada).
 pub fn key(dik: u8) -> bool {
-    KEYS.lock().unwrap()[dik as usize]
+    KEYS.lock().unwrap_or_else(|e| e.into_inner())[dik as usize]
 }
 
 /// Estado do teclado no formato do DirectInput: 256 bytes, um por DIK,
@@ -328,7 +328,7 @@ pub fn key(dik: u8) -> bool {
 /// gamepad virtual (JNI + `EMU_PAD`) acendem as teclas mapeadas.
 /// (O `EMU_AUTOENTER` é aplicado pelo `GetDeviceState`, não aqui.)
 pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
-    let keys = KEYS.lock().unwrap();
+    let keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = [0u8; KEYBOARD_STATE_SIZE];
     for (i, pressed) in keys.iter().enumerate() {
         if *pressed {
@@ -340,7 +340,7 @@ pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
     }
     // Ponte gamepad → teclado: o botão do gamepad também acende a tecla
     // mapeada (o 272B continua entregue como gamepad em `joy_state_bytes`).
-    let buttons = BUTTONS.lock().unwrap();
+    let buttons = BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
     let pad = emu_pad();
     for &(control, dik) in PAD_TO_KEY.iter() {
         if buttons[control as usize] || pad.buttons.contains(&control) {
@@ -355,7 +355,7 @@ pub fn keyboard_state_bytes() -> [u8; KEYBOARD_STATE_SIZE] {
     let ax = pad.lx.map(|v| v as f32 / JOY_AXIS_RANGE).unwrap_or(left.x);
     let ay = pad.ly.map(|v| v as f32 / JOY_AXIS_RANGE).unwrap_or(left.y);
     {
-        let mut arrows = STICK_ARROWS.lock().unwrap();
+        let mut arrows = STICK_ARROWS.lock().unwrap_or_else(|e| e.into_inner());
         let deflect = [-ay, ay, -ax, ax]; // UP, DOWN, LEFT, RIGHT
         for (i, v) in deflect.iter().enumerate() {
             arrows[i] = if arrows[i] {
@@ -483,12 +483,12 @@ pub fn mouse_wheel(notches: i32) {
 /// Botão do mouse pressionado agora (sem consumir nada — índices como
 /// os de `set_mouse_button`).
 pub fn mouse_button_pressed(index: usize) -> bool {
-    index < 8 && MOUSE_BUTTONS.lock().unwrap()[index]
+    index < 8 && MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner())[index]
 }
 
 /// Enfileira um evento de borda, descartando o mais antigo no teto.
 fn push_mouse_edge(edge: MouseEdge) {
-    let mut q = MOUSE_EDGES.lock().unwrap();
+    let mut q = MOUSE_EDGES.lock().unwrap_or_else(|e| e.into_inner());
     while q.len() >= MOUSE_EDGES_CAP {
         q.pop_front();
     }
@@ -497,7 +497,7 @@ fn push_mouse_edge(edge: MouseEdge) {
 
 /// Drena a fila de eventos de borda, na ordem em que aconteceram.
 pub fn drain_mouse_edges() -> Vec<MouseEdge> {
-    MOUSE_EDGES.lock().unwrap().drain(..).collect()
+    MOUSE_EDGES.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
 }
 
 /// Enfileira os eventos de borda dos botões segurados via `EMU_MOUSE`
@@ -513,7 +513,7 @@ pub fn sync_env_mouse_edges() {
     let mut cur: Vec<usize> = emu_mouse().buttons;
     cur.sort_unstable();
     cur.dedup();
-    let mut prev = last.lock().unwrap();
+    let mut prev = last.lock().unwrap_or_else(|e| e.into_inner());
     for i in 0..8usize {
         let was = prev.contains(&i);
         let is = cur.contains(&i);
@@ -534,7 +534,7 @@ pub fn sync_env_mouse_edges() {
 /// acontecem entre duas leituras do guest.
 pub fn set_mouse_button(index: usize, pressed: bool) {
     if index < 8 {
-        let mut buttons = MOUSE_BUTTONS.lock().unwrap();
+        let mut buttons = MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
         if buttons[index] != pressed {
             buttons[index] = pressed;
             drop(buttons);
@@ -556,7 +556,7 @@ pub fn mouse_state_bytes() -> [u8; MOUSE_STATE_SIZE] {
     let dx = MOUSE_DX.swap(0, Ordering::Relaxed) as i32;
     let dy = MOUSE_DY.swap(0, Ordering::Relaxed) as i32;
     let dz = MOUSE_DZ.swap(0, Ordering::Relaxed) as i32;
-    let buttons = MOUSE_BUTTONS.lock().unwrap();
+    let buttons = MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
     let mouse_env = emu_mouse();
     let dx = dx.wrapping_add(mouse_env.dx);
     let dy = dy.wrapping_add(mouse_env.dy);
@@ -590,7 +590,7 @@ fn joy_axis(v: f32) -> i32 {
 pub fn joy_state_bytes() -> [u8; JOY_STATE_SIZE] {
     let left = axis(STICK_LEFT);
     let right = axis(STICK_RIGHT);
-    let buttons = BUTTONS.lock().unwrap();
+    let buttons = BUTTONS.lock().unwrap_or_else(|e| e.into_inner());
     let pad = emu_pad();
     let mut out = [0u8; JOY_STATE_SIZE];
     let mut put_i32 = |off: usize, v: i32| out[off..off + 4].copy_from_slice(&v.to_le_bytes());
@@ -642,19 +642,19 @@ pub fn joy_state_bytes() -> [u8; JOY_STATE_SIZE] {
 /// absoluto e a fila de bordas também: um clique de uma sessão morta não
 /// pode "despertar" na próxima (o `nativePause`/`nativeStop` chamam isto).
 pub fn reset_all() {
-    *KEYS.lock().unwrap() = [false; KEYBOARD_STATE_SIZE];
-    *STICK_ARROWS.lock().unwrap() = [false; 4];
+    *KEYS.lock().unwrap_or_else(|e| e.into_inner()) = [false; KEYBOARD_STATE_SIZE];
+    *STICK_ARROWS.lock().unwrap_or_else(|e| e.into_inner()) = [false; 4];
     MOUSE_DX.store(0, Ordering::Relaxed);
     MOUSE_DY.store(0, Ordering::Relaxed);
     MOUSE_DZ.store(0, Ordering::Relaxed);
-    *MOUSE_BUTTONS.lock().unwrap() = [false; 8];
+    *MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner()) = [false; 8];
     MOUSE_X.store(0, Ordering::Relaxed);
     MOUSE_Y.store(0, Ordering::Relaxed);
     MOUSE_POS_SET.store(false, Ordering::Relaxed);
     DISPLAY_W.store(0, Ordering::Relaxed);
     DISPLAY_H.store(0, Ordering::Relaxed);
-    MOUSE_EDGES.lock().unwrap().clear();
-    *BUTTONS.lock().unwrap() = [false; BUTTON_COUNT];
+    MOUSE_EDGES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *BUTTONS.lock().unwrap_or_else(|e| e.into_inner()) = [false; BUTTON_COUNT];
     LEFT_X.store(0, Ordering::Relaxed);
     LEFT_Y.store(0, Ordering::Relaxed);
     RIGHT_X.store(0, Ordering::Relaxed);
@@ -690,14 +690,14 @@ pub fn axis(stick: u32) -> Axis {
 /// IDs fora de 0..16 são ignorados.
 pub fn set_button(control: u32, pressed: bool) {
     if (control as usize) < BUTTON_COUNT {
-        BUTTONS.lock().unwrap()[control as usize] = pressed;
+        BUTTONS.lock().unwrap_or_else(|e| e.into_inner())[control as usize] = pressed;
     }
 }
 
 /// Lê o estado de um botão (`false` para ID fora de 0..16).
 pub fn button(control: u32) -> bool {
     if (control as usize) < BUTTON_COUNT {
-        BUTTONS.lock().unwrap()[control as usize]
+        BUTTONS.lock().unwrap_or_else(|e| e.into_inner())[control as usize]
     } else {
         false
     }
