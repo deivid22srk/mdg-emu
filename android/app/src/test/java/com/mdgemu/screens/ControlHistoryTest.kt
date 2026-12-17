@@ -24,11 +24,11 @@ class ControlHistoryTest {
             assertEquals("v${24 - i}", prev.name)
             p = prev
         }
-        assertFalse(h.canUndo())
-        assertTrue(h.canRedo())
+        assertFalse(h.canUndo)
+        assertTrue(h.canRedo)
         assertNull(h.undo(p))
         repeat(25) { i -> p = h.redo(p)!!; assertEquals("v${i + 1}", p.name) }
-        assertFalse(h.canRedo())
+        assertFalse(h.canRedo)
         assertNull(h.redo(p))
     }
 
@@ -38,7 +38,7 @@ class ControlHistoryTest {
         var p = profile("v0")
         repeat(60) { h.record(p); p = p.copy(name = p.name + ".") }
         var n = 0
-        while (h.canUndo()) { p = h.undo(p)!!; n++ }
+        while (h.canUndo) { p = h.undo(p)!!; n++ }
         assertEquals(50, n)
     }
 
@@ -50,6 +50,6 @@ class ControlHistoryTest {
         h.record(p); p = p.copy(name = "c")
         p = h.undo(p)!!
         h.record(p); p = p.copy(name = "x")
-        assertFalse(h.canRedo())
+        assertFalse(h.canRedo)
     }
 }
