@@ -871,8 +871,16 @@ pub fn button(control: u32) -> bool {
 mod tests {
     use super::*;
 
+    /// Os testes que SETAM o modo de saída compartilham statics globais e
+    /// rodam em threads paralelas: sem serializar, um teste pode restaurar
+    /// o modo Gamepad no meio de outro que precisa de KeyboardMouse (a
+    /// corrida quebrou o CI 49936607329 — escalonamento diferente do
+    /// local). O lock é solto no fim do escopo de cada teste.
+    static MODE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn axis_roundtrip_and_sanitize() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         set_axis(STICK_LEFT, 0.5, -0.25);
         assert_eq!(axis(STICK_LEFT), Axis { x: 0.5, y: -0.25 });
         set_axis(STICK_RIGHT, 2.0, f32::NAN);
@@ -884,6 +892,7 @@ mod tests {
 
     #[test]
     fn button_roundtrip() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         set_button(BUTTON_A, true);
         assert!(button(BUTTON_A));
         set_button(BUTTON_A, false);
@@ -893,6 +902,7 @@ mod tests {
 
     #[test]
     fn keyboard_state_bytes_marks_pressed_dik() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         reset_all();
         set_key(0x1C, true); // DIK_RETURN
         set_key(0x39, true); // DIK_SPACE
@@ -911,7 +921,8 @@ mod tests {
 
     #[test]
     fn pad_button_bridges_to_keyboard_key() {
-        reset_all();
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
+                reset_all();
         // A ponte pad → teclado existe SÓ no modo Teclado/Mouse explícito
         // (A7: no modo Gamepad — padrão — o pad não gera teclado).
         set_pad_output_mode(PadOutputMode::KeyboardMouse);
@@ -945,7 +956,8 @@ mod tests {
 
     #[test]
     fn gamepad_mode_generates_zero_keyboard_events() {
-        // A7 (missão): no modo Gamepad — PADRÃO — nenhum botão/eixo do
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
+                // A7 (missão): no modo Gamepad — PADRÃO — nenhum botão/eixo do
         // gamepad acende tecla no estado 256B.
         reset_all();
         assert_eq!(pad_output_mode(), PadOutputMode::Gamepad);
@@ -966,7 +978,8 @@ mod tests {
 
     #[test]
     fn pad_output_mode_roundtrip() {
-        set_pad_output_mode(PadOutputMode::KeyboardMouse);
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
+                set_pad_output_mode(PadOutputMode::KeyboardMouse);
         assert_eq!(pad_output_mode(), PadOutputMode::KeyboardMouse);
         set_pad_output_mode(PadOutputMode::Gamepad);
         assert_eq!(pad_output_mode(), PadOutputMode::Gamepad);
@@ -974,6 +987,7 @@ mod tests {
 
     #[test]
     fn pad_absent_neutralizes_state() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         // A8: desligar o Virtual Gamepad na UI solta TUDO imediatamente.
         reset_all();
         set_button(BUTTON_A, true);
@@ -991,6 +1005,7 @@ mod tests {
 
     #[test]
     fn joy_button_map_has_32_slots_and_new_controls() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         // A2: 32 botões; os índices 0..11 são o contrato do Madagascar
         // (não reordenar); 12..15 = L3/R3/LT/RT.
         assert_eq!(JOY_BUTTON_MAP.len(), 32);
@@ -1005,6 +1020,7 @@ mod tests {
 
     #[test]
     fn mouse_state_bytes_is_dimousestate2_and_consumes_deltas() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         reset_all();
         move_mouse(10, -5, 1);
         set_mouse_button(0, true);
@@ -1027,6 +1043,7 @@ mod tests {
 
     #[test]
     fn joy_state_bytes_is_dijoystate2() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         reset_all();
         set_axis(STICK_LEFT, 0.5, -1.0);
         set_axis(STICK_RIGHT, -0.25, 0.0);
@@ -1058,7 +1075,8 @@ mod tests {
 
     #[test]
     fn left_stick_becomes_arrows_with_hysteresis() {
-        reset_all();
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
+                reset_all();
         // A conversão stick → setas é do modo Teclado/Mouse (A7: no modo
         // Gamepad o pad não gera teclado).
         set_pad_output_mode(PadOutputMode::KeyboardMouse);
@@ -1086,6 +1104,7 @@ mod tests {
 
     #[test]
     fn pov_follows_dpad() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         reset_all();
         let pov0 = |s: &[u8; JOY_STATE_SIZE]| u32::from_le_bytes(s[32..36].try_into().unwrap());
         assert_eq!(pov0(&joy_state_bytes()), 0xFFFF_FFFF);
@@ -1104,6 +1123,7 @@ mod tests {
 
     #[test]
     fn parse_mouse_env_parses_deltas_and_buttons() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         let m = parse_mouse_env("dx=5,dy=3,b0");
         assert_eq!(m.dx, 5);
         assert_eq!(m.dy, 3);
@@ -1128,6 +1148,7 @@ mod tests {
 
     #[test]
     fn parse_pad_env_parses_axes_and_buttons() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         let pad = parse_pad_env("lx=1000,a");
         assert_eq!(pad.lx, Some(1000));
         assert_eq!(pad.ly, None);
@@ -1154,6 +1175,7 @@ mod tests {
 
     #[test]
     fn cursor_moves_with_relative_deltas_and_stops_at_display_edge() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         reset_all();
         set_display_size(800, 600);
         // Sem posição ainda: o primeiro movimento nasce no centro do display.
@@ -1176,6 +1198,7 @@ mod tests {
 
     #[test]
     fn set_mouse_pos_accumulates_di_delta_and_clamps() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         reset_all();
         set_display_size(800, 600);
         set_mouse_pos(100, 50);
@@ -1203,6 +1226,7 @@ mod tests {
 
     #[test]
     fn mouse_edges_keep_order_and_survive_rapid_click() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         reset_all();
         // Toque rápido: down e up ANTES de qualquer leitura do guest.
         set_mouse_button(0, true);
@@ -1237,6 +1261,7 @@ mod tests {
 
     #[test]
     fn env_buttons_become_edges_on_transition() {
+        let _mode_guard = MODE_TEST_LOCK.lock().unwrap();
         // Sem env: nada a sincronizar e a fila segue vazia.
         reset_all();
         std::env::remove_var("EMU_MOUSE");
