@@ -3554,3 +3554,179 @@ fn d3d8_draw_com_cubo_e_tci_reflexao_anexa_world_view() {
     // A matriz combinada (transform) é a mesma aqui (projeção identidade).
     assert_eq!(transform, Some(expected_wv));
 }
+
+#[test]
+fn d3d8_rs_tss_mapeiam_para_draw_state() {
+    // Mapeamento RS/TSS -> DrawState (Fase 3 rodada 2): cada número
+    // de estado setado pelo guest tem de aparecer no snapshot do
+    // draw — incluindo COLORARG0/ALPHAARG0 (26/27), que antes eram
+    // fixados em CURRENT no backend.
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let base = scratch(&mut m, 0x3000_0000, 0x1000);
+    let dev = create_device(&mut m, base);
+    let rs = |m: &mut emu_core::Machine, state: u32, value: u32| {
+        dev_call(m, 50, dev, &[state, value, 0, 0, 0, 0, 0, 0]);
+    };
+    let tss = |m: &mut emu_core::Machine, stage: u32, ty: u32, value: u32| {
+        dev_call(m, 63, dev, &[stage, ty, value, 0, 0, 0, 0, 0]);
+    };
+    // Alpha test / fog / tfactor.
+    rs(&mut m, 15, 1);
+    rs(&mut m, 24, 128);
+    rs(&mut m, 25, 5);
+    rs(&mut m, 60, 0x80ff_8040);
+    rs(&mut m, 28, 1);
+    rs(&mut m, 35, 3);
+    rs(&mut m, 34, 0xff00_00ff);
+    rs(&mut m, 36, 10.0f32.to_bits());
+    rs(&mut m, 37, 110.0f32.to_bits());
+    // Raster/stencil.
+    rs(&mut m, 7, 0);
+    rs(&mut m, 14, 0);
+    rs(&mut m, 23, 5);
+    rs(&mut m, 22, 3);
+    rs(&mut m, 8, 2);
+    rs(&mut m, 168, 0b0101);
+    rs(&mut m, 171, 2);
+    rs(&mut m, 47, (-2i32) as u32);
+    rs(&mut m, 52, 1);
+    rs(&mut m, 53, 2);
+    rs(&mut m, 54, 3);
+    rs(&mut m, 55, 4);
+    rs(&mut m, 56, 3);
+    rs(&mut m, 57, 7);
+    rs(&mut m, 58, 0x0f);
+    rs(&mut m, 59, 0xf0);
+    // Skinning/pontos.
+    rs(&mut m, 151, 2);
+    rs(&mut m, 154, 4.0f32.to_bits());
+    rs(&mut m, 156, 1);
+    // Stage 0: MULTIPLYADD c/ ARG0=TFACTOR, sampler completo.
+    tss(&mut m, 0, 1, 25);
+    tss(&mut m, 0, 2, 2);
+    tss(&mut m, 0, 3, 0);
+    tss(&mut m, 0, 26, 3);
+    tss(&mut m, 0, 4, 26);
+    tss(&mut m, 0, 5, 2);
+    tss(&mut m, 0, 6, 1);
+    tss(&mut m, 0, 27, 0);
+    tss(&mut m, 0, 28, 5);
+    tss(&mut m, 0, 11, 0x0001_0002);
+    tss(&mut m, 0, 16, 2);
+    tss(&mut m, 0, 17, 2);
+    tss(&mut m, 0, 18, 2);
+    tss(&mut m, 0, 13, 3);
+    tss(&mut m, 0, 14, 4);
+    tss(&mut m, 0, 25, 5);
+    tss(&mut m, 0, 15, 0xff11_2233);
+    tss(&mut m, 0, 19, 0.5f32.to_bits());
+    tss(&mut m, 0, 20, 2);
+    tss(&mut m, 0, 21, 4);
+    // Stage 1 explícito (entra na cadeia), stage 2 DISABLE encerra.
+    tss(&mut m, 1, 1, 7);
+    tss(&mut m, 2, 1, 1);
+    // Matrizes: WORLD translação, VIEW escala, PROJ identidade.
+    let ident = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let mut world = ident;
+    world[12] = 3.0;
+    let mut view = ident;
+    view[0] = 2.0;
+    write_matrix(&mut m, base + 0x100, &world);
+    dev_call(&mut m, 37, dev, &[256, base + 0x100, 0, 0, 0, 0, 0, 0]);
+    write_matrix(&mut m, base + 0x100, &view);
+    dev_call(&mut m, 37, dev, &[2, base + 0x100, 0, 0, 0, 0, 0, 0]);
+    write_matrix(&mut m, base + 0x100, &ident);
+    dev_call(&mut m, 37, dev, &[3, base + 0x100, 0, 0, 0, 0, 0, 0]);
+
+    let (vb, _content, _gpu_id) = create_vb(&mut m, 64, 0x144, base + 0x200);
+    dev_call(&mut m, 83, dev, &[0, vb, 28, 0, 0, 0, 0, 0]);
+    dev_call(&mut m, 70, dev, &[4, 0, 1, 0, 0, 0, 0, 0]);
+
+    let state = {
+        let log = log.lock().unwrap();
+        log.iter()
+            .find_map(|c| match c {
+                GpuCommand::Draw { state, .. } => Some(state.clone()),
+                _ => None,
+            })
+            .expect("draw emitido")
+    };
+    assert_eq!(state.alpha_test, 1 | (128 << 1) | (5 << 9));
+    assert_eq!(state.texture_factor, 0x80ff_8040);
+    assert!(state.fog.enable && state.fog.table_mode == 3);
+    assert_eq!(state.fog.color, 0xff00_00ff);
+    assert_eq!((state.fog.start, state.fog.end), (10.0, 110.0));
+    assert_eq!(state.raster.z_enable, Some(false));
+    assert_eq!(state.raster.z_write, Some(false));
+    assert_eq!(state.raster.z_func, 5);
+    assert_eq!(state.raster.cull_mode, Some(3));
+    assert_eq!(state.raster.fill_mode, 2);
+    assert_eq!(state.raster.color_write, 0b0101);
+    assert_eq!(state.raster.blend_op, 2);
+    assert_eq!(state.raster.zbias, -2);
+    assert!(state.raster.stencil.enable);
+    assert_eq!(
+        (
+            state.raster.stencil.fail,
+            state.raster.stencil.zfail,
+            state.raster.stencil.pass,
+            state.raster.stencil.func,
+            state.raster.stencil.reference,
+            state.raster.stencil.mask,
+            state.raster.stencil.write_mask
+        ),
+        (2, 3, 4, 3, 7, 0x0f, 0xf0)
+    );
+    assert_eq!(state.stage_count, 2);
+    let s0 = state.stages[0];
+    assert_eq!((s0.color_op, s0.color_arg1, s0.color_arg2, s0.color_arg0), (25, 2, 0, 3));
+    assert_eq!((s0.alpha_op, s0.alpha_arg1, s0.alpha_arg2, s0.alpha_arg0), (26, 2, 1, 0));
+    assert_eq!(s0.result_arg, 5);
+    assert_eq!(s0.texcoord_index, 0x0001_0002);
+    assert_eq!(
+        (s0.sampler.mag, s0.sampler.min, s0.sampler.mip),
+        (2, 2, 2)
+    );
+    assert_eq!(
+        (s0.sampler.addr_u, s0.sampler.addr_v, s0.sampler.addr_w),
+        (3, 4, 5)
+    );
+    assert_eq!(s0.sampler.border_color, 0xff11_2233);
+    assert_eq!(s0.sampler.lod_bias(), 0.5);
+    assert_eq!(s0.sampler.max_mip_level, 2);
+    assert_eq!(s0.sampler.max_anisotropy, 4);
+    assert_eq!(state.stages[1].color_op, 7);
+    assert_eq!(state.vertex_blend, 2);
+    assert_eq!(state.point_size, 4.0);
+    assert!(state.point_sprite);
+    // Viewport: sem SetViewport, None (não o default 1024x768).
+    assert_eq!(state.viewport, None);
+    assert_eq!(state.world, Some(world));
+    assert_eq!(state.view, Some(view));
+    // view_proj = VIEW x PROJ (sem WORLD).
+    assert_eq!(state.view_proj, Some(view));
+
+    // Depois de SetViewport, o snapshot carrega o viewport.
+    write_u32s(
+        &mut m,
+        base + 0x300,
+        &[10, 20, 320, 240, 0.0f32.to_bits(), 1.0f32.to_bits()],
+    );
+    dev_call(&mut m, 40, dev, &[base + 0x300, 0, 0, 0, 0, 0, 0, 0]);
+    dev_call(&mut m, 70, dev, &[4, 0, 1, 0, 0, 0, 0, 0]);
+    let log = log.lock().unwrap();
+    let states: Vec<_> = log
+        .iter()
+        .filter_map(|c| match c {
+            GpuCommand::Draw { state, .. } => Some(state.clone()),
+            _ => None,
+        })
+        .collect();
+    let vp = states[1].viewport.expect("viewport após SetViewport");
+    assert_eq!((vp.x, vp.y, vp.width, vp.height), (10.0, 20.0, 320.0, 240.0));
+}

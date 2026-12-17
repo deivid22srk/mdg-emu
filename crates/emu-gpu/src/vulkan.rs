@@ -494,6 +494,12 @@ pub struct DeviceCapabilities {
     pub d24s8: bool,
     pub multi_viewport: bool,
     pub fragment_stores_and_atomics: bool,
+    /// `VK_EXT_custom_border_color`: feature consultada via
+    /// features2 (a extensão anunciada não garante a feature).
+    /// `without_format` é o que permite sampler com format
+    /// UNDEFINED (compartilhado entre formatos de imagem).
+    pub custom_border_color: bool,
+    pub custom_border_color_without_format: bool,
     /// Extensões de device anunciadas (`vkEnumerateDeviceExtensionProperties`).
     pub extensions: std::collections::HashSet<String>,
     /// Formatos comprimidos com `SAMPLED_IMAGE` no tiling OPTIMAL.
@@ -1065,9 +1071,6 @@ impl VulkanGpu {
         //
         // SAFETY: physical válido e apiVersion >= 1.1 (checado acima).
         let capabilities = unsafe {
-            let mut feats2 = vk::PhysicalDeviceFeatures2::default();
-            instance.get_physical_device_features2(physical, &mut feats2);
-            let f = &feats2.features;
             let exts = instance
                 .enumerate_device_extension_properties(physical)
                 .unwrap_or_default()
@@ -1078,6 +1081,19 @@ impl VulkanGpu {
                         .into_owned()
                 })
                 .collect::<HashSet<String>>();
+            // Features2 com a struct do custom border color encadeada
+            // só quando a extensão é anunciada (consultar antes de
+            // habilitar: extensão presente != feature presente).
+            let mut cb_feats = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default();
+            let mut feats2 = vk::PhysicalDeviceFeatures2::default();
+            if exts.contains("VK_EXT_custom_border_color") {
+                feats2 = feats2.push_next(&mut cb_feats);
+            }
+            instance.get_physical_device_features2(physical, &mut feats2);
+            let f = &feats2.features;
+            let custom_border_color = cb_feats.custom_border_colors != 0;
+            let custom_border_color_without_format =
+                cb_feats.custom_border_color_without_format != 0;
             let mut supported_compressed_formats = Vec::new();
             for &fmt in BC_FORMATS.iter().chain(ASTC_FORMATS.iter()) {
                 let mut fp2 = vk::FormatProperties2::default();
@@ -1114,6 +1130,8 @@ impl VulkanGpu {
                     .contains(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT),
                 multi_viewport: f.multi_viewport != 0,
                 fragment_stores_and_atomics: f.fragment_stores_and_atomics != 0,
+                custom_border_color,
+                custom_border_color_without_format,
                 extensions: exts,
                 supported_compressed_formats,
             }
@@ -1160,7 +1178,8 @@ impl VulkanGpu {
         if mirror_clamp_ext {
             device_exts.push(ash::vk::KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_NAME.as_ptr());
         }
-        let custom_border_ext = capabilities.has_extension("VK_EXT_custom_border_color");
+        let custom_border_ext = capabilities.has_extension("VK_EXT_custom_border_color")
+            && capabilities.custom_border_color;
         if custom_border_ext {
             device_exts.push(ash::vk::EXT_CUSTOM_BORDER_COLOR_NAME.as_ptr());
         }
@@ -1176,8 +1195,10 @@ impl VulkanGpu {
             .fill_mode_non_solid(capabilities.fill_mode_non_solid)
             .large_points(capabilities.large_points);
         let mut custom_border_features = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default()
-            .custom_border_colors(true)
-            .custom_border_color_without_format(true);
+            .custom_border_colors(capabilities.custom_border_color)
+            .custom_border_color_without_format(
+                capabilities.custom_border_color_without_format,
+            );
         let mut device_create = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&device_exts)
@@ -2954,14 +2975,19 @@ impl VulkanGpu {
             _ => vk::SamplerAddressMode::REPEAT,
         };
         let uses_border = [state.addr_u, state.addr_v, state.addr_w].contains(&4);
+        // Custom border só com extensão + feature + without_format
+        // (o sampler é compartilhado entre formatos, então vai com
+        // format=UNDEFINED; sem without_format isso é inválido).
         let custom_border = uses_border
             && self
                 .capabilities
-                .has_extension("VK_EXT_custom_border_color");
+                .has_extension("VK_EXT_custom_border_color")
+            && self.capabilities.custom_border_color
+            && self.capabilities.custom_border_color_without_format;
         if uses_border && !custom_border {
             self.log_once(
                 "border",
-                "D3DTSS_BORDERCOLOR sem VK_EXT_custom_border_color: borda transparente/opaque básica".into(),
+                "D3DTSS_BORDERCOLOR sem VK_EXT_custom_border_color/feature/without_format: borda transparente/opaque básica".into(),
             );
         }
         let aniso_wanted = state.mag == 3 || state.min == 3 || state.max_anisotropy > 1;
@@ -2978,11 +3004,11 @@ impl VulkanGpu {
         }
         // MIPFILTER=NONE (0) desliga mip (maxLod=0); POINT=NEAREST,
         // LINEAR/ANISOTROPIC=LINEAR.
-        let (mipmap_mode, max_lod) = match state.mip {
-            0 => (vk::SamplerMipmapMode::NEAREST, 0.0),
-            1 => (vk::SamplerMipmapMode::NEAREST, 15.0),
-            _ => (vk::SamplerMipmapMode::LINEAR, 15.0),
+        let mipmap_mode = match state.mip {
+            0 | 1 => vk::SamplerMipmapMode::NEAREST,
+            _ => vk::SamplerMipmapMode::LINEAR,
         };
+        let (min_lod, max_lod) = sampler_lod_range(&state);
         let bc = state.border_color;
         let border_basic = if bc == 0xffff_ffff {
             vk::BorderColor::FLOAT_OPAQUE_WHITE
@@ -3011,7 +3037,7 @@ impl VulkanGpu {
             .mip_lod_bias(state.lod_bias())
             .anisotropy_enable(aniso > 1.0)
             .max_anisotropy(aniso)
-            .min_lod(state.max_mip_level as f32)
+            .min_lod(min_lod)
             .max_lod(max_lod)
             .border_color(border_basic);
         if custom_border {
@@ -4416,11 +4442,17 @@ impl VulkanGpu {
             let cam_pos = match &draw.world_view {
                 Some(wv) if !layout.rhw => {
                     if skinned {
-                        // world_view já inclui WORLD; p/ skinned usa só
-                        // a parte view aproximada via lighting.view.
-                        match &state.lighting {
-                            Some(l) => transform_point(&l.view, blended_pos),
-                            None => transform_point(wv, raw_pos),
+                        // blended_pos já está em mundo: câmera é só a
+                        // view (state.view, ou lighting.view). Sem
+                        // nenhuma, world_view sobre raw_pos é a
+                        // aproximação histórica.
+                        if let Some(view) = &state.view {
+                            transform_point(view, blended_pos)
+                        } else {
+                            match &state.lighting {
+                                Some(l) => transform_point(&l.view, blended_pos),
+                                None => transform_point(wv, raw_pos),
+                            }
                         }
                     } else {
                         transform_point(wv, raw_pos)
@@ -4439,13 +4471,21 @@ impl VulkanGpu {
                     1.0,
                 ]
             } else if let Some(m) = &draw.transform {
-                // Com skinning, `transform` (WVP do WORLD) não vale:
-                // recompõe clip a partir de world_pos via view*proj
-                // aproximado por transform/world — sem inversa, usa
-                // lighting.view + proj derivado não é possível; o
-                // caminho skinned usa transform sobre blended_pos
-                // (exato quando WORLD=identidade, caso comum).
-                let p = if skinned { blended_pos } else { raw_pos };
+                // Skinning: blended_pos já sofreu WORLD/WORLD1..3 na
+                // mistura, então o clip é view×proj (state.view_proj,
+                // sem WORLD) sobre blended_pos. Aplicar `transform`
+                // (WVP com WORLD) aplicava WORLD duas vezes quando
+                // WORLD != identidade. Sem view_proj (DrawState
+                // construído à mão), cai p/ o comportamento antigo,
+                // exato só com WORLD=identidade.
+                let (p, m) = if skinned {
+                    match &state.view_proj {
+                        Some(vp) => (blended_pos, vp),
+                        None => (blended_pos, m),
+                    }
+                } else {
+                    (raw_pos, m)
+                };
                 let cx = p[0] * m[0] + p[1] * m[4] + p[2] * m[8] + m[12];
                 let cy = p[0] * m[1] + p[1] * m[5] + p[2] * m[9] + m[13];
                 let cz = p[0] * m[2] + p[1] * m[6] + p[2] * m[10] + m[14];
@@ -5128,9 +5168,15 @@ impl VulkanGpu {
                 "FILLMODE não-sólido sem feature fillModeNonSolid: SOLID".into(),
             );
         }
+        // D3DCULL_CW (2) descarta faces CW em screen-space; com
+        // front_face=CCW no framebuffer Vulkan essas faces são as
+        // BACK (o quad RHW de frente, CW na tela, só some com
+        // BACK — teste fase3_rodada2). O mapeamento anterior
+        // (CW->FRONT, CCW->BACK) estava invertido: jogo que setava
+        // CULL_CCW explicitamente perdia as faces de frente.
         let cull_mode = match raster.cull_mode {
-            Some(2) => vk::CullModeFlags::FRONT,
-            Some(3) => vk::CullModeFlags::BACK,
+            Some(2) => vk::CullModeFlags::BACK,
+            Some(3) => vk::CullModeFlags::FRONT,
             _ => vk::CullModeFlags::NONE,
         };
         let rs = vk::PipelineRasterizationStateCreateInfo::default()
@@ -5647,7 +5693,11 @@ impl VulkanGpu {
         // aspecto do alvo escala p/ o alvo inteiro; sub-retângulo de
         // aspecto diferente é honrado; RHW usa viewport cheio +
         // scissor do guest (já está em screen-space).
-        let guest_vp = state.viewport.or(self.viewport).unwrap_or(Viewport {
+        // DrawState é a fonte autoritativa: None = alvo inteiro.
+        // Cair p/ `self.viewport` (último SetViewport) ressuscitava
+        // viewport velho depois de um SetRenderTarget que resetou
+        // o viewport p/ o alvo (rodada 2 da Fase 3).
+        let guest_vp = state.viewport.unwrap_or(Viewport {
             x: 0.0,
             y: 0.0,
             width: t_extent.width as f32,
@@ -5964,14 +6014,14 @@ impl VulkanGpu {
                 let mspec = make_spec(
                     FsKey::Diffuse,
                     (true, Blend::DstColor, Blend::Zero),
-                    state.raster,
+                    subsequent_raster(state.raster, depth_write),
                     d.stride,
                     var & !16,
                     tex.tex_dim(),
                     0,
                     false,
                     false,
-                    depth_write,
+                    false,
                 );
                 if let Ok(mp) = self.pipeline_for(&mspec) {
                     passes.push(PreparedPass {
@@ -6095,11 +6145,11 @@ impl VulkanGpu {
                             color_op: st.color_op,
                             color_arg1: st.color_arg1,
                             color_arg2: st.color_arg2,
-                            color_arg0: 1,
+                            color_arg0: st.color_arg0,
                             alpha_op: st.alpha_op,
                             alpha_arg1: st.alpha_arg1,
                             alpha_arg2: st.alpha_arg2,
-                            alpha_arg0: 1,
+                            alpha_arg0: st.alpha_arg0,
                             result_arg: st.result_arg,
                         }
                     })
@@ -6134,7 +6184,7 @@ impl VulkanGpu {
             };
             match plan {
                 Some(plan) => {
-                    for pass in plan {
+                    for (pass_idx, pass) in plan.into_iter().enumerate() {
                         let set = match pass.stage {
                             Some(i) => {
                                 self.texture_descriptor_for(stage_texs[i], state.stages[i].sampler)
@@ -6142,16 +6192,30 @@ impl VulkanGpu {
                             None => None,
                         };
                         let pverts = override_diffuse(&verts, pass.diffuse, &state);
-                        let mut raster = state.raster;
+                        // Passe 1: estado do jogo + alpha test (aprox.:
+                        // testa o alfa do 1º passe, não o final da
+                        // cadeia — testar nos passes seguintes mataria
+                        // fragmento já pintado e deixaria fantasma).
+                        // Passes 2+: subsequent_raster + sem depth
+                        // write (ver subsequent_raster).
+                        let (mut raster, pass_dw, pass_atest) = if pass_idx == 0 {
+                            (state.raster, depth_write, (atest_func, atest_ref))
+                        } else {
+                            (
+                                subsequent_raster(state.raster, depth_write),
+                                false,
+                                (0, 0),
+                            )
+                        };
                         raster.blend_op = pass.blend_op;
                         let fs = FsKey::Pass(
                             pass.dim,
                             pass.mode,
-                            atest_func,
-                            atest_ref,
+                            pass_atest.0,
+                            pass_atest.1,
                             state.point_sprite,
                         );
-                        cpu_pass!(fs, pass.blend, raster, set, &pverts, depth_write);
+                        cpu_pass!(fs, pass.blend, raster, set, &pverts, pass_dw);
                     }
                 }
                 None => {
@@ -6170,10 +6234,10 @@ impl VulkanGpu {
                         cpu_pass!(
                             FsKey::Diffuse,
                             (true, Blend::DstColor, Blend::Zero),
-                            state.raster,
+                            subsequent_raster(state.raster, depth_write),
                             None,
                             &verts,
-                            depth_write
+                            false
                         );
                     }
                 }
@@ -6187,11 +6251,11 @@ impl VulkanGpu {
                         color_op: s0.color_op,
                         color_arg1: s0.color_arg1,
                         color_arg2: s0.color_arg2,
-                        color_arg0: 1,
+                        color_arg0: s0.color_arg0,
                         alpha_op: s0.alpha_op,
                         alpha_arg1: s0.alpha_arg1,
                         alpha_arg2: s0.alpha_arg2,
-                        alpha_arg0: 1,
+                        alpha_arg0: s0.alpha_arg0,
                         result_arg: s0.result_arg,
                     }],
                     atest_func,
@@ -6225,10 +6289,10 @@ impl VulkanGpu {
                     cpu_pass!(
                         FsKey::Diffuse,
                         (true, Blend::DstColor, Blend::Zero),
-                        state.raster,
+                        subsequent_raster(state.raster, depth_write),
                         None,
                         &verts,
-                        depth_write
+                        false
                     );
                 }
             }
@@ -6248,10 +6312,10 @@ impl VulkanGpu {
                 cpu_pass!(
                     FsKey::Diffuse,
                     (true, Blend::DstColor, Blend::Zero),
-                    state.raster,
+                    subsequent_raster(state.raster, depth_write),
                     None,
                     &verts,
-                    depth_write
+                    false
                 );
             }
         }
@@ -6269,9 +6333,11 @@ impl VulkanGpu {
                     nv
                 })
                 .collect();
-            let mut raster = state.raster;
+            // Fog é passe subsequente: EQUAL/LESSEQUAL + sem stencil
+            // (fragmento morto por alpha test/ocluído não ganha fog
+            // fantasma quando o passe principal escreveu depth).
+            let mut raster = subsequent_raster(state.raster, depth_write);
             raster.blend_op = 1;
-            raster.stencil.enable = false;
             cpu_pass!(
                 FsKey::Pass(0, 1, 0, 0, false),
                 (true, Blend::SrcAlpha, Blend::InvSrcAlpha),
@@ -6307,14 +6373,20 @@ impl VulkanGpu {
         let t = target?;
         match self.textures.get(&t) {
             Some(tex)
-                if tex.vk_format == vk::Format::B8G8R8A8_UNORM && tex.kind == TextureKind::TwoD =>
+                if tex.vk_format == vk::Format::B8G8R8A8_UNORM
+                    && tex.kind == TextureKind::TwoD
+                    // Sem usage RENDERTARGET a imagem não tem
+                    // COLOR_ATTACHMENT: usar como framebuffer é
+                    // Vulkan inválido (validation/device lost em
+                    // driver real), mesmo o llvmpipe tolerando.
+                    && tex.usage == TextureUsage::RenderTarget =>
             {
                 Some(t)
             }
             Some(_) => {
                 self.log_once(
                     "rt-format",
-                    "render target fora de B8G8R8A8_UNORM/2D: fallback p/ back buffer".into(),
+                    "render target fora de B8G8R8A8_UNORM/2D ou sem usage RENDERTARGET: fallback p/ back buffer".into(),
                 );
                 None
             }
@@ -7081,16 +7153,15 @@ impl VulkanGpu {
                     .layer_count(1),
             )
         };
+        let (sx, sy) = clear_rect_scale(viewport, t_extent);
+        let scaled = |x: i32, y: i32| ((x as f32 * sx).round() as i32, (y as f32 * sy).round() as i32);
         let clear_rects: Vec<vk::ClearRect> = if rects.is_empty() {
             match viewport {
-                Some(vp) => clamp_rect(
-                    vp.x as i32,
-                    vp.y as i32,
-                    (vp.x + vp.width) as i32,
-                    (vp.y + vp.height) as i32,
-                )
-                .into_iter()
-                .collect(),
+                Some(vp) => {
+                    let (x1, y1) = scaled(vp.x as i32, vp.y as i32);
+                    let (x2, y2) = scaled((vp.x + vp.width) as i32, (vp.y + vp.height) as i32);
+                    clamp_rect(x1, y1, x2, y2).into_iter().collect()
+                }
                 None => clamp_rect(0, 0, t_extent.width as i32, t_extent.height as i32)
                     .into_iter()
                     .collect(),
@@ -7098,7 +7169,11 @@ impl VulkanGpu {
         } else {
             rects
                 .iter()
-                .filter_map(|r| clamp_rect(r[0], r[1], r[2], r[3]))
+                .filter_map(|r| {
+                    let (x1, y1) = scaled(r[0], r[1]);
+                    let (x2, y2) = scaled(r[2], r[3]);
+                    clamp_rect(x1, y1, x2, y2)
+                })
                 .collect()
         };
         if clear_rects.is_empty() {
@@ -8169,7 +8244,27 @@ impl GpuBackend for VulkanGpu {
                 // cmd_clear_attachments), sem descartar draws de outros
                 // alvos. O clear inicial do frame (Present) continua
                 // vindo de clear_pending quando não há ops.
-                if color.is_some() && rects.is_empty() && render_target.is_none() {
+                // Clear sem rects só é "total" se o viewport cobre o
+                // alvo (None, ou ancorado mesmo-aspecto que escala
+                // p/ o alvo inteiro). Viewport sub-retângulo (o céu
+                // 512×512 do Madagascar) é clear parcial na ordem
+                // do guest — virar clear_pending apagava o frame
+                // inteiro e descartava os draws pendentes.
+                let viewport_total = match viewport {
+                    None => true,
+                    Some(vp) => {
+                        vp.x.abs() < 0.5
+                            && vp.y.abs() < 0.5
+                            && vp.width > 0.0
+                            && vp.height > 0.0
+                            && ((vp.width / vp.height)
+                                - (self.rt_extent.width as f32
+                                    / self.rt_extent.height.max(1) as f32))
+                                .abs()
+                                < 0.01
+                    }
+                };
+                if color.is_some() && rects.is_empty() && render_target.is_none() && viewport_total {
                     // Clear total do back buffer: draws pendentes do
                     // back buffer seriam apagados — descarta só eles
                     // (otimização histórica) e registra o clear inicial.
@@ -9443,6 +9538,66 @@ struct MultipassPass {
     blend: (bool, Blend, Blend),
     blend_op: u8,
     diffuse: DiffuseOverride,
+}
+
+/// `(minLod, maxLod)` do sampler: `MAXMIPLEVEL` é o maior nível
+/// (menor imagem) permitido = minLod; `MIPFILTER=NONE` fixa
+/// maxLod=0. Sem clamp, MAXMIPLEVEL>0 + MIPFILTER=NONE dava
+/// minLod>maxLod, que a spec proíbe (VUID-VkSamplerCreateInfo-
+/// minLod-01070) e driver real pode rejeitar o sampler.
+fn sampler_lod_range(state: &SamplerState) -> (f32, f32) {
+    let max_lod = if state.mip == 0 { 0.0 } else { 15.0 };
+    let min_lod = (state.max_mip_level as f32).min(max_lod);
+    (min_lod, max_lod)
+}
+
+/// Escala de coordenadas guest -> alvo interno p/ rects de clear,
+/// consistente com a regra de viewport do draw: viewport ancorado
+/// na origem com o mesmo aspecto do alvo escala p/ o alvo inteiro
+/// (guest 640×480 num interno 1024×768: o draw escala, então o
+/// clear retangular também — sem isso o clear pintava só o canto
+/// superior esquerdo e segmentava o frame, a regressão de
+/// 2026-12-16). Viewport sub-retângulo de aspecto diferente é
+/// honrado cru (coords guest = coords do alvo), como no draw.
+/// CopyRects NÃO escala: rects de cópia são em pixels da
+/// superfície guest e a cópia GPU é 1:1 — se o back buffer interno
+/// difere do guest, a região copiada pode sair deslocada
+/// (parcial documentado em docs/roadmap-fase3.md).
+fn clear_rect_scale(viewport: Option<Viewport>, t_extent: Extent2D) -> (f32, f32) {
+    let Some(vp) = viewport else {
+        return (1.0, 1.0);
+    };
+    let anchored = vp.x.abs() < 0.5 && vp.y.abs() < 0.5;
+    let same_aspect = vp.width > 0.0
+        && vp.height > 0.0
+        && ((vp.width / vp.height) - (t_extent.width as f32 / t_extent.height.max(1) as f32))
+            .abs()
+            < 0.01;
+    if anchored && same_aspect {
+        (
+            t_extent.width as f32 / vp.width,
+            t_extent.height as f32 / vp.height,
+        )
+    } else {
+        (1.0, 1.0)
+    }
+}
+
+/// Raster dos passes subsequentes de um draw decomposto
+/// (multipass TSS, MODULATE em 2 passes, fog): stencil desligado
+/// (o passe 1 já aplicou/operação de stencil uma vez — repetir
+/// incrementaria/alteraria de novo) e depth func EQUAL quando o
+/// passe 1 escreveu depth (só fragmentos que venceram e escreveram
+/// recebem os passes seguintes: fragmento morto por alpha test ou
+/// ocluído não ganha fog/blend fantasma), LESSEQUAL quando o jogo
+/// desligou depth write (EQUAL nunca casaria com o depth antigo;
+/// nesse caso o fantasma é aproximação documentada). O chamador
+/// também passa `depth_write=false` p/ esses passes.
+fn subsequent_raster(raster: RasterState, first_depth_write: bool) -> RasterState {
+    let mut r = raster;
+    r.stencil.enable = false;
+    r.z_func = if first_depth_write { 3 } else { 4 }; // EQUAL / LESSEQUAL
+    r
 }
 
 /// Plano multipass fixed-function p/ a cadeia TSS no llvmpipe
@@ -14095,5 +14250,296 @@ mod tests {
             "point list canto: {:?}",
             fase3_px(&px, 250, 250)
         );
+    }
+    #[test]
+    fn rodada2_helpers_puros() {
+        // subsequent_raster: EQUAL c/ depth write, LESSEQUAL sem,
+        // stencil sempre desligado.
+        let mut raster = RasterState::default();
+        raster.stencil.enable = true;
+        raster.z_func = 5;
+        let r = subsequent_raster(raster, true);
+        assert_eq!(r.z_func, 3);
+        assert!(!r.stencil.enable);
+        assert_eq!(subsequent_raster(raster, false).z_func, 4);
+        // sampler LOD: min nunca passa de max.
+        let mut st = SamplerState::DEFAULT;
+        st.mip = 0;
+        st.max_mip_level = 3;
+        assert_eq!(sampler_lod_range(&st), (0.0, 0.0));
+        st.mip = 2;
+        assert_eq!(sampler_lod_range(&st), (3.0, 15.0));
+        // clear scale: ancorado mesmo aspecto escala; sub-retângulo não.
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 640.0,
+            height: 480.0,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+        let target = Extent2D {
+            width: 1024,
+            height: 768,
+        };
+        assert_eq!(clear_rect_scale(Some(vp), target), (1.6, 1.6));
+        let sub = Viewport { width: 512.0, height: 512.0, ..vp };
+        assert_eq!(clear_rect_scale(Some(sub), target), (1.0, 1.0));
+        assert_eq!(clear_rect_scale(None, target), (1.0, 1.0));
+    }
+
+    #[test]
+    fn fase3_rodada2_chain_cull_clear_fog_rt() {
+        let Some(mut gpu) = fase3_gpu() else { return };
+        let no_blend = (false, Blend::One, Blend::Zero);
+        // Chain FS forçado (mesmo no llvmpipe): criar o pipeline com
+        // MODULATE2X/ADDSIGNED2X/DOT3 valida o SPIR-V no driver —
+        // com OpConstant dentro da função isto falhava. Pixel não é
+        // assertado aqui (aritmética float do FS é quebrada no
+        // llvmpipe; fora dele o caminho é o de produção).
+        let spec = PipelineSpec {
+            fvf: FVF_XYZRHW_DIFFUSE_TEX1,
+            topology: vk::PrimitiveTopology::TRIANGLE_STRIP,
+            stride: canon_stride(2, 1, true, false),
+            fs: FsKey::Chain(spirv::FsSpec {
+                stages: vec![
+                    spirv::FsStage {
+                        dim: 1,
+                        color_op: 5,
+                        color_arg1: 2,
+                        color_arg2: 0,
+                        color_arg0: 1,
+                        alpha_op: 9,
+                        alpha_arg1: 2,
+                        alpha_arg2: 1,
+                        alpha_arg0: 1,
+                        result_arg: 1,
+                    },
+                    spirv::FsStage {
+                        dim: 1,
+                        color_op: 24,
+                        color_arg1: 2,
+                        color_arg2: 1,
+                        color_arg0: 3,
+                        alpha_op: 6,
+                        alpha_arg1: 2,
+                        alpha_arg2: 1,
+                        alpha_arg0: 3,
+                        result_arg: 1,
+                    },
+                ],
+                atest_func: 5,
+                atest_ref: 0,
+                tfactor: 0xffff_ffff,
+                point_sprite: false,
+                specular: true,
+                extra_uvs: 1,
+                uv0_dim: 2,
+            }),
+            blend: no_blend,
+            depth_test: false,
+            depth_write: false,
+            kind: TextureKind::TwoD,
+            variant: 0,
+            raster: RasterState::default(),
+            uv_dim: 2,
+            extra_uvs: 1,
+            specular_attr: true,
+            point_size_attr: false,
+        };
+        gpu.pipeline_for(&spec)
+            .expect("pipeline chain MODULATE2X/DOT3 deveria compilar");
+        // Cull mode: o quad RHW é CW em screen-space (frente no D3D):
+        // CULL_CW (2) descarta, CULL_CCW (3) desenha.
+        for (cull, expect_red) in [(2u8, false), (3u8, true), (1u8, true)] {
+            let mut state = DrawState::default();
+            state.raster.cull_mode = Some(cull);
+            fase3_clear(&mut gpu);
+            fase3_quad_rhw(&mut gpu, 0xffff_0000, 0.5, None, state, no_blend);
+            gpu.submit(GpuCommand::Present).unwrap();
+            let c = fase3_px(&gpu.readback().unwrap(), 128, 128);
+            if expect_red {
+                assert!(c[2] > 200, "cull={cull} deveria desenhar: {c:?}");
+            } else {
+                assert!(c[2] < 10, "cull={cull} deveria descartar: {c:?}");
+            }
+        }
+        // Clear mid-frame retangular apaga só a metade direita.
+        fase3_clear(&mut gpu);
+        fase3_quad_rhw(
+            &mut gpu,
+            0xffff_0000,
+            0.5,
+            None,
+            DrawState::default(),
+            no_blend,
+        );
+        gpu.submit(GpuCommand::Clear {
+            color: Some(ClearColor { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }),
+            depth: None,
+            stencil: None,
+            rects: vec![[128, 0, 256, 256]],
+            render_target: None,
+            viewport: None,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        assert!(fase3_px(&px, 64, 128)[2] > 200, "esquerda fica vermelha");
+        let right = fase3_px(&px, 192, 128);
+        assert!(right[0] > 200 && right[2] < 10, "direita vira azul: {right:?}");
+        // Clear escalado: viewport guest 128x128 ancorado mesmo
+        // aspecto do alvo 256x256; rect guest [64,0,128,128] vira
+        // metade direita inteira do alvo.
+        fase3_clear(&mut gpu);
+        gpu.submit(GpuCommand::Clear {
+            color: Some(ClearColor { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }),
+            depth: None,
+            stencil: None,
+            rects: vec![[64, 0, 128, 128]],
+            render_target: None,
+            viewport: Some(Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 128.0,
+                height: 128.0,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            }),
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        assert!(fase3_px(&px, 200, 128)[1] > 200, "clear escalado cobre x=200");
+        assert!(fase3_px(&px, 64, 128)[1] < 10, "clear escalado não cobre x=64");
+        // Clear sem rects com viewport sub-retângulo NÃO é total:
+        // apaga só o viewport (esquerda), preserva o draw à direita.
+        fase3_clear(&mut gpu);
+        fase3_quad_rhw(
+            &mut gpu,
+            0xffff_0000,
+            0.5,
+            None,
+            DrawState::default(),
+            no_blend,
+        );
+        gpu.submit(GpuCommand::Clear {
+            color: Some(ClearColor { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }),
+            depth: None,
+            stencil: None,
+            rects: Vec::new(),
+            render_target: None,
+            viewport: Some(Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: 128.0,
+                height: 256.0,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            }),
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let px = gpu.readback().unwrap();
+        assert!(fase3_px(&px, 64, 128)[0] > 200, "viewport clear pinta esquerda");
+        assert!(fase3_px(&px, 192, 128)[2] > 200, "direita preserva o draw");
+        // Fog fantasma: alpha test NEVER mata o passe principal;
+        // o passe de fog (EQUAL) não pode pintar por cima.
+        let mut state = DrawState::default();
+        state.alpha_test = 1 | (1 << 9); // NEVER
+        state.fog.enable = true;
+        state.fog.table_mode = 3;
+        state.fog.color = 0xff00_00ff;
+        state.fog.start = 0.0;
+        state.fog.end = 1.0;
+        fase3_clear(&mut gpu);
+        fase3_quad_xyz(&mut gpu, 0xffff_0000, state, no_blend);
+        gpu.submit(GpuCommand::Present).unwrap();
+        let c = fase3_px(&gpu.readback().unwrap(), 128, 128);
+        assert!(c[0] < 10 && c[2] < 10, "sem fog fantasma: {c:?}");
+        // RT sem usage RENDERTARGET é recusado (fallback bb);
+        // com usage é aceito.
+        let sampled = fase3_tex(&mut gpu, [255, 255, 255, 255], TextureUsage::Sampled);
+        let rt = fase3_tex(&mut gpu, [0, 0, 0, 255], TextureUsage::RenderTarget);
+        assert_eq!(gpu.target_valid(Some(sampled)), None);
+        assert_eq!(gpu.target_valid(Some(rt)), Some(rt));
+    }
+
+    #[test]
+    fn fase3_rodada2_skinning_world_nao_identidade() {
+        let Some(mut gpu) = fase3_gpu() else { return };
+        // XYZB2 peso 0.5: WORLD translada +2 em x, WORLD1 = ident.
+        // blended = raw + 1. view_proj translada -1: quad centrado.
+        // transform (WVP) = WORLD x view_proj = +1 líquido; o
+        // caminho antigo aplicava transform sobre blended (+1+1=+2,
+        // fora da tela) — WORLD duplo.
+        let vb = gpu
+            .create_buffer(BufferDesc {
+                size: 4 * 28,
+                usage: BufferUsage::Vertex,
+                dynamic: false,
+            })
+            .unwrap();
+        let mut data = Vec::new();
+        for (x, y, u, v) in [
+            (-1.0f32, -1.0f32, 0.0f32, 1.0f32),
+            (-1.0, 1.0, 0.0, 0.0),
+            (1.0, -1.0, 1.0, 1.0),
+            (1.0, 1.0, 1.0, 0.0),
+        ] {
+            for f in [x, y, 0.5, 0.5] {
+                data.extend_from_slice(&f.to_le_bytes());
+            }
+            data.extend_from_slice(&0xffff_0000u32.to_le_bytes());
+            data.extend_from_slice(&u.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        gpu.submit(GpuCommand::UpdateBuffer { buffer: vb, offset: 0, data })
+            .unwrap();
+        gpu.submit(GpuCommand::SetBlend {
+            enable: false,
+            src: Blend::One,
+            dst: Blend::Zero,
+        })
+        .unwrap();
+        let ident = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        let mut world = ident;
+        world[12] = 2.0;
+        let mut view_proj = ident;
+        view_proj[12] = -1.0;
+        let mut wvp = ident;
+        wvp[12] = 1.0;
+        let mut state = DrawState::default();
+        state.world = Some(world);
+        state.view = Some(ident);
+        state.view_proj = Some(view_proj);
+        state.vertex_blend = 1;
+        state.blend_matrices[0] = Some(ident);
+        fase3_clear(&mut gpu);
+        gpu.submit(GpuCommand::Draw {
+            vertex_buffer: vb,
+            index_buffer: None,
+            texture: None,
+            vertex_count: 4,
+            first_vertex: 0,
+            first_index: 0,
+            vertex_offset: 0,
+            index_format: 0,
+            primitive: Primitive::TriangleStrip,
+            fvf: 0x148,
+            stride: 28,
+            transform: Some(wvp),
+            world_view: Some(world),
+            texcoord_index: 0,
+            local_viewer: true,
+            sampler_state: SAMPLER_STATE_DEFAULT,
+            state,
+        })
+        .unwrap();
+        gpu.submit(GpuCommand::Present).unwrap();
+        let c = fase3_px(&gpu.readback().unwrap(), 128, 128);
+        assert!(c[2] > 200, "skinning WORLD!=ident centrado: {c:?}");
     }
 }

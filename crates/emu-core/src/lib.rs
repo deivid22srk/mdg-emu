@@ -2825,6 +2825,10 @@ pub struct Machine {
     /// em emit_draw e enqueue (emit_draw_resolved) por draw.
     prof_emit_resolve_ns: u64,
     prof_emit_enqueue_ns: u64,
+    /// Custo do `build_draw_state` por draw (Fase 3 rodada 2): só
+    /// sob EMU_PROF; `prof_draw_state_calls` = nº de draws medidos.
+    pub prof_draw_state_ns: u64,
+    pub prof_draw_state_calls: u64,
     /// Amostragem do resíduo: contabilidade pós-despacho JIT e glue do
     /// caminho interp (mnemonic + match), somas brutas + amostras.
     prof_post_ns_raw: u64,
@@ -3325,6 +3329,15 @@ pub struct Machine {
     /// `fvf102-findings.md` §1). Guardar o viewport aqui alimenta o
     /// fallback ortográfico de `resolve_transform` em `d3d8.rs`.
     pub viewport: (u32, u32, u32, u32, f32, f32),
+    /// `true` só depois de um `SetViewport` válido do guest (ou até
+    /// um `SetRenderTarget`, que redefine o viewport p/ o alvo
+    /// inteiro). Sem isso o `DrawState` carrega `viewport: None`
+    /// (alvo inteiro no backend): o default 1024×768 fotografado em
+    /// todo draw virava viewport real num alvo de outro aspecto e
+    /// escalava/clipava geometria que o jogo nunca pediu p/ clipar
+    /// (rodada 2 da Fase 3). `GetViewport` continua devolvendo
+    /// `viewport` (default D3D8) independente da flag.
+    pub viewport_explicit: bool,
     /// Anel de vertex buffers temporários para os draws UP: cada draw UP
     /// copia os vértices do ponteiro do guest para o próximo slot e
     /// desenha a partir dele. O anel existe porque o backend só lê o
@@ -4010,6 +4023,8 @@ impl Machine {
             prof_pre_thunk_ns: 0,
             prof_emit_resolve_ns: 0,
             prof_emit_enqueue_ns: 0,
+            prof_draw_state_ns: 0,
+            prof_draw_state_calls: 0,
             prof_post_ns_raw: 0,
             prof_post_samples: 0,
             prof_interp_glue_ns_raw: 0,
@@ -4199,6 +4214,7 @@ impl Machine {
             transform_logged: [None; 3],
             transform_log_lines: 0,
             viewport: (0, 0, 1024, 768, 0.0, 1.0),
+            viewport_explicit: false,
             up_vb_ring: [(None, 0); 4],
             up_vb_next: 0,
             up_ib_ring: [(None, 0); 2],
@@ -7252,7 +7268,7 @@ impl Machine {
                 .unwrap_or_default();
             let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
             eprintln!(
-                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={} resolve={} resf={} ress={} natbk={}/{}/{}/{}/{} natn={}/{}/{}/{}/{} natcov={}/{}/{}/{}/{}) interp={} hle={} loop_other={} loop_pre={} presched={} schedcall={} prethunk={} post={} glue={} emitres={} emitenq={} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
+                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={} resolve={} resf={} ress={} natbk={}/{}/{}/{}/{} natn={}/{}/{}/{}/{} natcov={}/{}/{}/{}/{}) interp={} hle={} loop_other={} loop_pre={} presched={} schedcall={} prethunk={} post={} glue={} emitres={} emitenq={} drawstate={}/{} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
                 s(wall),
                 s(self.prof_jit_ns),
                 s(p_tr),
@@ -7289,6 +7305,8 @@ impl Machine {
                 s(self.prof_interp_glue_ns_raw * 1024),
                 s(self.prof_emit_resolve_ns),
                 s(self.prof_emit_enqueue_ns),
+                s(self.prof_draw_state_ns),
+                self.prof_draw_state_calls,
                 self.dbg_iters,
                 self.dbg_thunk_hit,
                 self.dbg_watch_iters,

@@ -869,13 +869,26 @@ fn xform_read_extra(m: &Machine, device: Address, state: u32) -> Option<[f32; 16
 /// textura pai, cujo `data[4]`/`data[5]` são o id GPU) ou superfície
 /// standalone com id GPU em `data[6]` (CreateRenderTarget da Fase 3).
 /// `None` = sem recurso (back buffer implícito / SYSTEMMEM).
+///
+/// Nível mip (`data[3]` da superfície filha): só o nível 0 mapeia
+/// p/ o recurso GPU — o framebuffer/cópia do backend operam no
+/// nível 0, então devolver o pai p/ um nível > 0 renderizaria/
+/// copiaria no nível errado (tamanho e conteúdo). Nível > 0 cai
+/// p/ o caminho de bits do guest no CopyRects; como render target
+/// é parcial declarado (docs/roadmap-fase3.md): o draw vai p/ o
+/// back buffer em vez do mip.
 fn surface_gpu_resource(m: &Machine, surf: Address) -> Option<GpuResource> {
     if surf == 0 {
         return None;
     }
     let tex = m.com_data(surf, 2);
-    if tex != 0 && m.com_data(tex, 5) != 0 {
+    if tex != 0 && m.com_data(surf, 3) == 0 && m.com_data(tex, 5) != 0 {
         return Some(GpuResource(m.com_data(tex, 4)));
+    }
+    if tex != 0 {
+        // Filha de textura em mip > 0 (ou pai sem GPU): sem recurso
+        // standalone — não confundir com superfície CreateRenderTarget.
+        return None;
     }
     let gpu = m.com_data(surf, 6);
     if gpu != 0 {
@@ -903,6 +916,18 @@ fn current_viewport(m: &Machine) -> Viewport {
 /// shader quando um vs/ps com função está instalado — sem isso o
 /// default histórico vale e nenhum pixel muda.
 fn build_draw_state(m: &mut Machine, device: Address, fvf: u32) -> DrawState {
+    if m.prof_enabled {
+        let t0 = std::time::Instant::now();
+        let state = build_draw_state_inner(m, device, fvf);
+        m.prof_draw_state_ns += t0.elapsed().as_nanos() as u64;
+        m.prof_draw_state_calls += 1;
+        state
+    } else {
+        build_draw_state_inner(m, device, fvf)
+    }
+}
+
+fn build_draw_state_inner(m: &mut Machine, device: Address, fvf: u32) -> DrawState {
     let mut state = DrawState::default();
     // Texturas por stage.
     for stage in 0..8 {
@@ -914,9 +939,13 @@ fn build_draw_state(m: &mut Machine, device: Address, fvf: u32) -> DrawState {
             }
         });
     }
-    state.viewport = Some(current_viewport(m));
+    // Só fotografa viewport se o guest setou um (ver
+    // `Machine::viewport_explicit`); senão None = alvo inteiro.
+    state.viewport = m.viewport_explicit.then(|| current_viewport(m));
     state.render_target = surface_gpu_resource(m, m.com_data(device, 6));
     state.world = Some(m.transform_world);
+    state.view = Some(m.transform_view);
+    state.view_proj = Some(mat_mul(&m.transform_view, &m.transform_projection));
     let vs_handle = m.com_data(device, 11);
     let ps_handle = m.com_data(device, 12);
     with_dev_state(m, device, |st| {
@@ -967,6 +996,14 @@ fn build_draw_state(m: &mut Machine, device: Address, fvf: u32) -> DrawState {
         // MODULATE de um stage nunca tocado amostaria textura ausente;
         // os jogos setam DISABLE — quem não seta, não usa o stage).
         let mut count = 0u8;
+        // Stages com algum TSS explícito, numa passada só (antes:
+        // 28 lookups de HashMap por stage por draw).
+        let mut explicit_stages = 0u8;
+        for (stage, _ty) in st.tss.keys() {
+            if *stage < 8 {
+                explicit_stages |= 1 << stage;
+            }
+        }
         for stage in 0..8u32 {
             let tss = |ty: u32| {
                 st.tss
@@ -978,7 +1015,7 @@ fn build_draw_state(m: &mut Machine, device: Address, fvf: u32) -> DrawState {
             if color_op == 1 {
                 break;
             }
-            let any_explicit = (1..=28u32).any(|ty| st.tss.contains_key(&(stage, ty)));
+            let any_explicit = explicit_stages & (1 << stage) != 0;
             if stage > 0 && state.textures[stage as usize].is_none() && !any_explicit {
                 break;
             }
@@ -986,9 +1023,11 @@ fn build_draw_state(m: &mut Machine, device: Address, fvf: u32) -> DrawState {
                 color_op,
                 color_arg1: tss(2),
                 color_arg2: tss(3),
+                color_arg0: tss(26),
                 alpha_op: tss(4) as u8,
                 alpha_arg1: tss(5),
                 alpha_arg2: tss(6),
+                alpha_arg0: tss(27),
                 result_arg: tss(28),
                 texcoord_index: tss(11),
                 sampler: SamplerState {
@@ -1043,12 +1082,17 @@ fn build_draw_state(m: &mut Machine, device: Address, fvf: u32) -> DrawState {
         // sai de cena quando o jogo realmente acende uma luz.
         let fvf_b = fvf & 0xFFFF;
         let has_normal = matches!(fvf_b, 0x112 | 0x152);
-        let enabled_lights: Vec<Light> = st
-            .lights
-            .iter()
-            .filter(|(_, (_, en))| *en)
-            .map(|(_, (raw, _))| decode_light(raw))
-            .collect();
+        // Só decodifica luzes quando a iluminação vai ser anexada
+        // (antes: Vec + decode por draw, mesmo com LIGHTING off).
+        let enabled_lights: Vec<Light> = if rs(137) != 0 && has_normal {
+            st.lights
+                .iter()
+                .filter(|(_, (_, en))| *en)
+                .map(|(_, (raw, _))| decode_light(raw))
+                .collect()
+        } else {
+            Vec::new()
+        };
         if rs(137) != 0 && has_normal && !enabled_lights.is_empty() {
             let material = if st.material_set {
                 decode_material(&st.material)
@@ -7984,7 +8028,12 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 let dst_is_bb = dst_gpu.is_none()
                     && m.com_data(dst, 2) == 0
                     && m.com_data(dst, 0) == bw
-                    && m.com_data(dst, 1) == bh;
+                    && m.com_data(dst, 1) == bh
+                    // Simétrico ao src_is_bb: superfície standalone
+                    // COM bits do guest (CreateImageSurface do tamanho
+                    // do back buffer) não é o back buffer — tratá-la
+                    // como tal copiaria p/ a tela e perderia os bits.
+                    && m.com_data(dst, 5) == 0;
                 if (src_gpu.is_some() || src_is_bb)
                     && (dst_gpu.is_some() || dst_is_bb)
                     && !(src_is_bb && dst_is_bb)
@@ -8319,6 +8368,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 };
                 if tw > 0 && th > 0 {
                     m.viewport = (0, 0, tw, th, 0.0, 1.0);
+                    // Viewport = alvo inteiro: DrawState volta a
+                    // None (equivalente, sem risco de aspecto).
+                    m.viewport_explicit = false;
                 }
                 // Emite ao backend (ACHADO-024); o estado por draw
                 // também carrega o alvo (backend diferido).
@@ -8411,7 +8463,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 }
             }
             let target = surface_gpu_resource(m, m.com_data(this, 6));
-            let vp = current_viewport(m);
+            let vp = m.viewport_explicit.then(|| current_viewport(m));
             if let Some(gpu) = m.gpu.as_mut() {
                 let cmd = emu_api::gpu::GpuCommand::Clear {
                     color: clear_color,
@@ -8423,7 +8475,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     },
                     rects,
                     render_target: target,
-                    viewport: Some(vp),
+                    viewport: vp,
                 };
                 let _ = gpu.submit(cmd);
             }
@@ -8518,6 +8570,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     f32::from_le_bytes(buf[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]))
                 };
                 let vp = (rd32(0), rd32(1), rd32(2), rd32(3), rf32(4), rf32(5));
+                if vp.2 > 0 && vp.3 > 0 {
+                    m.viewport_explicit = true;
+                }
                 if vp.2 > 0 && vp.3 > 0 && vp != m.viewport {
                     if m.counters.set_viewport <= 10 {
                         eprintln!(

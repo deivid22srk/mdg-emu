@@ -191,9 +191,16 @@ pub struct StageState {
     pub color_op: u8,
     pub color_arg1: u32,
     pub color_arg2: u32,
+    /// `D3DTSS_COLORARG0` (26): terceiro argumento de
+    /// MULTIPLYADD/LERP (default CURRENT=1). Lido do guest na
+    /// rodada 2 — antes o backend fixava 1 e o jogo que setava
+    /// ARG0 era ignorado em silêncio.
+    pub color_arg0: u32,
     pub alpha_op: u8,
     pub alpha_arg1: u32,
     pub alpha_arg2: u32,
+    /// `D3DTSS_ALPHAARG0` (27), idem para o canal alfa.
+    pub alpha_arg0: u32,
     /// `D3DTSS_RESULTARG` cru (1=CURRENT, 5=TEMP).
     pub result_arg: u32,
     pub texcoord_index: u32,
@@ -212,9 +219,11 @@ impl Default for StageState {
             color_op: 4,
             color_arg1: 2,
             color_arg2: 1,
+            color_arg0: 1,
             alpha_op: 2,
             alpha_arg1: 2,
             alpha_arg2: 1,
+            alpha_arg0: 1,
             result_arg: 1,
             texcoord_index: 0,
             sampler: SamplerState::DEFAULT,
@@ -498,6 +507,14 @@ pub struct DrawState {
     /// Matriz world (para clip planes/skinning quando não há
     /// iluminação, que já a carrega).
     pub world: Option<[f32; 16]>,
+    /// Matriz view corrente (câmera p/ skinning/fog sem iluminação).
+    pub view: Option<[f32; 16]>,
+    /// `view × projection` (sem WORLD): o clip do caminho skinned
+    /// parte da posição já misturada em espaço de mundo
+    /// (WORLD/WORLD1..3 aplicados na mistura), então aplicar o
+    /// `transform` do draw (WVP, com WORLD) aplicava WORLD duas
+    /// vezes quando WORLD ≠ identidade (rodada 2 da Fase 3).
+    pub view_proj: Option<[f32; 16]>,
     /// `D3DRS_VERTEXBLEND` cru (0=DISABLE, 1..3 = nº de matrizes−1,
     /// 256=TWEENING) e as matrizes WORLD1..3 para skinning.
     pub vertex_blend: u32,
@@ -524,6 +541,8 @@ impl Default for DrawState {
             lighting: None,
             clip_planes: [None; 6],
             world: None,
+            view: None,
+            view_proj: None,
             vertex_blend: 0,
             blend_matrices: [None; 3],
             point_size: 1.0,
