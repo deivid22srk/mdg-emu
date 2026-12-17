@@ -105,11 +105,19 @@
     "interfaces": [
       {
         "name": "kernel32",
-        "total": 171,
-        "implemented": 171,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
+        "total": 218,
+        "implemented": 206,
+        "partial": 10,
+        "stub": 2,
+        "percent": 94
+      },
+      {
+        "name": "user32",
+        "total": 191,
+        "implemented": 105,
+        "partial": 34,
+        "stub": 52,
+        "percent": 55
       },
       {
         "name": "msvcrt",
@@ -120,12 +128,12 @@
         "percent": 100
       },
       {
-        "name": "user32",
-        "total": 83,
-        "implemented": 83,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
+        "name": "gdi32",
+        "total": 107,
+        "implemented": 36,
+        "partial": 38,
+        "stub": 33,
+        "percent": 34
       },
       {
         "name": "wsock32",
@@ -137,19 +145,19 @@
       },
       {
         "name": "oleaut32",
-        "total": 18,
-        "implemented": 18,
-        "partial": 0,
+        "total": 28,
+        "implemented": 26,
+        "partial": 2,
         "stub": 0,
-        "percent": 100
+        "percent": 93
       },
       {
-        "name": "gdi32",
-        "total": 16,
-        "implemented": 16,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
+        "name": "advapi32",
+        "total": 19,
+        "implemented": 9,
+        "partial": 7,
+        "stub": 3,
+        "percent": 47
       },
       {
         "name": "winmm",
@@ -160,6 +168,22 @@
         "percent": 100
       },
       {
+        "name": "ole32",
+        "total": 14,
+        "implemented": 10,
+        "partial": 1,
+        "stub": 3,
+        "percent": 71
+      },
+      {
+        "name": "msi",
+        "total": 10,
+        "implemented": 0,
+        "partial": 2,
+        "stub": 8,
+        "percent": 0
+      },
+      {
         "name": "opengl32",
         "total": 10,
         "implemented": 8,
@@ -168,27 +192,19 @@
         "percent": 80
       },
       {
-        "name": "ole32",
-        "total": 8,
-        "implemented": 8,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
-      },
-      {
-        "name": "advapi32",
-        "total": 7,
-        "implemented": 7,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
-      },
-      {
         "name": "ddraw",
         "total": 6,
         "implemented": 0,
         "partial": 6,
         "stub": 0,
+        "percent": 0
+      },
+      {
+        "name": "version",
+        "total": 6,
+        "implemented": 0,
+        "partial": 0,
+        "stub": 6,
         "percent": 0
       },
       {
@@ -200,28 +216,28 @@
         "percent": 60
       },
       {
+        "name": "shell32",
+        "total": 5,
+        "implemented": 2,
+        "partial": 2,
+        "stub": 1,
+        "percent": 40
+      },
+      {
         "name": "dinput",
         "total": 2,
         "implemented": 2,
         "partial": 0,
         "stub": 0,
         "percent": 100
-      },
-      {
-        "name": "shell32",
-        "total": 1,
-        "implemented": 1,
-        "partial": 0,
-        "stub": 0,
-        "percent": 100
       }
     ],
     "total": {
-      "total": 545,
-      "implemented": 514,
-      "partial": 31,
-      "stub": 0,
-      "percent": 94
+      "total": 839,
+      "implemented": 604,
+      "partial": 127,
+      "stub": 108,
+      "percent": 72
     }
   },
   "directinput": {
@@ -823,7 +839,7 @@
         "note": "DirectX diagnostics (DxDiag). No game in the set imports it."
       }
     ],
-    "note": "Whole DLLs/components with no HLE module at all. Total = full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games) \u2014 see MISSING in tools/progress.py."
+    "note": "Whole DLLs/components against their full official surface (Wine .spec named exports / DirectX 8 SDK headers), except mfc42 (total = functions imported by the 3 games). Most have no HLE module at all; a few (DirectDraw, OLEAUT32, COMCTL32, WSOCK32, MSI, VERSION) have minimal modules whose audited functions are counted in the Win32 section \u2014 see MISSING in tools/progress.py."
   },
   "cpu_instructions": {
     "total": {
@@ -1085,7 +1101,7 @@
   },
   "notes": [
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-    "Win32 HLE: 542 unique functions across 14 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+    "Win32 HLE: 828 unique functions across 16 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
     "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
     "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
     "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'."

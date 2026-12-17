@@ -96,13 +96,17 @@ de integração do estado). Só o orquestrador altera `emu-api`.
 
 - `unsafe` confinado: memória do guest, JIT, FFI do Vulkan, `dlopen`; cada bloco
   com `// SAFETY:`. Crates sem necessidade usam `#![forbid(unsafe_code)]`
-  (`emu-api`, `emu-pe`, `emu-vfs`, `emu-spirv`); os com `unsafe` usam
+  (`emu-api`, `emu-pe`, `emu-vfs`, `emu-d3d8`; em nível de módulo,
+  `emu-gpu/src/spirv.rs` e `emu-platform/src/image.rs`); os com `unsafe` usam
   `#![deny(unsafe_op_in_unsafe_fn)]`.
 - Estado explícito: um `Machine` central (em `emu-core`) com tabelas de handles
   (arena + índices). Nada de `Rc<RefCell<...>>` — evita brigar com o borrow
   checker e já prepara o savestate.
 - Erros com `Result` e tipos próprios. Em caminho quente, sem alocação.
-- `cargo fmt`/`clippy -D warnings` limpos. Cada crate tem README e testes.
+- `cargo fmt`/`clippy -D warnings` limpos é a meta; hoje há baseline
+  conhecido (ver job `rust-lint` em `.github/workflows/rust.yml`, ainda
+  não-bloqueante). `cargo test --workspace` + `cargo check --workspace`
+  são gate bloqueante no mesmo workflow. Cada crate tem README e testes.
 
 ## Ordem dos marcos
 

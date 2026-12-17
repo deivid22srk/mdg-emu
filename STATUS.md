@@ -2,6 +2,16 @@
 
 Estado atual do emulador. Atualizado a cada marco.
 
+> **Nota de correção (2026-12-17, Fase 0 do roadmap de compatibilidade):**
+> este arquivo é um diário histórico de sessões — as afirmações antigas de
+> "124 suites sem regressão" (sessão 2026-12-13, abaixo) não se sustentavam:
+> uma auditoria mediu 10 testes falhando em 4 suites no master sem nenhum
+> CI detectar. As suítes foram consertadas e `cargo test --workspace` +
+> `cargo check --workspace` viraram gate bloqueante de CI
+> (`.github/workflows/rust.yml`). Para números atuais de cobertura use o
+> mapa gerado (`docs/progress.md`, `python3 tools/progress.py --check`);
+> para o estado dos jogos, o README.
+
 **Última atualização:** sessão de correções de raiz no **recompilador JIT**
 x86→AArch64. O JIT passou de "mais lento que o interpretador e com divergência
 de contabilidade" para **funcionalmente equivalente**. Correções desta sessão:
