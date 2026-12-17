@@ -90,6 +90,10 @@ fn install_panic_hook() {
 /// (frames sem CFI) não desenrola até aqui e aborta; nesse caminho o
 /// hook de `install_panic_hook` é quem deixa o diagnóstico.
 fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Option<T> {
+    // Hook cedo: qualquer entrada JNI (mesmo antes do nativeStart, ex.:
+    // nativeSetIsoWorkDir chamado na abertura do app) já deixa o hook
+    // instalado para panics em outras threads terem diagnóstico.
+    install_panic_hook();
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(v) => Some(v),
         Err(payload) => {
@@ -506,15 +510,12 @@ mod aaudio {
         capacity_frames: i32,
     }
 
-    type DataCallback =
-        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut AudioBuffer) -> i32;
+    type DataCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut AudioBuffer) -> i32;
     type ErrorCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, i32);
     type CreateBuilder = unsafe extern "C" fn(*mut *mut c_void) -> i32;
     type DeleteBuilder = unsafe extern "C" fn(*mut c_void);
-    type SetDataCallback =
-        unsafe extern "C" fn(*mut c_void, DataCallback, *mut c_void);
-    type SetErrorCallback =
-        unsafe extern "C" fn(*mut c_void, ErrorCallback, *mut c_void);
+    type SetDataCallback = unsafe extern "C" fn(*mut c_void, DataCallback, *mut c_void);
+    type SetErrorCallback = unsafe extern "C" fn(*mut c_void, ErrorCallback, *mut c_void);
     // Os setters do builder retornam `void` no NDK (não `aaudio_result_t`):
     // declará-los com retorno e conferir o "código" leria lixo do
     // registrador e poderia reprovar a abertura do stream sem motivo.
@@ -574,10 +575,7 @@ mod aaudio {
             set_error_callback: sym(handle, "AAudioStreamBuilder_setErrorCallback")?,
             set_direction: sym(handle, "AAudioStreamBuilder_setDirection")?,
             set_sharing_mode: sym(handle, "AAudioStreamBuilder_setSharingMode")?,
-            set_performance_mode: sym(
-                handle,
-                "AAudioStreamBuilder_setPerformanceMode",
-            )?,
+            set_performance_mode: sym(handle, "AAudioStreamBuilder_setPerformanceMode")?,
             set_format: sym(handle, "AAudioStreamBuilder_setFormat")?,
             set_channel_count: sym(handle, "AAudioStreamBuilder_setChannelCount")?,
             set_sample_rate: sym(handle, "AAudioStreamBuilder_setSampleRate")?,
@@ -610,8 +608,7 @@ mod aaudio {
                 return AAUDIO_CALLBACK_CONTINUE;
             }
             let frames = buf.num_frames as usize;
-            let out =
-                std::slice::from_raw_parts_mut(buf.buffer as *mut i16, frames * 2);
+            let out = std::slice::from_raw_parts_mut(buf.buffer as *mut i16, frames * 2);
             ring.pop_into(out);
             AAUDIO_CALLBACK_CONTINUE
         }
@@ -620,11 +617,7 @@ mod aaudio {
     /// Callback de erro do AAudio: só registra o código. Parar/fechar o
     /// stream a partir daqui é proibido pelo NDK — o `poll()` reabre o
     /// stream na thread do jogo.
-    unsafe extern "C" fn error_callback(
-        _stream: *mut c_void,
-        _user_data: *mut c_void,
-        error: i32,
-    ) {
+    unsafe extern "C" fn error_callback(_stream: *mut c_void, _user_data: *mut c_void, error: i32) {
         STREAM_ERROR.store(error, Ordering::SeqCst);
     }
 
@@ -780,7 +773,9 @@ mod aaudio {
             frames: 0,
             pushes: 0,
         }));
-        eprintln!("[mdg-emu] audio android: fallback Pull ({reason}) — Kotlin drena via AudioTrack");
+        eprintln!(
+            "[mdg-emu] audio android: fallback Pull ({reason}) — Kotlin drena via AudioTrack"
+        );
     }
 
     /// Abre o stream de saída e instala o [`AAudioSink`] como sink global
@@ -938,7 +933,10 @@ mod aaudio {
     /// Uma linha de diagnóstico para o logcat / `nativeAudioStatus()`.
     pub fn status() -> String {
         if FALLBACK_PULL.load(Ordering::SeqCst) {
-            let why = LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let why = LAST_FAILURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             return format!("pull {}Hz (AAudio falhou: {why})", PULL_RATE);
         }
         let rate = STREAM_RATE.load(Ordering::SeqCst);
@@ -1027,7 +1025,11 @@ fn native_start_inner(
     // (logado pelo app no stop) — é a prova de onde a thread ficou.
     // Sem spec e sem variável, nada acontece.
     let aff = {
-        let jni_spec = STATE.affinity_spec.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let jni_spec = STATE
+            .affinity_spec
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         match jni_spec {
             Some(s) => emu_core::affinity::apply_spec(&s),
             None => emu_core::affinity::apply_from_env(),
@@ -1035,7 +1037,10 @@ fn native_start_inner(
     };
     if let Some(rep) = aff {
         eprintln!("[mdg-emu] {rep}");
-        *STATE.affinity_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(rep.detail.clone());
+        *STATE
+            .affinity_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(rep.detail.clone());
     }
 
     // `path` pode ser: a pasta do jogo (diretório), um `.exe` absoluto, ou um
@@ -1121,7 +1126,11 @@ fn iso_work_dir(iso_path: &str) -> std::path::PathBuf {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var("EMU_ISO_WORK_DIR").ok().map(std::path::PathBuf::from))
+        .or_else(|| {
+            std::env::var("EMU_ISO_WORK_DIR")
+                .ok()
+                .map(std::path::PathBuf::from)
+        })
         .unwrap_or_else(std::env::temp_dir);
     let dir = base.join(format!("mdgemu-{safe}-work"));
     let _ = std::fs::create_dir_all(&dir);
@@ -1137,10 +1146,17 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetIsoWorkDir(
     _this: JClass,
     path: JString,
 ) {
-    let value: String = env
-        .get_string(&path)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let _ = guarded("nativeSetIsoWorkDir", || {
+        Java_com_mdgemu_NativeBridge_nativeSetIsoWorkDir_inner(env, _this, path)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeSetIsoWorkDir_inner(
+    mut env: JNIEnv,
+    _this: JClass,
+    path: JString,
+) {
+    let value: String = env.get_string(&path).map(|s| s.into()).unwrap_or_default();
     let value = value.trim().to_string();
     let stored = if value.is_empty() { None } else { Some(value) };
     eprintln!(
@@ -1227,7 +1243,12 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     // `emu run`): vão para a linha de comando do guest
     // (`"<exe>" <args>`), montada no `Machine::start`. Sem eles o Antz sai
     // com 123 (exige `-C<n>`); vazio = sem mudança de comportamento.
-    if let Some(args) = STATE.cmdline_args.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+    if let Some(args) = STATE
+        .cmdline_args
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
         machine.cmdline_args = args;
     }
 
@@ -1245,7 +1266,11 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
         #[cfg(target_os = "android")]
         {
             use emu_api::gpu::GpuBackend;
-            let requested_driver = STATE.driver_path.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let requested_driver = STATE
+                .driver_path
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let cfg = emu_gpu::VulkanConfig {
                 surface: emu_gpu::SurfaceKind::Android { window },
                 width: display_w,
@@ -1265,7 +1290,8 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
                                 "gpu android: {name} ({display_w}x{display_h}) — {driver_status}"
                             );
                             eprintln!("[mdg-emu] {status}");
-                            *STATE.gpu_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+                            *STATE.gpu_status.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(status);
                             machine.gpu = Some(Box::new(gpu));
                         }
                         Err(e) => {
@@ -1305,7 +1331,8 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
     // método) para o app logar via `nativeJitStatus()` — só quando o JIT
     // foi pedido; com CPU=interpreter não há probe.
     if requested {
-        *STATE.jit_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(emu_cpu_jit::jit::probe_detail());
+        *STATE.jit_status.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(emu_cpu_jit::jit::probe_detail());
     } else {
         *STATE.jit_status.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
@@ -1323,10 +1350,13 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
             // A pasta do jogo vira `C:\` no guest; as escritas vão para
             // um diretório de trabalho (o ISO é somente leitura).
             let write_root = iso_work_dir(exe);
+            // Registro persistente (ACHADO-037) no diretório gravável.
+            machine.set_registry_path(write_root.join("registry.dat"));
             machine.files.set_iso_root(iso, &exe_dir, write_root);
         }
         None => {
             if let Some(dir) = std::path::Path::new(exe).parent() {
+                machine.set_registry_path(dir.join("registry.dat"));
                 machine.files.set_root(dir.to_path_buf());
             }
         }
@@ -1389,7 +1419,10 @@ fn run_game(exe: &str, width: u32, height: u32, window: usize) -> bool {
             } else {
                 format!("{s} {cpu}")
             };
-            *STATE.present_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(full);
+            *STATE
+                .present_status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(full);
         }
         let fps = STATE.fps_limit.load(Ordering::SeqCst);
         if fps > 0 {
@@ -1418,6 +1451,12 @@ fn run_idle_loop() -> bool {
 /// de um fim de sessão não vaza para a próxima).
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _this: JClass) {
+    let _ = guarded("nativeStop", || {
+        Java_com_mdgemu_NativeBridge_nativeStop_inner(_env, _this)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeStop_inner(_env: JNIEnv, _this: JClass) {
     STATE.running.store(false, Ordering::SeqCst);
     // Libera o sink de áudio (fecha o stream AAudio no Android).
     uninstall_audio_sink();
@@ -1431,6 +1470,12 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _th
 /// precisa atravessar um estado já limpo.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePause(_env: JNIEnv, _this: JClass) {
+    let _ = guarded("nativePause", || {
+        Java_com_mdgemu_NativeBridge_nativePause_inner(_env, _this)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativePause_inner(_env: JNIEnv, _this: JClass) {
     STATE.paused.store(true, Ordering::SeqCst);
     #[cfg(target_os = "android")]
     aaudio::pause();
@@ -1440,6 +1485,12 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePause(_env: JNIEnv, _t
 /// `nativeResume()`.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeResume(_env: JNIEnv, _this: JClass) {
+    let _ = guarded("nativeResume", || {
+        Java_com_mdgemu_NativeBridge_nativeResume_inner(_env, _this)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeResume_inner(_env: JNIEnv, _this: JClass) {
     STATE.paused.store(false, Ordering::SeqCst);
     #[cfg(target_os = "android")]
     aaudio::resume();
@@ -1456,10 +1507,14 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeResume(_env: JNIEnv, _
 /// `nativeAudioStart()`: garante o sink instalado (no-op se já há um).
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStart(
-    _env: JNIEnv,
-    _this: JClass,
-) {
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStart(_env: JNIEnv, _this: JClass) {
+    let _ = guarded("nativeAudioStart", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioStart_inner(_env, _this)
+    });
+}
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioStart_inner(_env: JNIEnv, _this: JClass) {
     if !emu_audio::has_global_sink() {
         aaudio::install();
     }
@@ -1468,10 +1523,14 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStart(
 /// `nativeAudioStop()`: fecha o stream / desmarca o áudio.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStop(
-    _env: JNIEnv,
-    _this: JClass,
-) {
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStop(_env: JNIEnv, _this: JClass) {
+    let _ = guarded("nativeAudioStop", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioStop_inner(_env, _this)
+    });
+}
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioStop_inner(_env: JNIEnv, _this: JClass) {
     uninstall_audio_sink();
 }
 
@@ -1479,19 +1538,27 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStop(
 /// (a posição congela). No modo Pull o dreno do Kotlin é quem para.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioPause(
-    _env: JNIEnv,
-    _this: JClass,
-) {
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioPause(_env: JNIEnv, _this: JClass) {
+    let _ = guarded("nativeAudioPause", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioPause_inner(_env, _this)
+    });
+}
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioPause_inner(_env: JNIEnv, _this: JClass) {
     aaudio::pause();
 }
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioResume(
-    _env: JNIEnv,
-    _this: JClass,
-) {
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioResume(_env: JNIEnv, _this: JClass) {
+    let _ = guarded("nativeAudioResume", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioResume_inner(_env, _this)
+    });
+}
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioResume_inner(_env: JNIEnv, _this: JClass) {
     aaudio::resume();
 }
 
@@ -1502,7 +1569,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioLockRate(
     _env: JNIEnv,
     _this: JClass,
 ) {
+    let _ = guarded("nativeAudioLockRate", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioLockRate_inner(_env, _this)
+    });
 }
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioLockRate_inner(_env: JNIEnv, _this: JClass) {}
 
 /// `nativeAudioRate() -> int`: taxa do modo Pull em Hz (fixa, 48 kHz).
 #[cfg(target_os = "android")]
@@ -1511,6 +1584,14 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRate(
     _env: JNIEnv,
     _this: JClass,
 ) -> jint {
+    guarded("nativeAudioRate", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioRate_inner(_env, _this)
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioRate_inner(_env: JNIEnv, _this: JClass) -> jint {
     aaudio::pull_rate() as jint
 }
 
@@ -1519,6 +1600,17 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRate(
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRateReady(
+    _env: JNIEnv,
+    _this: JClass,
+) -> jboolean {
+    guarded("nativeAudioRateReady", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioRateReady_inner(_env, _this)
+    })
+    .unwrap_or(JNI_FALSE)
+}
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioRateReady_inner(
     _env: JNIEnv,
     _this: JClass,
 ) -> jboolean {
@@ -1537,6 +1629,17 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioNeedsPull(
     _env: JNIEnv,
     _this: JClass,
 ) -> jboolean {
+    guarded("nativeAudioNeedsPull", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioNeedsPull_inner(_env, _this)
+    })
+    .unwrap_or(JNI_FALSE)
+}
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioNeedsPull_inner(
+    _env: JNIEnv,
+    _this: JClass,
+) -> jboolean {
     if aaudio::needs_pull() {
         JNI_TRUE
     } else {
@@ -1551,6 +1654,14 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioStatus(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
+    guarded("nativeAudioStatus", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioStatus_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioStatus_inner(env: JNIEnv, _this: JClass) -> jstring {
     match env.new_string(aaudio::status()) {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -1570,6 +1681,20 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRead(
     offset: jint,
     len: jint,
 ) -> jint {
+    guarded("nativeAudioRead", || {
+        Java_com_mdgemu_NativeBridge_nativeAudioRead_inner(env, _this, arr, offset, len)
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(target_os = "android")]
+fn Java_com_mdgemu_NativeBridge_nativeAudioRead_inner(
+    env: JNIEnv,
+    _this: JClass,
+    arr: JShortArray,
+    offset: jint,
+    len: jint,
+) -> jint {
     let Ok(arr_len) = env.get_array_length(&arr) else {
         return 0;
     };
@@ -1581,10 +1706,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRead(
     }
     let mut scratch = vec![0i16; len as usize];
     let samples = aaudio::read_pull(&mut scratch);
-    if env
-        .set_short_array_region(&arr, offset, &scratch)
-        .is_err()
-    {
+    if env.set_short_array_region(&arr, offset, &scratch).is_err() {
         return 0;
     }
     (samples / 2) as jint
@@ -1593,6 +1715,20 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAudioRead(
 /// `nativeSurfaceChanged(surface, w, h)`.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSurfaceChanged(
+    mut env: JNIEnv,
+    _this: JClass,
+    surface: JObject,
+    _width: jint,
+    _height: jint,
+) {
+    let _ = guarded("nativeSurfaceChanged", || {
+        Java_com_mdgemu_NativeBridge_nativeSurfaceChanged_inner(
+            env, _this, surface, _width, _height,
+        )
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeSurfaceChanged_inner(
     mut env: JNIEnv,
     _this: JClass,
     surface: JObject,
@@ -1609,6 +1745,12 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSurfaceDestroyed(
     _env: JNIEnv,
     _this: JClass,
 ) {
+    let _ = guarded("nativeSurfaceDestroyed", || {
+        Java_com_mdgemu_NativeBridge_nativeSurfaceDestroyed_inner(_env, _this)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeSurfaceDestroyed_inner(_env: JNIEnv, _this: JClass) {
     *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = 0;
 }
 
@@ -1619,12 +1761,29 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetFpsLimit(
     _this: JClass,
     fps: jint,
 ) {
+    let _ = guarded("nativeSetFpsLimit", || {
+        Java_com_mdgemu_NativeBridge_nativeSetFpsLimit_inner(_env, _this, fps)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeSetFpsLimit_inner(_env: JNIEnv, _this: JClass, fps: jint) {
     STATE.fps_limit.store(fps, Ordering::SeqCst);
 }
 
 /// `nativeResize(w, h)` — resolução interna aplicada no próximo início.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeResize(
+    _env: JNIEnv,
+    _this: JClass,
+    width: jint,
+    height: jint,
+) {
+    let _ = guarded("nativeResize", || {
+        Java_com_mdgemu_NativeBridge_nativeResize_inner(_env, _this, width, height)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeResize_inner(
     _env: JNIEnv,
     _this: JClass,
     width: jint,
@@ -1642,6 +1801,12 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetCpuMode(
     _this: JClass,
     mode: jint,
 ) {
+    let _ = guarded("nativeSetCpuMode", || {
+        Java_com_mdgemu_NativeBridge_nativeSetCpuMode_inner(_env, _this, mode)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeSetCpuMode_inner(_env: JNIEnv, _this: JClass, mode: jint) {
     STATE
         .cpu_mode
         .store(if mode == 1 { 1 } else { 0 }, Ordering::SeqCst);
@@ -1658,10 +1823,17 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetDriverPath(
     _this: JClass,
     path: JString,
 ) {
-    let value: String = env
-        .get_string(&path)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let _ = guarded("nativeSetDriverPath", || {
+        Java_com_mdgemu_NativeBridge_nativeSetDriverPath_inner(env, _this, path)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeSetDriverPath_inner(
+    mut env: JNIEnv,
+    _this: JClass,
+    path: JString,
+) {
+    let value: String = env.get_string(&path).map(|s| s.into()).unwrap_or_default();
     let value = value.trim().to_string();
     let stored = if value.is_empty() { None } else { Some(value) };
     eprintln!(
@@ -1693,10 +1865,17 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetCmdlineArgs(
     _this: JClass,
     args: JString,
 ) {
-    let value: String = env
-        .get_string(&args)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let _ = guarded("nativeSetCmdlineArgs", || {
+        Java_com_mdgemu_NativeBridge_nativeSetCmdlineArgs_inner(env, _this, args)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeSetCmdlineArgs_inner(
+    mut env: JNIEnv,
+    _this: JClass,
+    args: JString,
+) {
+    let value: String = env.get_string(&args).map(|s| s.into()).unwrap_or_default();
     let stored = normalize_cmdline_args(&value);
     eprintln!(
         "[mdg-emu] args de linha de comando: {}",
@@ -1718,16 +1897,26 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetAffinity(
     _this: JClass,
     spec: JString,
 ) {
-    let value: String = env
-        .get_string(&spec)
-        .map(|s| s.into())
-        .unwrap_or_default();
+    let _ = guarded("nativeSetAffinity", || {
+        Java_com_mdgemu_NativeBridge_nativeSetAffinity_inner(env, _this, spec)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeSetAffinity_inner(
+    mut env: JNIEnv,
+    _this: JClass,
+    spec: JString,
+) {
+    let value: String = env.get_string(&spec).map(|s| s.into()).unwrap_or_default();
     let stored = normalize_cmdline_args(&value);
     eprintln!(
         "[mdg-emu] afinidade pedida: {}",
         stored.as_deref().unwrap_or("(EMU_AFFINITY)")
     );
-    *STATE.affinity_spec.lock().unwrap_or_else(|e| e.into_inner()) = stored;
+    *STATE
+        .affinity_spec
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = stored;
 }
 
 /// `nativeGetConfig() -> int[6]`:
@@ -1740,6 +1929,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeGetConfig(
     env: JNIEnv,
     _this: JClass,
 ) -> jintArray {
+    guarded("nativeGetConfig", || {
+        Java_com_mdgemu_NativeBridge_nativeGetConfig_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeGetConfig_inner(env: JNIEnv, _this: JClass) -> jintArray {
     let jit_supported = if cfg!(target_arch = "aarch64") { 1 } else { 0 };
     let values = [
         STATE.cpu_mode.load(Ordering::SeqCst),
@@ -1765,6 +1961,17 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeInput(
     control: jint,
     pressed: jboolean,
 ) {
+    let _ = guarded("nativeInput", || {
+        Java_com_mdgemu_NativeBridge_nativeInput_inner(_env, _this, control, pressed)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeInput_inner(
+    _env: JNIEnv,
+    _this: JClass,
+    control: jint,
+    pressed: jboolean,
+) {
     // O botão vai para o estado compartilhado de `emu-input` — o mesmo
     // caminho de `nativeAxis`. O encaminhamento ao guest é M14.
     emu_input::set_button(control as u32, pressed == JNI_TRUE);
@@ -1777,6 +1984,18 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeInput(
 /// guest é M14.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAxis(
+    _env: JNIEnv,
+    _this: JClass,
+    stick: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    let _ = guarded("nativeAxis", || {
+        Java_com_mdgemu_NativeBridge_nativeAxis_inner(_env, _this, stick, x, y)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeAxis_inner(
     _env: JNIEnv,
     _this: JClass,
     stick: jint,
@@ -1800,6 +2019,17 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeKey(
     dik: jint,
     pressed: jboolean,
 ) {
+    let _ = guarded("nativeKey", || {
+        Java_com_mdgemu_NativeBridge_nativeKey_inner(_env, _this, dik, pressed)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeKey_inner(
+    _env: JNIEnv,
+    _this: JClass,
+    dik: jint,
+    pressed: jboolean,
+) {
     emu_input::set_key(dik as u8, pressed == JNI_TRUE);
 }
 
@@ -1812,6 +2042,18 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeKey(
 /// `WM_MOUSEMOVE`/`WM_*BUTTONDOWN|UP`/`WM_LBUTTONDBLCLK` ao guest.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouse(
+    _env: JNIEnv,
+    _this: JClass,
+    x: jint,
+    y: jint,
+    buttons: jint,
+) {
+    let _ = guarded("nativeMouse", || {
+        Java_com_mdgemu_NativeBridge_nativeMouse_inner(_env, _this, x, y, buttons)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeMouse_inner(
     _env: JNIEnv,
     _this: JClass,
     x: jint,
@@ -1835,6 +2077,17 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouseMove(
     dx: jint,
     dy: jint,
 ) {
+    let _ = guarded("nativeMouseMove", || {
+        Java_com_mdgemu_NativeBridge_nativeMouseMove_inner(_env, _this, dx, dy)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeMouseMove_inner(
+    _env: JNIEnv,
+    _this: JClass,
+    dx: jint,
+    dy: jint,
+) {
     emu_input::move_mouse(dx, dy, 0);
 }
 
@@ -1844,6 +2097,17 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouseMove(
 /// perde) e o estado segue para `GetKeyState`/`GetDeviceData`.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouseButton(
+    _env: JNIEnv,
+    _this: JClass,
+    index: jint,
+    pressed: jboolean,
+) {
+    let _ = guarded("nativeMouseButton", || {
+        Java_com_mdgemu_NativeBridge_nativeMouseButton_inner(_env, _this, index, pressed)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeMouseButton_inner(
     _env: JNIEnv,
     _this: JClass,
     index: jint,
@@ -1861,6 +2125,12 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouseWheel(
     _this: JClass,
     notches: jint,
 ) {
+    let _ = guarded("nativeMouseWheel", || {
+        Java_com_mdgemu_NativeBridge_nativeMouseWheel_inner(_env, _this, notches)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeMouseWheel_inner(_env: JNIEnv, _this: JClass, notches: jint) {
     emu_input::mouse_wheel(notches);
 }
 
@@ -1873,6 +2143,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeMouseStatus(
     env: JNIEnv,
     _this: JClass,
 ) -> jintArray {
+    guarded("nativeMouseStatus", || {
+        Java_com_mdgemu_NativeBridge_nativeMouseStatus_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeMouseStatus_inner(env: JNIEnv, _this: JClass) -> jintArray {
     let values = [if emu_win32_ui::cursor_visible() { 1 } else { 0 }, 0];
     match env.new_int_array(2) {
         Ok(a) => {
@@ -1890,6 +2167,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeLastError(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
+    guarded("nativeLastError", || {
+        Java_com_mdgemu_NativeBridge_nativeLastError_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeLastError_inner(env: JNIEnv, _this: JClass) -> jstring {
     let msg = LAST_ERROR
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1911,6 +2195,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeGpuStatus(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
+    guarded("nativeGpuStatus", || {
+        Java_com_mdgemu_NativeBridge_nativeGpuStatus_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeGpuStatus_inner(env: JNIEnv, _this: JClass) -> jstring {
     let msg = STATE
         .gpu_status
         .lock()
@@ -1934,6 +2225,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePresentStatus(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
+    guarded("nativePresentStatus", || {
+        Java_com_mdgemu_NativeBridge_nativePresentStatus_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn Java_com_mdgemu_NativeBridge_nativePresentStatus_inner(env: JNIEnv, _this: JClass) -> jstring {
     let msg = STATE
         .present_status
         .lock()
@@ -1957,6 +2255,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeCpuStatus(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
+    guarded("nativeCpuStatus", || {
+        Java_com_mdgemu_NativeBridge_nativeCpuStatus_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeCpuStatus_inner(env: JNIEnv, _this: JClass) -> jstring {
     let msg = STATE
         .cpu_status
         .lock()
@@ -1981,6 +2286,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeJitStatus(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
+    guarded("nativeJitStatus", || {
+        Java_com_mdgemu_NativeBridge_nativeJitStatus_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeJitStatus_inner(env: JNIEnv, _this: JClass) -> jstring {
     let msg = STATE
         .jit_status
         .lock()
@@ -1999,6 +2311,13 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeVersion(
     env: JNIEnv,
     _this: JClass,
 ) -> jstring {
+    guarded("nativeVersion", || {
+        Java_com_mdgemu_NativeBridge_nativeVersion_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeVersion_inner(env: JNIEnv, _this: JClass) -> jstring {
     let version = concat!("mdg-emu ", env!("CARGO_PKG_VERSION"));
     match env.new_string(version) {
         Ok(s) => s.into_raw(),
@@ -2011,6 +2330,16 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeVersion(
 /// `modo`: 0 = interpretador, 1 = recompilador JIT.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStats(
+    env: JNIEnv,
+    _this: JClass,
+) -> jni::sys::jlongArray {
+    guarded("nativeStats", || {
+        Java_com_mdgemu_NativeBridge_nativeStats_inner(env, _this)
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeStats_inner(
     env: JNIEnv,
     _this: JClass,
 ) -> jni::sys::jlongArray {
@@ -2029,6 +2358,12 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStats(
 /// contador de FPS ter referência quando ainda não há apresentação real.
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeFrameTick(_env: JNIEnv, _this: JClass) {
+    let _ = guarded("nativeFrameTick", || {
+        Java_com_mdgemu_NativeBridge_nativeFrameTick_inner(_env, _this)
+    });
+}
+
+fn Java_com_mdgemu_NativeBridge_nativeFrameTick_inner(_env: JNIEnv, _this: JClass) {
     if STATE.running.load(Ordering::SeqCst) {
         STATE.frames.fetch_add(1, Ordering::Relaxed);
     }
@@ -2139,14 +2474,8 @@ mod tests {
 
     #[test]
     fn cmdline_args_preserva_e_apara() {
-        assert_eq!(
-            normalize_cmdline_args("-C2"),
-            Some("-C2".to_string())
-        );
-        assert_eq!(
-            normalize_cmdline_args("  -C2  "),
-            Some("-C2".to_string())
-        );
+        assert_eq!(normalize_cmdline_args("-C2"), Some("-C2".to_string()));
+        assert_eq!(normalize_cmdline_args("  -C2  "), Some("-C2".to_string()));
         assert_eq!(
             normalize_cmdline_args("-C2 -windowed"),
             Some("-C2 -windowed".to_string())

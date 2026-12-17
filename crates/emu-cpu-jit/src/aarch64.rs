@@ -1401,7 +1401,6 @@ impl Asm {
         self.emit(0x9B00_7C00 | (rm << 16) | (rn << 5) | rd);
     }
 
-
     /// Lê as flags para `X12` (atalho usado pelo tradutor).
     pub fn mrs_nzcv_to_x12(&mut self) {
         self.mrs_nzcv(X12);

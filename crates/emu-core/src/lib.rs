@@ -43,16 +43,14 @@ fn fpu_eq(a: &emu_cpu::x87::Fpu, b: &emu_cpu::x87::Fpu) -> bool {
     a.top == b.top
         && a.control == b.control
         && a.status == b.status
-        && (0..8).all(|i| {
-            a.st(i).to_bits() == b.st(i).to_bits() && a.is_empty(i) == b.is_empty(i)
-        })
+        && (0..8).all(|i| a.st(i).to_bits() == b.st(i).to_bits() && a.is_empty(i) == b.is_empty(i))
 }
 
 pub mod affinity;
 pub mod com;
 pub mod d3d8;
-pub mod ddraw;
 pub mod d3dx_image;
+pub mod ddraw;
 pub mod directshow;
 pub mod imalloc;
 
@@ -60,10 +58,8 @@ pub mod imalloc;
 /// `EMU_PROF`): aberturas que acharam o arquivo (`hit`) vs sínteses de WAV
 /// silencioso (`synth`, 1 por caminho distinto — depois da 1ª síntese o
 /// overlay tem o arquivo e as próximas aberturas caem no `hit`).
-static MMIO_OPEN_HIT: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-static MMIO_OPEN_SYNTH: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+static MMIO_OPEN_HIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MMIO_OPEN_SYNTH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// `(hit, synth)` do `mmioOpenA` desde o boot.
 pub fn mmio_open_stats() -> (u64, u64) {
@@ -159,8 +155,7 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
     // Contador de inicializações COM (`CoInitialize`/`CoUninitialize`):
     // o apartamento é virtual (nada é inicializado de verdade), mas o
     // contador é real — o segundo `CoInitialize` devolve S_FALSE.
-    static COM_INIT_COUNT: std::sync::atomic::AtomicU32 =
-        std::sync::atomic::AtomicU32::new(0);
+    static COM_INIT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     fn co_initialize(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let reserved = ctx.arg32(0)?;
         if reserved != 0 {
@@ -622,10 +617,10 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
             ctx.memory_write_u32(lpck, 0x46464952)?; // 'RIFF'
             ctx.memory_write_u32(lpck + 4, cksize)?;
             ctx.memory_write_u32(lpck + 8, 0x45564157)?; // 'WAVE'
-            // dwDataOffset = 8 (offset do fccType 'WAVE'): o jogo soma +4
-            // para achar o 1º subchunk (12). Com 12, o seek ia para 16 e
-            // a busca do 'data' dessincronizava (lia o tamanho do 'fmt '
-            // como ckid). Ver 0x4bd0e0: mmioSeek(dwDataOffset+4).
+                                                         // dwDataOffset = 8 (offset do fccType 'WAVE'): o jogo soma +4
+                                                         // para achar o 1º subchunk (12). Com 12, o seek ia para 16 e
+                                                         // a busca do 'data' dessincronizava (lia o tamanho do 'fmt '
+                                                         // como ckid). Ver 0x4bd0e0: mmioSeek(dwDataOffset+4).
             ctx.memory_write_u32(lpck + 12, 8)?; // dwDataOffset
             ctx.memory_write_u32(lpck + 16, 0)?; // dwFlags
             return Ok(0);
@@ -1196,7 +1191,9 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
         ctx.memory_write_u32(out, obj)?;
         Ok(0)
     }
-    fn sh_get_path_from_id_list_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+    fn sh_get_path_from_id_list_a(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
         // SHGetPathFromIDListA(pidl, pszPath): raiz do drive.
         let out = ctx.arg32(1)?;
         if out != 0 {
@@ -1231,7 +1228,9 @@ pub fn shell32_module() -> emu_api::hle::HleModule {
 /// "sem informação de versão", como um arquivo sem VS_VERSIONINFO).
 pub fn version_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
-    fn get_file_version_info_size_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+    fn get_file_version_info_size_a(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
         let out = ctx.arg32(1)?;
         if out != 0 {
             ctx.memory_write_u32(out, 0)?;
@@ -1244,11 +1243,7 @@ pub fn version_module() -> emu_api::hle::HleModule {
     fn ver_query_value_a(_ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         Ok(0)
     }
-    fn f(
-        name: &'static str,
-        stack_args: u32,
-        handler: emu_api::hle::HleHandler,
-    ) -> HleFunction {
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
         HleFunction {
             dll: "version.dll",
             name,
@@ -1420,8 +1415,7 @@ pub fn wsock32_module() -> emu_api::hle::HleModule {
     const WSAEWOULDBLOCK: u32 = 10035;
     const WSAHOST_NOT_FOUND: u32 = 11001;
     const WSAVERNOTSUPPORTED: u32 = 10092;
-    static WSA_INIT_COUNT: std::sync::atomic::AtomicU32 =
-        std::sync::atomic::AtomicU32::new(0);
+    static WSA_INIT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
     fn wsa_inited() -> bool {
         WSA_INIT_COUNT.load(std::sync::atomic::Ordering::SeqCst) > 0
@@ -1433,10 +1427,7 @@ pub fn wsock32_module() -> emu_api::hle::HleModule {
     fn sock_ok(ctx: &dyn emu_api::hle::HleContext, s: u32) -> bool {
         ctx.handle_tag(s) == Some(HandleTag::Other)
     }
-    fn check(
-        ctx: &mut dyn emu_api::hle::HleContext,
-        s: u32,
-    ) -> emu_api::EmuResult<Option<u32>> {
+    fn check(ctx: &mut dyn emu_api::hle::HleContext, s: u32) -> emu_api::EmuResult<Option<u32>> {
         if !wsa_inited() {
             return Ok(Some(WSANOTINITIALISED));
         }
@@ -1445,7 +1436,10 @@ pub fn wsock32_module() -> emu_api::hle::HleModule {
         }
         Ok(None)
     }
-    fn write_sockaddr_in(ctx: &mut dyn emu_api::hle::HleContext, name: u32) -> emu_api::EmuResult<()> {
+    fn write_sockaddr_in(
+        ctx: &mut dyn emu_api::hle::HleContext,
+        name: u32,
+    ) -> emu_api::EmuResult<()> {
         // sockaddr_in mínimo: sin_family=AF_INET(2), resto zerado (0.0.0.0:0).
         let mut sa = [0u8; 16];
         sa[0..2].copy_from_slice(&2u16.to_le_bytes());
@@ -2016,9 +2010,7 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
         ctx.memory_write_u32(pbstr, newb)?;
         Ok(0) // S_OK
     }
-    fn sys_realloc_string_len(
-        ctx: &mut dyn emu_api::hle::HleContext,
-    ) -> emu_api::EmuResult<u32> {
+    fn sys_realloc_string_len(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         // SysReAllocStringLen(&bstr, psz, len): como o SysReAllocString,
         // mas copia só `len` unidades de psz.
         let pbstr = ctx.arg32(0)?;
@@ -2077,7 +2069,13 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
                 3 => (lo as i32) as f64,
                 4 => f32::from_bits(lo) as f64,
                 5 => f64::from_bits(((hi as u64) << 32) | lo as u64),
-                11 => if lo != 0 { 1.0 } else { 0.0 },
+                11 => {
+                    if lo != 0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
                 _ => 0.0,
             }
         };
@@ -2186,10 +2184,10 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
     fn elem_size(vt: u32) -> u32 {
         // vt sem os bits VT_ARRAY/VT_BYREF/VT_VECTOR.
         match vt & 0x0FFF {
-            16 | 17 => 1,                        // VT_I1/VT_UI1
-            2 | 11 | 18 => 2,                    // VT_I2/VT_BOOL/VT_UI2
-            5 | 6 | 7 | 20 | 21 => 8,            // VT_R8/VT_CY/VT_DATE/VT_I8/VT_UI8
-            12 | 14 => 16,                       // VT_VARIANT/VT_DECIMAL
+            16 | 17 => 1,             // VT_I1/VT_UI1
+            2 | 11 | 18 => 2,         // VT_I2/VT_BOOL/VT_UI2
+            5 | 6 | 7 | 20 | 21 => 8, // VT_R8/VT_CY/VT_DATE/VT_I8/VT_UI8
+            12 | 14 => 16,            // VT_VARIANT/VT_DECIMAL
             _ => 4, // I4/R4/BSTR/DISPATCH/ERROR/UNKNOWN/UI4/INT/UINT/HRESULT/PTR...
         }
     }
@@ -2270,10 +2268,7 @@ pub fn oleaut32_module() -> emu_api::hle::HleModule {
         }
         Ok(rd_u16(ctx, psa)? as u32)
     }
-    fn sa_bound(
-        ctx: &mut dyn emu_api::hle::HleContext,
-        upper: bool,
-    ) -> emu_api::EmuResult<u32> {
+    fn sa_bound(ctx: &mut dyn emu_api::hle::HleContext, upper: bool) -> emu_api::EmuResult<u32> {
         let psa = ctx.arg32(0)?;
         let dim = ctx.arg32(1)?;
         let out = ctx.arg32(2)?;
@@ -2433,11 +2428,7 @@ pub fn msi_module() -> emu_api::hle::HleModule {
     fn msi_get_product_info_w(_ctx: &mut dyn HleContext) -> emu_api::EmuResult<u32> {
         Ok(1605)
     }
-    fn f(
-        name: &'static str,
-        stack_args: u32,
-        handler: emu_api::hle::HleHandler,
-    ) -> HleFunction {
+    fn f(name: &'static str, stack_args: u32, handler: emu_api::hle::HleHandler) -> HleFunction {
         HleFunction {
             dll: "msi.dll",
             name,
@@ -2486,7 +2477,9 @@ pub fn opengl32_module() -> emu_api::hle::HleModule {
         let ppfd = ctx.arg32(1)?;
         Ok(if hdc != 0 && ppfd != 0 { 1 } else { 0 })
     }
-    fn wgl_describe_pixel_format(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
+    fn wgl_describe_pixel_format(
+        ctx: &mut dyn emu_api::hle::HleContext,
+    ) -> emu_api::EmuResult<u32> {
         // (hdc, ipfd, nbytes, ppfd): preenche um PIXELFORMATDESCRIPTOR
         // mínimo (32bpp, double-buffer, OpenGL) se houver buffer.
         let nbytes = ctx.arg32(2)?;
@@ -2625,16 +2618,8 @@ pub fn seed_registry() -> std::collections::HashMap<String, (u32, Vec<u8>)> {
         "software\\empire interactive\\antz extreme racing\\cdroot",
         "C:\\",
     );
-    // A mesma chave pelo caminho que o jogo REALMENTE consulta: o leitor do
-    // Antz abre a chave em dois passos (`SOFTWARE\Empire Interactive` e
-    // depois `antz extreme racing`, aninhado ao handle anterior), e o HLE
-    // de registry trata opens aninhados como caminho absoluto (ignora o
-    // handle pai) — então a consulta cai em `antz extreme racing\cdroot`.
-    // Semear só o caminho completo não basta no runtime (o jogo pedia
-    // `c:\antzCDAUDIO\...` mesmo com o seed completo). O caminho completo
-    // fica semeado também para o caso de o HLE passar a resolver opens
-    // aninhados de forma relativa (semântica real do Win32).
-    set_sz(&mut r, "antz extreme racing\\cdroot", "C:\\");
+    // (Fase 2/ACHADO-037: opens aninhados agora concatenam o pai,
+    // então a seed duplicada `antz extreme racing\cdroot` saiu.)
     r
 }
 
@@ -3119,14 +3104,45 @@ pub struct Machine {
     /// `MapViewOfFile`, nunca snapshot no create: um mapping criado
     /// antes das escritas e visto depois precisa ver os dados novos).
     pub file_mappings: std::collections::HashMap<u32, u32>,
-    /// Views mapeadas: endereço no guest -> (mapping, tamanho).
-    pub file_views: Vec<(u32, u32, u32)>,
+    /// Views mapeadas vivas (ACHADO-036): sincronizadas com o arquivo
+    /// nas fronteiras de API (Read/Write/Unmap/Flush/Close).
+    pub file_views: Vec<FileView>,
+    /// Mappings anônimos (`CreateFileMappingA` com INVALID_HANDLE_VALUE):
+    /// handle -> backing store.
+    pub anon_mappings: std::collections::HashMap<u32, Vec<u8>>,
+    /// Tamanho declarado de cada mapping (0 = tamanho do arquivo).
+    pub mapping_sizes: std::collections::HashMap<u32, u64>,
+    /// `flProtect` de cada mapping (PAGE_READONLY não propaga escrita).
+    pub mapping_protect: std::collections::HashMap<u32, u32>,
+    /// Mappings já fechados via `CloseHandle` cujo backing anônimo
+    /// ainda vive para as views abertas (MapView novo falha).
+    pub closed_mappings: std::collections::HashSet<u32>,
+    /// Handles de arquivo já fechados pelo guest mas retidos no VFS
+    /// por um mapping/view vivo: o arquivo continua existindo para a
+    /// view, mas o guest não pode mais usar o handle.
+    pub closed_file_handles: std::collections::HashSet<u32>,
+    /// Arquivos abertos via CreateFile: (handle, caminho normalizado,
+    /// access, share) — p/ ERROR_SHARING_VIOLATION (ACHADO-036).
+    pub open_file_shares: Vec<(u32, String, u32, u32)>,
     /// Próximo handle de mapping.
     pub next_mapping: u32,
     /// Registro virtual: `caminho\valor -> (tipo, bytes)`.
     pub registry: std::collections::HashMap<String, (u32, Vec<u8>)>,
     /// Handles de chave abertos: `(handle, caminho)`.
     pub registry_handles: Vec<(u32, String)>,
+    /// Chaves que existem (mesmo sem valores) — `RegOpenKey` de chave
+    /// ausente falha com ERROR_FILE_NOT_FOUND (ACHADO-037).
+    pub registry_keys: std::collections::HashSet<String>,
+    /// Caixa de exibição das chaves: caminho minúsculo -> caminho
+    /// como criado (o registro é case-insensitive na busca, mas
+    /// `RegEnumKeyExA` devolve a caixa original).
+    pub registry_key_case: std::collections::HashMap<String, String>,
+    /// Caixa de exibição dos valores: `chave\\valor` minúsculo ->
+    /// nome do valor como criado (`RegEnumValueA`).
+    pub registry_value_case: std::collections::HashMap<String, String>,
+    /// Arquivo de persistência do registro (None = volátil; definido
+    /// por `EMU_REGISTRY_FILE` ou `set_registry_path` no JNI).
+    pub registry_path: Option<std::path::PathBuf>,
     /// Próximo handle de registro.
     next_reg_handle: u32,
     /// Tamanho de cada alocação do guest (`endereço -> tamanho`).
@@ -3146,6 +3162,10 @@ pub struct Machine {
     loading_modules: std::collections::HashSet<String>,
     /// Nomes de objetos de sincronização criados (mutex/evento).
     pub named_objects: Vec<String>,
+    /// Objetos de sincronização nomeados DESTA máquina: nome
+    /// minúsculo -> handle (antes era um mapa global no handler,
+    /// que vazava handles entre execuções no mesmo processo).
+    pub named_sync: std::collections::HashMap<String, u32>,
     /// Objetos de sincronização com estado (semáforo/evento/mutex).
     pub sync_objects: Vec<SyncObject>,
     /// Próxima base de pilha de thread (região 0x0100_0000).
@@ -3170,6 +3190,25 @@ pub struct Machine {
     sched_switches: u64,
     /// Próximo handle de thread.
     next_thread_handle: u32,
+    /// Próximo TID (a principal é 0x1238, histórico; workers sobem).
+    next_tid: u32,
+    /// CriticalSections vivas por endereço guest (ACHADO-033).
+    pub critical_sections: std::collections::HashMap<u32, CsState>,
+    /// Timers de user32 (`SetTimer`/`WM_TIMER`, ACHADO-034).
+    pub user_timers: Vec<UserTimer>,
+    /// Próximo id sintético de timer user32 (hwnd=0).
+    next_user_timer_id: u32,
+    /// Dona de cada hwnd: hwnd -> handle da thread criadora.
+    pub hwnd_owners: std::collections::HashMap<u32, u32>,
+    /// Vezes que o anti-deadlock acordou uma thread sem satisfazer o
+    /// wait (telemetria do ACHADO-033; logado sob EMU_TRACE).
+    pub anti_deadlock_wakes: u64,
+    /// Filtro de exceção não tratada (`SetUnhandledExceptionFilter`).
+    pub unhandled_filter: u32,
+    /// Guarda anti-loop de re-dispatch SEH: (eip, código, repetições).
+    seh_redispatch: (u32, u32, u32),
+    /// O próximo bloqueio de `advance_clock` é alertável (SleepEx).
+    next_sleep_alertable: bool,
     /// Timers multimídia ativos (`timeSetEvent`).
     timers: Vec<TimeEvent>,
     /// Próximo id de timer multimídia (começa em 1; 0 nunca é válido).
@@ -3463,6 +3502,123 @@ pub struct ThreadCtx {
     pub last_ran_at_switch: u64,
     /// TEB (Thread Environment Block) desta thread (`fs_base`).
     pub teb: Address,
+    /// TID único da thread (ACHADO-032; principal = 0x1238).
+    pub tid: u32,
+    /// Código de saída (`ExitThread`/`TerminateThread`/retorno).
+    pub exit_code: Option<u32>,
+    /// Prioridade Win32 (-15..=15); o escalonador pondera a fatia.
+    pub priority: i32,
+    /// Estado x87 próprio (ACHADO-020): salvo/restaurado no switch.
+    /// A thread em execução usa `Machine::interp.fpu` como cópia viva.
+    pub fpu: emu_cpu::x87::Fpu,
+    /// Fila de mensagens própria (ACHADO-034). A principal usa
+    /// `Machine::msg_queue` (compatibilidade com injeções internas);
+    /// esta fila é a das workers.
+    pub msg_queue: std::collections::VecDeque<(u32, u32, u32, u32)>,
+    /// APCs pendentes `(rotina, arg)` (ACHADO-033).
+    pub apc_queue: Vec<(u32, Vec<u32>)>,
+    /// Acordada de wait alertável por APC: entregar ao ser escalonada.
+    pub apc_pending_delivery: bool,
+    /// Conjunto de handles do wait corrente (WFMO); `wait_handle`
+    /// guarda o primeiro p/ compatibilidade com diagnósticos.
+    pub wait_handles: Vec<u32>,
+    /// Wait corrente é `bWaitAll`?
+    pub wait_all: bool,
+    /// Wait corrente é alertável (entrega APC)?
+    pub wait_alertable: bool,
+    /// Wait corrente também acorda por mensagem (MsgWait, máscara QS_*)?
+    pub wait_msg_mask: Option<u32>,
+    /// MsgWaitEx com `MWMO_INPUTAVAILABLE`: input já enfileirado
+    /// acorda. Sem a flag, só input NOVO (postado depois do início
+    /// do wait) acorda — ver `wait_msg_snapshot`.
+    pub wait_msg_input_available: bool,
+    /// Foto da fila no início de um MsgWaitEx sem
+    /// `MWMO_INPUTAVAILABLE`: mensagem que já estava lá não acorda;
+    /// só uma que não casa com a foto (input novo) satisfaz.
+    pub wait_msg_snapshot: Vec<(u32, u32, u32, u32)>,
+    /// Wait interno de handler (`GetOverlappedResult`): o wake não
+    /// sobrescreve `eax` — o retorno do handler é o valor final.
+    pub wait_preserve_eax: bool,
+    /// `GetMessage` bloqueado: (msg_ptr, hwnd, min, max) p/ preencher
+    /// a struct ao acordar.
+    pub pending_get_msg: Option<(u32, u32, u32, u32)>,
+    /// Endereço da CriticalSection em que está bloqueada, se houver.
+    pub cs_wait: Option<u32>,
+    /// Tamanho da pilha alocada (dwStackSize honrado).
+    pub stack_size: u32,
+}
+
+/// Estado de uma `CRITICAL_SECTION` viva (ACHADO-033).
+#[derive(Debug, Clone)]
+pub struct CsState {
+    /// TID da dona (`None` = livre).
+    pub owner: Option<u32>,
+    /// Contagem de recursão da dona.
+    pub recursion: u32,
+    /// Spin count (`InitializeCriticalSectionAndSpinCount`).
+    pub spin_count: u32,
+}
+
+/// Timer de user32 (`SetTimer`): posta `WM_TIMER` na fila da dona.
+#[derive(Debug, Clone)]
+pub struct UserTimer {
+    pub hwnd: u32,
+    pub id: u32,
+    pub elapse_ms: u32,
+    pub func: u32,
+    /// Handle da thread dona (0 = principal).
+    pub owner_thread: u32,
+    /// Próximo disparo (µs do relógio da máquina).
+    pub next_deadline_micros: u64,
+}
+
+/// View viva de file mapping (ACHADO-036).
+#[derive(Debug, Clone)]
+pub struct FileView {
+    pub addr: u32,
+    pub mapping: u32,
+    /// Handle de arquivo do VFS (0 = mapping anônimo).
+    pub file_handle: u32,
+    pub offset: u64,
+    pub len: u32,
+    /// A view propaga escrita ao backing? `false` p/ `FILE_MAP_READ`,
+    /// `FILE_MAP_COPY` e mapping `PAGE_READONLY`/`PAGE_WRITECOPY`.
+    pub writable: bool,
+}
+
+impl ThreadCtx {
+    fn new(handle: u32, tid: u32, regs: emu_api::cpu::Registers, teb: Address) -> Self {
+        Self {
+            handle,
+            regs,
+            state: 0,
+            suspend_count: 0,
+            stack_base: 0,
+            sentinel: 0,
+            wait_handle: 0,
+            wait_deadline_micros: 0,
+            wait_blocked_at_switch: 0,
+            last_ran_at_switch: 0,
+            teb,
+            tid,
+            exit_code: None,
+            priority: 0,
+            fpu: emu_cpu::x87::Fpu::default(),
+            msg_queue: std::collections::VecDeque::new(),
+            apc_queue: Vec::new(),
+            apc_pending_delivery: false,
+            wait_handles: Vec::new(),
+            wait_all: false,
+            wait_alertable: false,
+            wait_msg_mask: None,
+            wait_msg_input_available: false,
+            wait_msg_snapshot: Vec::new(),
+            wait_preserve_eax: false,
+            pending_get_msg: None,
+            cs_wait: None,
+            stack_size: 0,
+        }
+    }
 }
 
 /// Um objeto de sincronização com estado (semáforo/evento/mutex).
@@ -3478,6 +3634,15 @@ pub struct SyncObject {
     /// como `true` por `create_sync` (o comportamento histórico: o
     /// `CreateEventA` ignorava o `bManualReset`).
     pub manual_reset: bool,
+    /// Teto do semáforo (`lMaximumCount`; ACHADO-033).
+    pub max_count: i32,
+    /// Mutex: TID da dona (`None` = livre).
+    pub owner: Option<u32>,
+    /// Mutex: contagem de recursão da dona.
+    pub recursion: u32,
+    /// Mutex abandonado pela morte da dona: o próximo waiter recebe
+    /// `WAIT_ABANDONED` e vira dono.
+    pub abandoned: bool,
 }
 
 /// Uma DLL do guest carregada no espaço do jogo.
@@ -3507,37 +3672,37 @@ fn is_sse_op2(op2: u8) -> bool {
 impl Machine {
     /// Cria uma máquina com memória reservada e HLE mínimo registrado.
 
-/// Parseia `EMU_FAKE_KEYS` ("inicio:fim:dik,...", dik em hex ou decimal;
-/// intervalos em instruções do guest, [inicio, fim)).
-fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
-    let Ok(v) = std::env::var("EMU_FAKE_KEYS") else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for part in v.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let mut it = part.split(':');
-        let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) else {
-            continue;
+    /// Parseia `EMU_FAKE_KEYS` ("inicio:fim:dik,...", dik em hex ou decimal;
+    /// intervalos em instruções do guest, [inicio, fim)).
+    fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
+        let Ok(v) = std::env::var("EMU_FAKE_KEYS") else {
+            return Vec::new();
         };
-        let (Ok(a), Ok(b)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>()) else {
-            continue;
-        };
-        let c = c.trim();
-        let dik = u8::from_str_radix(c.trim_start_matches("0x"), 16)
-            .or_else(|_| c.parse::<u8>())
-            .ok();
-        if let Some(dik) = dik {
-            if b > a {
-                out.push((a, b, dik));
+        let mut out = Vec::new();
+        for part in v.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let mut it = part.split(':');
+            let (Some(a), Some(b), Some(c)) = (it.next(), it.next(), it.next()) else {
+                continue;
+            };
+            let (Ok(a), Ok(b)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>()) else {
+                continue;
+            };
+            let c = c.trim();
+            let dik = u8::from_str_radix(c.trim_start_matches("0x"), 16)
+                .or_else(|_| c.parse::<u8>())
+                .ok();
+            if let Some(dik) = dik {
+                if b > a {
+                    out.push((a, b, dik));
+                }
             }
         }
+        out
     }
-    out
-}
 
     /// DIK (scancode set 1) → (VK, caractere WM_CHAR) p/ teclas comuns
     /// de digitação/navegação. `ch=0` = sem WM_CHAR (só KEYDOWN/UP).
@@ -3547,19 +3712,41 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             0x01 => (0x1B, 0),
             0x39 => (0x20, b' '),
             0x0E => (0x08, 0x08),
-            0x10 => (b'Q', b'q'), 0x11 => (b'W', b'w'), 0x12 => (b'E', b'e'),
-            0x13 => (b'R', b'r'), 0x14 => (b'T', b't'), 0x15 => (b'Y', b'y'),
-            0x16 => (b'U', b'u'), 0x17 => (b'I', b'i'), 0x18 => (b'O', b'o'),
+            0x10 => (b'Q', b'q'),
+            0x11 => (b'W', b'w'),
+            0x12 => (b'E', b'e'),
+            0x13 => (b'R', b'r'),
+            0x14 => (b'T', b't'),
+            0x15 => (b'Y', b'y'),
+            0x16 => (b'U', b'u'),
+            0x17 => (b'I', b'i'),
+            0x18 => (b'O', b'o'),
             0x19 => (b'P', b'p'),
-            0x1E => (b'A', b'a'), 0x1F => (b'S', b's'), 0x20 => (b'D', b'd'),
-            0x21 => (b'F', b'f'), 0x22 => (b'G', b'g'), 0x23 => (b'H', b'h'),
-            0x24 => (b'J', b'j'), 0x25 => (b'K', b'k'), 0x26 => (b'L', b'l'),
-            0x2C => (b'Z', b'z'), 0x2D => (b'X', b'x'), 0x2E => (b'C', b'c'),
-            0x2F => (b'V', b'v'), 0x30 => (b'B', b'b'), 0x31 => (b'N', b'n'),
+            0x1E => (b'A', b'a'),
+            0x1F => (b'S', b's'),
+            0x20 => (b'D', b'd'),
+            0x21 => (b'F', b'f'),
+            0x22 => (b'G', b'g'),
+            0x23 => (b'H', b'h'),
+            0x24 => (b'J', b'j'),
+            0x25 => (b'K', b'k'),
+            0x26 => (b'L', b'l'),
+            0x2C => (b'Z', b'z'),
+            0x2D => (b'X', b'x'),
+            0x2E => (b'C', b'c'),
+            0x2F => (b'V', b'v'),
+            0x30 => (b'B', b'b'),
+            0x31 => (b'N', b'n'),
             0x32 => (b'M', b'm'),
-            0x02 => (b'1', b'1'), 0x03 => (b'2', b'2'), 0x04 => (b'3', b'3'),
-            0x05 => (b'4', b'4'), 0x06 => (b'5', b'5'), 0x07 => (b'6', b'6'),
-            0x08 => (b'7', b'7'), 0x09 => (b'8', b'8'), 0x0A => (b'9', b'9'),
+            0x02 => (b'1', b'1'),
+            0x03 => (b'2', b'2'),
+            0x04 => (b'3', b'3'),
+            0x05 => (b'4', b'4'),
+            0x06 => (b'5', b'5'),
+            0x07 => (b'6', b'6'),
+            0x08 => (b'7', b'7'),
+            0x09 => (b'8', b'8'),
+            0x0A => (b'9', b'9'),
             0x0B => (b'0', b'0'),
             0x48 => (0x26, 0), // ↑ VK_UP
             0x50 => (0x28, 0), // ↓ VK_DOWN
@@ -3663,7 +3850,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         1 => (0x0204, 0x0002), // WM_RBUTTONDOWN, MK_RBUTTON
                         2 => (0x0207, 0x0010), // WM_MBUTTONDOWN, MK_MBUTTON
                         3 | 4 => (
-                            0x020B, // WM_XBUTTONDOWN
+                            0x020B,                                       // WM_XBUTTONDOWN
                             (if i == 3 { 0x0001 } else { 0x0002 }) << 16, // XBUTTON1/2
                         ),
                         _ => continue,
@@ -3768,7 +3955,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .map(|ms| ms.saturating_mul(1000));
-        Ok(Self {
+        let mut machine = Self {
             mem: GuestArena::reserve()?,
             regs: Registers::default(),
             hle: {
@@ -3927,10 +4114,23 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             files: FileTable::new(),
             file_mappings: std::collections::HashMap::new(),
             file_views: Vec::new(),
-            next_mapping: 0x4000,
+            anon_mappings: std::collections::HashMap::new(),
+            mapping_sizes: std::collections::HashMap::new(),
+            mapping_protect: std::collections::HashMap::new(),
+            closed_mappings: std::collections::HashSet::new(),
+            closed_file_handles: std::collections::HashSet::new(),
+            open_file_shares: Vec::new(),
+            next_mapping: 0x6000_0000, // faixa própria: não colide com handles de arquivo
             registry: seed_registry(),
             registry_handles: Vec::new(),
-            next_reg_handle: 0x8000_0001,
+            registry_keys: std::collections::HashSet::new(),
+            registry_key_case: std::collections::HashMap::new(),
+            registry_value_case: std::collections::HashMap::new(),
+            registry_path: std::env::var("EMU_REGISTRY_FILE")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from),
+            next_reg_handle: 0x7000_0000, // fora da faixa HKEY predefinida
             alloc_sizes: std::collections::HashMap::new(),
             free_blocks: std::collections::BTreeMap::new(),
             guest_call_depth: 0,
@@ -3938,6 +4138,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             guest_modules: Vec::new(),
             loading_modules: std::collections::HashSet::new(),
             named_objects: Vec::new(),
+            named_sync: std::collections::HashMap::new(),
             sync_objects: Vec::new(),
             thread_stack_cursor: 0x0100_0000,
             thread_teb_cursor: 0x7F00_0000,
@@ -3949,6 +4150,15 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             thread_yield: false,
             sched_switches: 0,
             next_thread_handle: 0x1000,
+            next_tid: 0x123C,
+            critical_sections: std::collections::HashMap::new(),
+            user_timers: Vec::new(),
+            next_user_timer_id: 1,
+            hwnd_owners: std::collections::HashMap::new(),
+            anti_deadlock_wakes: 0,
+            unhandled_filter: 0,
+            seh_redispatch: (0, 0, 0),
+            next_sleep_alertable: false,
             timers: Vec::new(),
             next_timer_id: 1,
             dsound_notify_last_poll: 0,
@@ -3993,7 +4203,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             up_vb_next: 0,
             up_ib_ring: [(None, 0); 2],
             up_ib_next: 0,
-        })
+        };
+        machine.init_registry();
+        Ok(machine)
     }
 
     /// Informa se um nome de módulo é uma DLL do sistema (HLE) conhecida.
@@ -4233,7 +4445,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         loop {
             let mut overlap = false;
             for i in 0..pages {
-                if self.mem.is_mapped(base.wrapping_add((i * 0x1000) as u32), 1) {
+                if self
+                    .mem
+                    .is_mapped(base.wrapping_add((i * 0x1000) as u32), 1)
+                {
                     overlap = true;
                     break;
                 }
@@ -4439,9 +4654,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     }
 
     /// Reserva uma pilha de thread numa região dedicada (0x0100_0000+).
-    fn alloc_thread_stack(&mut self) -> Address {
+    fn alloc_thread_stack_sized(&mut self, size: u32) -> Address {
         let stack = self.thread_stack_cursor;
-        let size = THREAD_STACK_SIZE;
         // Mapeia com folga acima do topo (o sentinela/arg ficam no topo exato).
         let _ = self.mem.map_region(
             stack,
@@ -4518,7 +4732,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         let _ = self.mem.write_u32(self.teb_base + 0x18, self.teb_base);
         // Array TLS na 2ª página do TEB ([TEB+0x2C]); `tls_set` espelha
         // os valores ali para leituras diretas `fs:[2Ch]` do guest.
-        let _ = self.mem.write_u32(self.teb_base + 0x2C, self.teb_base + 0x1000);
+        let _ = self
+            .mem
+            .write_u32(self.teb_base + 0x2C, self.teb_base + 0x1000);
         for (i, v) in self.tls.iter().enumerate().take(1024) {
             let _ = self
                 .mem
@@ -4563,19 +4779,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
         // Registra a thread principal no escalonador.
         self.threads.clear();
-        self.threads.push(ThreadCtx {
-            handle: 0,
-            regs: self.regs,
-            state: 0,
-            suspend_count: 0,
-            stack_base: 0,
-            sentinel: 0xDEAD_0000,
-            wait_handle: 0,
-            wait_deadline_micros: 0,
-            wait_blocked_at_switch: 0,
-            last_ran_at_switch: 0,
-            teb: self.teb_base,
-        });
+        let mut main_thread = ThreadCtx::new(0, 0x1238, self.regs, self.teb_base);
+        main_thread.sentinel = 0xDEAD_0000;
+        main_thread.fpu = self.interp.fpu.clone();
+        self.threads.push(main_thread);
         self.cur_thread = 0;
         self.thread_yield = false;
         // DllMain das DLLs do boot (DLL_PROCESS_ATTACH): as DLLs carregadas
@@ -4649,7 +4856,6 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         // `timeGetTime`) sem depender do relógio real.
         self.clock_micros.max(self.instructions / self.clock_div)
     }
-
 
     /// Teto anti-espiral efetivo (micros; 0 = desligado): env força,
     /// senão 100 ms no modo parede e desligado no determinístico
@@ -4734,6 +4940,225 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         self.present_last_end = Some(after);
     }
 
+    /// TID da thread corrente (0x1238 se ainda não há threads).
+    fn cur_tid(&self) -> u32 {
+        self.threads
+            .get(self.cur_thread)
+            .map(|t| t.tid)
+            .unwrap_or(0x1238)
+    }
+
+    /// Salva regs + FPU x87 da thread corrente no seu `ThreadCtx`
+    /// (ACHADO-020: a FPU é por thread, como no Windows).
+    fn save_cur_ctx(&mut self) {
+        if self.cur_thread < self.threads.len() {
+            self.threads[self.cur_thread].regs = self.regs;
+            self.threads[self.cur_thread].fpu = self.interp.fpu.clone();
+        }
+    }
+
+    /// Troca para a thread `idx` (regs + FPU restaurados).
+    fn switch_to(&mut self, idx: usize) {
+        self.cur_thread = idx;
+        self.regs = self.threads[idx].regs;
+        self.interp.fpu = self.threads[idx].fpu.clone();
+        self.sched_switches += 1;
+        self.threads[idx].last_ran_at_switch = self.sched_switches;
+    }
+
+    /// Próxima thread pronta: round-robin entre prioridades iguais
+    /// (comportamento histórico exato); com prioridades distintas a
+    /// maior vence, com guarda anti-starvation (1 em cada 8 trocas é
+    /// round-robin puro, então uma IDLE nunca morre de fome).
+    fn pick_next_ready(&self) -> Option<usize> {
+        let n = self.threads.len();
+        let ready: Vec<usize> = (1..=n)
+            .map(|step| (self.cur_thread + step) % n)
+            .filter(|&idx| {
+                self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0
+            })
+            .collect();
+        let first = *ready.first()?;
+        let max_prio = ready
+            .iter()
+            .map(|&idx| self.threads[idx].priority)
+            .max()
+            .unwrap_or(0);
+        let min_prio = ready
+            .iter()
+            .map(|&idx| self.threads[idx].priority)
+            .min()
+            .unwrap_or(0);
+        if max_prio == min_prio || self.sched_switches % 8 == 7 {
+            return Some(first);
+        }
+        ready
+            .into_iter()
+            .find(|&idx| self.threads[idx].priority == max_prio)
+    }
+
+    /// Limpa o estado de espera de uma thread acordada.
+    fn clear_wait(t: &mut ThreadCtx) {
+        t.state = 0;
+        t.wait_handle = 0;
+        t.wait_handles.clear();
+        t.wait_all = false;
+        t.wait_alertable = false;
+        t.wait_msg_mask = None;
+        t.wait_msg_input_available = false;
+        t.wait_msg_snapshot.clear();
+        t.wait_preserve_eax = false;
+        t.wait_deadline_micros = 0;
+        t.cs_wait = None;
+        t.pending_get_msg = None;
+    }
+
+    /// Acorda a thread `idx` com o resultado de wait `result` em eax
+    /// (nos regs salvos; se ela é a corrente e única, nos vivos).
+    fn wake_thread_with(&mut self, idx: usize, result: u32) {
+        if idx >= self.threads.len() {
+            return;
+        }
+        // Wait interno de handler (`GetOverlappedResult` bWait): o
+        // retorno do handler já é o valor final em eax — o resultado
+        // do wait (WAIT_OBJECT_0=0) NÃO pode sobrescrevê-lo, senão a
+        // função devolve FALSE justamente no sucesso.
+        let preserve = self.threads[idx].wait_preserve_eax;
+        Self::clear_wait(&mut self.threads[idx]);
+        if preserve {
+            return;
+        }
+        self.threads[idx].regs.eax = result;
+        if idx == self.cur_thread {
+            // O contexto vivo é o dela: sem isto o save_cur_ctx do
+            // próximo switch sobrescreveria o resultado com o preset.
+            self.regs.eax = result;
+        }
+    }
+
+    /// Adianta o relógio virtual até `deadline` (modo determinístico,
+    /// ninguém pronta): o tempo ocioso não dilata — a âncora do
+    /// anti-espiral acompanha para o teto não prender o wake.
+    fn advance_clock_to(&mut self, deadline: u64) {
+        self.clock_micros = self
+            .clock_micros
+            .max(deadline.saturating_add(self.antispiral_lag_micros));
+        if let Some(anchor) = self.antispiral_anchor_micros {
+            let cap = self.antispiral_cap_micros();
+            if cap > 0 && deadline > anchor.saturating_add(cap) {
+                self.antispiral_anchor_micros = Some(deadline.saturating_sub(cap));
+            }
+        }
+    }
+
+    /// Ninguém pronta, mas há `SetTimer` pendente e uma thread
+    /// bloqueada esperando mensagem: o WM_TIMER é o próximo evento —
+    /// adianta o relógio até o deadline do timer (determinístico) ou
+    /// dorme o host (parede, teto de 250 ms) e dispara. Devolve
+    /// `true` se alguma thread ficou pronta. Sem isto o MsgWait/
+    /// GetMessage infinito caía no anti-deadlock (WAIT_FAILED) mesmo
+    /// com um timer a caminho.
+    fn fire_user_timer_to_wake(&mut self) -> bool {
+        if self.user_timers.is_empty() {
+            return false;
+        }
+        let msg_waiter = self.threads.iter().any(|t| {
+            t.state == 1
+                && (t.pending_get_msg.is_some()
+                    || t.wait_msg_mask
+                        .map(|mask| Self::msg_matches_qs(0x0113, mask))
+                        .unwrap_or(false))
+        });
+        if !msg_waiter {
+            return false;
+        }
+        let Some(deadline) = self
+            .user_timers
+            .iter()
+            .map(|t| t.next_deadline_micros)
+            .min()
+        else {
+            return false;
+        };
+        let now = self.now_micros();
+        if deadline > now {
+            if self.wallclock {
+                std::thread::sleep(std::time::Duration::from_micros(
+                    (deadline - now).min(250_000),
+                ));
+                if self.now_micros() < deadline {
+                    return false; // teto de espera; anti-deadlock decide
+                }
+            } else {
+                self.advance_clock_to(deadline);
+            }
+        }
+        self.fire_user_timers();
+        self.threads
+            .iter()
+            .any(|t| t.state == 0 && t.suspend_count == 0)
+    }
+
+    /// Escape do deadlock de CriticalSection SEM quebrar a exclusão:
+    /// a thread corrente está bloqueada numa CS cuja dona não pode
+    /// rodar (bloqueada/suspensa). Em vez de deixar a waiter entrar
+    /// sem possuir (dois donos de fato), acorda/troca para a DONA —
+    /// ela roda, dá Leave e a posse passa à waiter pelo caminho
+    /// normal. Dona inexistente/morta: a posse transfere à waiter.
+    /// Devolve `true` se tratou (o chamador não anti-deadlocka).
+    fn cs_deadlock_escape(&mut self, cur: usize) -> bool {
+        let Some(addr) = self.threads.get(cur).and_then(|t| t.cs_wait) else {
+            return false;
+        };
+        let owner_tid = self
+            .critical_sections
+            .get(&addr)
+            .and_then(|cs| cs.owner);
+        let Some(owner_tid) = owner_tid else {
+            // CS livre mas waiter bloqueada: transfere a posse.
+            self.cs_wake_next(addr);
+            return self.threads[cur].state == 0;
+        };
+        let owner_idx = self.threads.iter().position(|t| t.tid == owner_tid);
+        match owner_idx {
+            Some(idx) if idx != cur && self.threads[idx].state == 1 => {
+                // Dona bloqueada noutro wait: o escape honesto cai
+                // nela (WAIT_FAILED no wait dela), não na waiter.
+                self.anti_deadlock_wakes += 1;
+                if self.threads[idx].pending_get_msg.is_some()
+                    || self.threads[idx].cs_wait.is_some()
+                    || self.threads[idx].wait_handle == Self::SLEEP_WAIT_HANDLE
+                {
+                    self.anti_deadlock_wake(idx);
+                } else {
+                    self.last_error = 6;
+                    self.wake_thread_with(idx, 0xFFFF_FFFF);
+                }
+                if self.threads[idx].state == 0 {
+                    self.switch_to(idx);
+                    return true;
+                }
+                false
+            }
+            Some(idx) if idx != cur && self.threads[idx].state == 0 => {
+                // Dona suspensa (pronta mas suspend_count > 0, senão
+                // o pick_next_ready a teria escolhido): roda ela
+                // mesmo suspensa até o Leave — exclusão preservada.
+                self.switch_to(idx);
+                true
+            }
+            _ => {
+                // Dona morta/inexistente sem liberar: transfere.
+                if let Some(cs) = self.critical_sections.get_mut(&addr) {
+                    cs.owner = None;
+                    cs.recursion = 0;
+                }
+                self.cs_wake_next(addr);
+                self.threads[cur].state == 0
+            }
+        }
+    }
+
     /// Alterna entre threads quando uma delas pede a vez (ou terminou).
     fn schedule_threads(&mut self) {
         // Caminho rápido (thread única, sem deadline, sem sentinela, sem
@@ -4754,6 +5179,16 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         // antes do early return de `thread_yield`, para o timeout expirar
         // perto da deadline (e não só no fim da fatia de 20k instruções).
         self.expire_due_deadlines();
+        // Mensagens injetadas direto na fila (teclado/mouse/ativação)
+        // também acordam GetMessage/MsgWait bloqueados.
+        for idx in 0..self.threads.len() {
+            if self.threads[idx].state == 1
+                && (self.threads[idx].pending_get_msg.is_some()
+                    || self.threads[idx].wait_msg_mask.is_some())
+            {
+                self.wake_msg_waiters(idx);
+            }
+        }
         // Modo parede: ninguém pronta mas há deadline futura — espera o
         // tempo real chegar nela dormindo o host (fatias com teto total
         // de 250 ms por chamada, para o pause responder), em vez de
@@ -4771,11 +5206,30 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     break;
                 }
                 let now = self.now_micros();
-                let earliest = self
+                let wait_deadline = self
                     .threads
                     .iter()
                     .filter(|t| t.state == 1 && t.wait_deadline_micros > now)
                     .map(|t| t.wait_deadline_micros)
+                    .min();
+                // WM_TIMER pendente com waiter de mensagem também é
+                // próximo evento (senão o timeout do MsgWait venceria
+                // antes do timer que o acordaria).
+                let timer_deadline = if self.threads.iter().any(|t| {
+                    t.state == 1
+                        && (t.pending_get_msg.is_some() || t.wait_msg_mask.is_some())
+                }) {
+                    self.user_timers
+                        .iter()
+                        .map(|t| t.next_deadline_micros)
+                        .filter(|&d| d > now)
+                        .min()
+                } else {
+                    None
+                };
+                let earliest = [wait_deadline, timer_deadline]
+                    .into_iter()
+                    .flatten()
                     .min();
                 let Some(deadline) = earliest else { break };
                 let budget_left =
@@ -4787,6 +5241,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     (deadline - now).min(budget_left),
                 ));
                 self.expire_due_deadlines();
+                if !self.user_timers.is_empty() {
+                    self.fire_user_timers();
+                }
             }
         }
         // Salva o contexto da thread atual — só quando ele pode ser lido:
@@ -4797,8 +5254,13 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         if self.cur_thread < self.threads.len() {
             // Se a thread atual retornou ao sentinela, marque como terminada.
             let sent = self.threads[self.cur_thread].sentinel;
-            if sent != 0 && self.regs.eip == sent {
-                self.threads[self.cur_thread].regs = self.regs;
+            if sent != 0 && self.regs.eip == sent && self.cur_thread != 0 {
+                self.save_cur_ctx();
+                // Retorno normal da worker: exit code = eax (convenção
+                // do ThreadProc), se ainda não houver um explícito.
+                if self.threads[self.cur_thread].exit_code.is_none() {
+                    self.threads[self.cur_thread].exit_code = Some(self.regs.eax);
+                }
                 let h = self.threads[self.cur_thread].handle;
                 self.thread_terminated(h);
                 // Força a troca imediata: sem isto o laço principal dá o
@@ -4810,7 +5272,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 // começar a rodar e morria aí (9 frames).
                 self.thread_yield = true;
             } else if self.threads.len() > 1 {
-                self.threads[self.cur_thread].regs = self.regs;
+                self.save_cur_ctx();
             }
         }
         if !self.thread_yield {
@@ -4819,18 +5281,30 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         self.thread_yield = false;
         let n = self.threads.len();
         if n <= 1 {
+            // Thread única bloqueada: ninguém pode satisfazer o wait —
+            // exceto um WM_TIMER pendente (adianta o relógio e dispara)
+            // ou uma CS de dona morta (posse transfere). Fora isso,
+            // anti-deadlock honesto (ACHADO-033): acorda com
+            // WAIT_FAILED (não o WAIT_OBJECT_0 falso de antes), exceto
+            // Sleep/GetMessage/CS, que têm retorno próprio.
+            if n == 1 && self.threads[0].state == 1 {
+                if self.fire_user_timer_to_wake() {
+                    return;
+                }
+                if self.cs_deadlock_escape(0) {
+                    return;
+                }
+                self.anti_deadlock_wake(0);
+            }
             return;
         }
-        // Procura a próxima thread pronta (e não suspensa).
-        for step in 1..=n {
-            let idx = (self.cur_thread + step) % n;
-            if self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0 {
-                self.cur_thread = idx;
-                self.regs = self.threads[idx].regs;
-                // A thread começou a rodar agora (marca para o wake por
-                // timeout: ela teve sua vez desde qualquer bloqueio).
-                self.sched_switches += 1;
-                self.threads[idx].last_ran_at_switch = self.sched_switches;
+        if let Some(idx) = self.pick_next_ready() {
+            if idx != self.cur_thread || self.threads[idx].state == 0 {
+                // Se a escolhida é a própria atual e ela está pronta,
+                // continua nela sem custo de troca.
+                if idx != self.cur_thread {
+                    self.switch_to(idx);
+                }
                 return;
             }
         }
@@ -4850,44 +5324,123 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 .map(|t| t.wait_deadline_micros)
                 .min()
             {
-                // Tempo ocioso de verdade (ninguém pronta) não dilata:
-                // a deadline é o único progresso possível, então a
-                // âncora acompanha p/ o teto não prender o wake.
-                self.clock_micros = self
-                    .clock_micros
-                    .max(deadline.saturating_add(self.antispiral_lag_micros));
-                if let Some(anchor) = self.antispiral_anchor_micros {
-                    let cap = self.antispiral_cap_micros();
-                    if cap > 0 && deadline > anchor.saturating_add(cap) {
-                        self.antispiral_anchor_micros =
-                            Some(deadline.saturating_sub(cap));
-                    }
-                }
+                self.advance_clock_to(deadline);
                 self.expire_due_deadlines();
-                for step in 1..=n {
-                    let idx = (self.cur_thread + step) % n;
-                    if self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0 {
-                        self.cur_thread = idx;
-                        self.regs = self.threads[idx].regs;
-                        self.sched_switches += 1;
-                        self.threads[idx].last_ran_at_switch = self.sched_switches;
-                        return;
+                if let Some(idx) = self.pick_next_ready() {
+                    if idx != self.cur_thread {
+                        self.switch_to(idx);
                     }
+                    return;
                 }
             }
         }
-        // A atual está bloqueada e ninguém a pode satisfazer agora: acorda-a
-        // (evita deadlock em kernels onde a espera não é atendida).
-        self.threads[self.cur_thread].state = 0;
-        self.threads[self.cur_thread].wait_handle = 0;
-        self.threads[self.cur_thread].wait_deadline_micros = 0;
+        // WM_TIMER pendente é o próximo evento: dispara antes de
+        // declarar deadlock (MsgWait/GetMessage infinito + SetTimer).
+        if self.fire_user_timer_to_wake() {
+            if let Some(idx) = self.pick_next_ready() {
+                if idx != self.cur_thread {
+                    self.switch_to(idx);
+                }
+            }
+            return;
+        }
+        let cur = self.cur_thread;
+        // CS cuja dona não roda: acorda a dona, não a waiter
+        // (exclusão preservada).
+        if self.threads[cur].state == 1 && self.cs_deadlock_escape(cur) {
+            return;
+        }
+        // Atual morta (ExitThread/TerminateThread em si mesma) com as
+        // outras bloqueadas/suspensas: nunca executar a morta. Acorda
+        // uma bloqueada (anti-deadlock nela) ou roda uma suspensa;
+        // se todas morreram, o processo encerra.
+        if self.threads[cur].state == 2 {
+            if let Some(idx) = self.threads.iter().position(|t| t.state == 1) {
+                if self.cs_deadlock_escape(idx) {
+                    return;
+                }
+                self.anti_deadlock_wake(idx);
+                self.switch_to(idx);
+                return;
+            }
+            if let Some(idx) = self.threads.iter().position(|t| t.state == 0) {
+                self.switch_to(idx);
+                return;
+            }
+            if self.exit_code.is_none() {
+                self.exit_code = Some(self.threads[cur].exit_code.unwrap_or(0));
+            }
+            return;
+        }
+        // A atual está bloqueada e ninguém a pode satisfazer agora:
+        // anti-deadlock (ACHADO-033) — acorda com WAIT_FAILED +
+        // telemetria, nunca com um WAIT_OBJECT_0 residual falso.
+        self.anti_deadlock_wake(cur);
+    }
+
+    /// Anti-deadlock observável: acorda a thread bloqueada sem
+    /// satisfazer o objeto, mas com retorno honesto por tipo de espera:
+    /// wait de objeto → `WAIT_FAILED` (eax) + last_error; `GetMessage`
+    /// → WM_NULL sintético (retorno 1, struct preenchida); CS → segue
+    /// sem possuir (o Leave seguinte é ignorado); Sleep → segue.
+    fn anti_deadlock_wake(&mut self, idx: usize) {
+        if idx >= self.threads.len() || self.threads[idx].state != 1 {
+            return;
+        }
+        self.anti_deadlock_wakes += 1;
+        if std::env::var("EMU_TRACE").is_ok() {
+            eprintln!(
+                "[sched] anti-deadlock wake #{} thread={} wait={:#x} handles={:?}",
+                self.anti_deadlock_wakes,
+                self.threads[idx].tid,
+                self.threads[idx].wait_handle,
+                self.threads[idx].wait_handles
+            );
+        }
+        if let Some((msg_ptr, _hwnd, _min, _max)) = self.threads[idx].pending_get_msg {
+            let hwnd = self.main_hwnd;
+            if msg_ptr != 0 {
+                let _ = self.mem.write_u32(msg_ptr, hwnd);
+                let _ = self.mem.write_u32(msg_ptr + 4, 0); // WM_NULL
+                let _ = self.mem.write_u32(msg_ptr + 8, 0);
+                let _ = self.mem.write_u32(msg_ptr + 12, 0);
+                let _ = self.mem.write_u32(msg_ptr + 16, 0);
+                let _ = self.mem.write_u32(msg_ptr + 20, 0);
+                let _ = self.mem.write_u32(msg_ptr + 24, 0);
+            }
+            self.wake_thread_with(idx, 1);
+            return;
+        }
+        let sleep_wait = self.threads[idx].wait_handle == Self::SLEEP_WAIT_HANDLE;
+        if sleep_wait {
+            Self::clear_wait(&mut self.threads[idx]);
+            return;
+        }
+        if let Some(addr) = self.threads[idx].cs_wait {
+            // Último recurso da CS: a waiter ASSUME a posse (o Leave
+            // dela fecha a recursão e a exclusão segue íntegra daqui
+            // em diante) — entrar sem possuir deixava dois donos.
+            let tid = self.threads[idx].tid;
+            let cs = self.critical_sections.entry(addr).or_insert(CsState {
+                owner: None,
+                recursion: 0,
+                spin_count: 0,
+            });
+            cs.owner = Some(tid);
+            cs.recursion = 1;
+            Self::clear_wait(&mut self.threads[idx]);
+            self.cs_sync_guest(addr);
+            return;
+        }
+        self.last_error = 6; // ERROR_INVALID_HANDLE (wait insatisfazível)
+        self.wake_thread_with(idx, 0xFFFF_FFFF); // WAIT_FAILED
     }
 
     /// Expira deadlines de waits com timeout finito já vencidas — mas só
     /// as que já "cederam a vez" (ver `deadline_may_expire`). A thread
     /// acordada volta com `eax = WAIT_TIMEOUT` (0x102) nos registradores
-    /// salvos: é o valor de retorno do `WaitForSingleObject` (o handler HLE
-    /// já tinha deixado `eax = 0` preparado; o timeout o sobrescreve).
+    /// salvos: é o valor de retorno do wait (o handler deixou o preset
+    /// WAIT_FAILED; o timeout o sobrescreve).
     fn expire_due_deadlines(&mut self) {
         let now = self.now_micros();
         let mut wake: Vec<usize> = Vec::new();
@@ -4901,25 +5454,20 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             }
         }
         for i in wake {
-            // Quem bloqueou via `Sleep`/`select` (modo parede) mantém o
-            // eax que o handler preparou (Sleep é void, SleepEx já
-            // devolve 258, select devolve 0): WAIT_TIMEOUT é só para
-            // waits de verdade (WaitForSingleObject e afins).
+            // Quem bloqueou via `Sleep`/`select` mantém o eax que o
+            // handler preparou (Sleep é void, SleepEx já devolve 258,
+            // select devolve 0): WAIT_TIMEOUT é só para waits.
             let sleep_wait = self.threads[i].wait_handle == Self::SLEEP_WAIT_HANDLE;
-            let t = &mut self.threads[i];
-            t.state = 0;
-            t.wait_handle = 0;
-            t.wait_deadline_micros = 0;
-            if !sleep_wait {
-                t.regs.eax = 0x102; // WAIT_TIMEOUT
-                // Thread única: os regs vivos são `self.regs`, não os
-                // salvos — sem isto o WFSO com timeout devolveria
-                // WAIT_OBJECT_0 mesmo tendo esperado o tempo todo.
-                // Só no modo parede: no determinístico o comportamento
-                // atual é o que os controles de regressão conhecem.
-                if self.wallclock && i == self.cur_thread && self.threads.len() <= 1 {
-                    self.regs.eax = 0x102;
-                }
+            if sleep_wait {
+                Self::clear_wait(&mut self.threads[i]);
+            } else {
+                // Thread única: os regs vivos são `self.regs` — sem
+                // isto o wait com timeout devolveria o preset mesmo
+                // tendo esperado o tempo todo (vale nos dois modos;
+                // o preset agora é WAIT_FAILED, não mais 0).
+                // wake_thread_with grava nos regs vivos se ela é a
+                // corrente (e respeita wait_preserve_eax).
+                self.wake_thread_with(i, 0x102); // WAIT_TIMEOUT
             }
         }
     }
@@ -4942,10 +5490,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     fn deadline_may_expire(&self, waiter: usize) -> bool {
         let blocked_at = self.threads[waiter].wait_blocked_at_switch;
         self.threads.iter().enumerate().all(|(i, t)| {
-            i == waiter
-                || t.state != 0
-                || t.suspend_count != 0
-                || t.last_ran_at_switch > blocked_at
+            i == waiter || t.state != 0 || t.suspend_count != 0 || t.last_ran_at_switch > blocked_at
         })
     }
 
@@ -5023,7 +5568,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         self.gpu.as_ref()?.present_status()
     }
 
-    pub fn enable_jit(&mut self, on: bool) {        if on {
+    pub fn enable_jit(&mut self, on: bool) {
+        if on {
             let mut jit = emu_cpu_jit::Jit::new();
             jit.enable(true);
             if jit.is_enabled() {
@@ -5086,7 +5632,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     /// cria threads que não cede a vez explicitamente via `Wait`/`Sleep`).
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
         let mut executed = 0u64;
-        let mut slice = 0u64;
+        // Fatia do escalonador em INSTRUÇÕES guest executadas (não
+        // iterações de despacho — sob JIT uma iteração é uma cadeia
+        // inteira; ACHADO-020 THR-2).
+        let mut slice_start = 0u64;
         let mut last_status = 0u64;
         let mut last_di_poll = 0u64;
         let mut last_mouse_poll = 0u64;
@@ -5176,10 +5725,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     match self.call_guest(addr, &args) {
                         Ok(r) => {
                             if r != 0 {
-                                eprintln!(
-                                    "[pump] insn={} {addr:#x} -> {r:#x}",
-                                    self.instructions
-                                );
+                                eprintln!("[pump] insn={} {addr:#x} -> {r:#x}", self.instructions);
                             }
                         }
                         Err(e) => {
@@ -5192,13 +5738,39 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     }
                 }
             }
-            // Time-slicing: cede a vez ao fim de cada fatia, se houver threads.
-            slice += 1;
-            if slice >= THREAD_SLICE && self.threads.len() > 1 {
-                slice = 0;
-                self.thread_yield = true;
+            // Time-slicing: cede a vez ao fim de cada fatia de
+            // instruções, ponderada pela prioridade da thread corrente
+            // (ACHADO-032: TIME_CRITICAL roda fatia maior, IDLE menor).
+            if self.threads.len() > 1 {
+                let prio = self
+                    .threads
+                    .get(self.cur_thread)
+                    .map(|t| t.priority)
+                    .unwrap_or(0);
+                let quantum =
+                    ((THREAD_SLICE as i64 * (20 + prio as i64)) / 20).max(1_000) as u64;
+                if executed.saturating_sub(slice_start) >= quantum {
+                    slice_start = executed;
+                    self.thread_yield = true;
+                }
             }
             self.schedule_threads();
+            // APC entregue ao acordar de wait alertável: roda na
+            // thread dona, num limite de instrução (ACHADO-033).
+            if self
+                .threads
+                .get(self.cur_thread)
+                .map(|t| t.apc_pending_delivery)
+                .unwrap_or(false)
+            {
+                self.threads[self.cur_thread].apc_pending_delivery = false;
+                self.deliver_apcs_now();
+            }
+            // Timers de user32 vencidos: posta WM_TIMER (coalesced)
+            // na fila da thread dona (ACHADO-034).
+            if !self.user_timers.is_empty() {
+                self.fire_user_timers();
+            }
             if let Some(t0) = seg_t0 {
                 self.prof_pre_schedcall_ns += t0.elapsed().as_nanos() as u64 * 1024;
             }
@@ -5265,8 +5837,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                     if !active.contains(&dik) {
                                         if let Some((vk, _)) = Self::dik_to_vk_char(dik) {
                                             let lp = 1 | ((dik as u32) << 16) | 0xC000_0000;
-                                            self.msg_queue
-                                                .push_back((hwnd, 0x0101, vk as u32, lp));
+                                            self.msg_queue.push_back((hwnd, 0x0101, vk as u32, lp));
                                         }
                                     }
                                 }
@@ -5333,10 +5904,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         // (no JIT, block chaining esconde a maioria; a primeira
                         // vista ainda data o início da fase).
                         if tp.1 == 1 {
-                            eprintln!(
-                                "[trap-first] {:#010x} insn={}",
-                                tp.0, self.instructions
-                            );
+                            eprintln!("[trap-first] {:#010x} insn={}", tp.0, self.instructions);
                         }
                         // Rodada 5: data TODAS as entradas observadas (a
                         // distribuição no tempo revela a fase da rajada no JIT).
@@ -5379,12 +5947,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 self.thunk_cache_val.clone()
             } else {
                 let v = if self.regs.eip.wrapping_sub(crate::thunks::THUNK_BASE)
-                        < (crate::thunks::THUNK_END - crate::thunks::THUNK_BASE)
-                    {
-                        self.thunks.lookup(self.regs.eip)
-                    } else {
-                        None
-                    };
+                    < (crate::thunks::THUNK_END - crate::thunks::THUNK_BASE)
+                {
+                    self.thunks.lookup(self.regs.eip)
+                } else {
+                    None
+                };
                 self.thunk_cache_eip = self.regs.eip;
                 self.thunk_cache_val = v.clone();
                 v
@@ -5548,8 +6116,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                         .unwrap_or(true)
                                 {
                                     pages = self.mem.mapped_page_list();
-                                    self.mem
-                                        .snapshot_pages(&pages, &mut self.verify_snap_buf);
+                                    self.mem.snapshot_pages(&pages, &mut self.verify_snap_buf);
                                 } else if !self.verify_noskip_snap {
                                     pages = self.mem.snapshot_scoped(
                                         self.regs.esp,
@@ -5597,10 +6164,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 .unwrap_or(false);
                             if skip_cmp {
                                 self.verify_skipped += 1;
-                                if self
-                                    .verify_noskip_skip_eips
-                                    .contains(&jit_before.eip)
-                                {
+                                if self.verify_noskip_skip_eips.contains(&jit_before.eip) {
                                     // Falso positivo já classificado: segue
                                     // com o estado pós-JIT, sem restaurar
                                     // nem replay.
@@ -5620,8 +6184,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                     // Restaura a memória pré-JIT e compara
                                     // mesmo assim (variante noskip, com
                                     // escopo ou integral).
-                                    let pages =
-                                        std::mem::take(&mut self.verify_snap_pages);
+                                    let pages = std::mem::take(&mut self.verify_snap_pages);
                                     let buf = std::mem::take(&mut self.verify_snap_buf);
                                     self.mem.restore_pages(&pages, &buf);
                                     self.verify_snap_pages = pages;
@@ -5676,11 +6239,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 let mut logged =
                                     ReplayLogMem::new(&mut self.mem as &mut dyn GuestMemory);
                                 while guard < covered {
-                                    if self
-                                        .interp
-                                        .step(&mut self.regs, &mut logged)
-                                        .is_err()
-                                    {
+                                    if self.interp.step(&mut self.regs, &mut logged).is_err() {
                                         break;
                                     }
                                     guard += 1;
@@ -5720,8 +6279,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                 let _ = self.mem.write(*addr, &old[..*len as usize]);
                             }
                             if snapshotted {
-                                let pages =
-                                    std::mem::take(&mut self.verify_snap_pages);
+                                let pages = std::mem::take(&mut self.verify_snap_pages);
                                 let buf = std::mem::take(&mut self.verify_post_buf);
                                 self.mem.restore_pages(&pages, &buf);
                                 self.verify_snap_pages = pages;
@@ -5742,12 +6300,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                     // é feita depois, pelo desmontado do
                                     // bloco.
                                     self.verify_collected += 1;
-                                    if !self
-                                        .verify_noskip_skip_eips
-                                        .contains(&jit_before.eip)
-                                    {
-                                        self.verify_noskip_skip_eips
-                                            .push(jit_before.eip);
+                                    if !self.verify_noskip_skip_eips.contains(&jit_before.eip) {
+                                        self.verify_noskip_skip_eips.push(jit_before.eip);
                                     }
                                     self.regs = jit_after;
                                     self.interp.fpu = jit_fpu_after;
@@ -5983,19 +6537,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                     // [ebp-0x1c] = capacidade.
                                     let ebp = self.regs.ebp;
                                     let this = self.mem.read_u32(ebp.wrapping_add(8)).unwrap_or(0);
-                                    let key = self
-                                        .mem
-                                        .read_u32(ebp.wrapping_sub(0x2c))
-                                        .unwrap_or(0);
-                                    let cap = self
-                                        .mem
-                                        .read_u32(ebp.wrapping_sub(0x1c))
-                                        .unwrap_or(0);
-                                    let stride = self.mem.read_u32(this.wrapping_add(0x24)).unwrap_or(0);
-                                    let used = self
-                                        .mem
-                                        .read_u32(this.wrapping_add(0x28))
-                                        .unwrap_or(0);
+                                    let key =
+                                        self.mem.read_u32(ebp.wrapping_sub(0x2c)).unwrap_or(0);
+                                    let cap =
+                                        self.mem.read_u32(ebp.wrapping_sub(0x1c)).unwrap_or(0);
+                                    let stride =
+                                        self.mem.read_u32(this.wrapping_add(0x24)).unwrap_or(0);
+                                    let used =
+                                        self.mem.read_u32(this.wrapping_add(0x28)).unwrap_or(0);
                                     let mut found = false;
                                     let mut slots = String::new();
                                     if cap > 0 && cap < 4096 {
@@ -6003,7 +6552,8 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                                             let ea = this
                                                 .wrapping_add(0x4c)
                                                 .wrapping_add(k.wrapping_mul(stride));
-                                            let ek = self.mem.read_u32(ea.wrapping_add(4)).unwrap_or(0);
+                                            let ek =
+                                                self.mem.read_u32(ea.wrapping_add(4)).unwrap_or(0);
                                             if ek == key {
                                                 found = true;
                                             }
@@ -6126,8 +6676,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                     self.instructions += 1;
                     // Amostragem de EIP (EMU_EIP_SAMPLE=N): localiza loops
                     // quentes sem log por instrução.
-                    if self.eip_sample_every != 0
-                        && self.instructions % self.eip_sample_every == 0
+                    if self.eip_sample_every != 0 && self.instructions % self.eip_sample_every == 0
                     {
                         *self
                             .eip_hist
@@ -6155,11 +6704,31 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                         self.prof_interp_glue_samples += 1;
                     }
                 }
+                Ok(StepResult::Raise(exc)) => {
+                    // Exceção de CPU (#DE/int3/#UD) -> SEH do guest
+                    // (ACHADO-007). Não tratada: processo termina com
+                    // o código da exceção, como no Windows.
+                    self.fault_eip = exc.faulting_eip;
+                    let info: &[u32] = if exc.code == 0xC000_0005 {
+                        &[0, exc.address]
+                    } else {
+                        &[]
+                    };
+                    if self.handle_cpu_exception(exc.code, info) {
+                        executed += 1;
+                        continue;
+                    }
+                    return Ok(StepResult::Exit(exc.code));
+                }
                 Ok(StepResult::HleCall) => {
-                    // `int3`/`int 0x2D`: sem convenção definida ainda.
-                    return Err(EmuError::Internal(
-                        "int3 encontrado sem handler (M3 não usa)".into(),
-                    ));
+                    // `int 0x2D` (serviço de debug): trata como
+                    // breakpoint p/ o SEH; sem handler, termina.
+                    self.fault_eip = self.regs.eip;
+                    if self.handle_cpu_exception(0x8000_0003, &[]) {
+                        executed += 1;
+                        continue;
+                    }
+                    return Ok(StepResult::Exit(0x8000_0003));
                 }
                 Ok(other) => {
                     if self.trace || self.hle_trace {
@@ -6278,14 +6847,19 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                             );
                         }
                     }
-                    // Antes de desistir, tenta o despacho SEH (o Windows real
-                    // manteria o jogo vivo capturando o fault no `__try`).
-                    if std::env::var("EMU_SEH").is_ok()
-                        && matches!(e, EmuError::MemoryFault { .. })
-                        && self.dispatch_exception(0xC000_0005)
-                    {
-                        executed += 1;
-                        continue;
+                    // Despacho SEH sempre ligado (ACHADO-007: o gate
+                    // EMU_SEH nunca era setado no device). AV com
+                    // ExceptionInformation = [read/write/DEP, endereço].
+                    if let EmuError::MemoryFault { address, kind } = e {
+                        let kind_code = match kind {
+                            emu_api::error::MemAccess::Read => 0,
+                            emu_api::error::MemAccess::Write => 1,
+                            emu_api::error::MemAccess::Execute => 8,
+                        };
+                        if self.handle_cpu_exception(0xC000_0005, &[kind_code, address]) {
+                            executed += 1;
+                            continue;
+                        }
                     }
                     // Modo tolerante (`EMU_TOLERATE_FAULT`): pula a instrução que
                     // faltou e segue, simulando o `__except` do jogo.
@@ -6337,7 +6911,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             }
         }
         if !self.eip_trace.is_empty() {
-            eprintln!("--- janela de EIP ({} instruções) ---", self.eip_trace.len());
+            eprintln!(
+                "--- janela de EIP ({} instruções) ---",
+                self.eip_trace.len()
+            );
             let mut line = String::new();
             for (i, e) in self.eip_trace.iter().enumerate() {
                 line.push_str(&format!("{e:#07x}"));
@@ -6557,7 +7134,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             return None;
         }
         let mut op2 = [0u8; 1];
-        self.mem.read(self.regs.eip.wrapping_add(1), &mut op2).ok()?;
+        self.mem
+            .read(self.regs.eip.wrapping_add(1), &mut op2)
+            .ok()?;
         Some(format!("two_byte:{:02x}", op2[0]))
     }
 
@@ -6575,7 +7154,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             _ => return None,
         };
         let mut modrm = [0u8; 1];
-        self.mem.read(self.regs.eip.wrapping_add(1), &mut modrm).ok()?;
+        self.mem
+            .read(self.regs.eip.wrapping_add(1), &mut modrm)
+            .ok()?;
         Some(format!("{tag}:{}", (modrm[0] >> 3) & 7))
     }
 
@@ -6596,7 +7177,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             }
             0x66 => {
                 let mut rest = [0u8; 2];
-                self.mem.read(self.regs.eip.wrapping_add(1), &mut rest).ok()?;
+                self.mem
+                    .read(self.regs.eip.wrapping_add(1), &mut rest)
+                    .ok()?;
                 if rest[0] == 0x0F {
                     Some(format!("66:0f{:02x}", rest[1]))
                 } else {
@@ -6614,7 +7197,9 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 // So chega aqui quando o detalhe SSE devolveu None (ops
                 // scalar/string nao detalhadas): rankeia o fallback.
                 let mut rest = [0u8; 2];
-                self.mem.read(self.regs.eip.wrapping_add(1), &mut rest).ok()?;
+                self.mem
+                    .read(self.regs.eip.wrapping_add(1), &mut rest)
+                    .ok()?;
                 if rest[0] == 0x0F {
                     Some(format!("{op:02x}:0f{:02x}", rest[1]))
                 } else {
@@ -6712,9 +7297,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 gpu
             );
             let mut by: Vec<_> = self.prof_hle_by_func.iter().collect();
-            by.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+            by.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
             for (name, (calls, ns)) in by.iter().take(15) {
-                eprintln!("  [prof-hle] {name:44} calls={calls} {:.2}s", *ns as f64 / 1e9);
+                eprintln!(
+                    "  [prof-hle] {name:44} calls={calls} {:.2}s",
+                    *ns as f64 / 1e9
+                );
             }
             // Chamadas que pacem o loop / relógio do guest (diagnóstico
             // perf3, H5): quantas vezes o jogo dorme/espera/lê o relógio.
@@ -6778,17 +7366,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 );
                 // Concentração dos loads absolutos (top 20 endereços
                 // guest por nº de sítios — estático, não dinâmico).
-                let mut labs: Vec<(u32, u64)> = j
-                    .labs_addr_stats()
-                    .iter()
-                    .map(|(&a, &n)| (a, n))
-                    .collect();
+                let mut labs: Vec<(u32, u64)> =
+                    j.labs_addr_stats().iter().map(|(&a, &n)| (a, n)).collect();
                 labs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
                 labs.truncate(20);
-                let labs_s: Vec<String> = labs
-                    .iter()
-                    .map(|(a, n)| format!("0x{a:08x}x{n}"))
-                    .collect();
+                let labs_s: Vec<String> =
+                    labs.iter().map(|(a, n)| format!("0x{a:08x}x{n}")).collect();
                 eprintln!(
                     "[labsaddrs] distinct={} top20={}",
                     j.labs_addr_stats().len(),
@@ -6846,17 +7429,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 let bh = j.blockhist_stats();
                 if !bh.is_empty() {
                     let total_exec: u64 = bh.iter().map(|b| b.3).sum();
-                    let total_words: u64 =
-                        bh.iter().map(|b| (b.1 / 4) as u64).sum();
+                    let total_words: u64 = bh.iter().map(|b| (b.1 / 4) as u64).sum();
                     let exec_blocks = bh.iter().filter(|b| b.3 > 0).count();
                     let top10: u64 = bh.iter().take(10).map(|b| b.3).sum();
                     let top20: u64 = bh.iter().take(20).map(|b| b.3).sum();
                     let top_s: Vec<String> = bh
                         .iter()
                         .take(20)
-                        .map(|(eip, len, insn, n, _)| {
-                            format!("0x{eip:08x}x{n}w{}i{insn}", len / 4)
-                        })
+                        .map(|(eip, len, insn, n, _)| format!("0x{eip:08x}x{n}w{}i{insn}", len / 4))
                         .collect();
                     eprintln!(
                         "[blockhist] blocks={} executed={} exec_total={} top10={} top20={} words={} top20={}",
@@ -7154,8 +7734,14 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         {
             let mut line = String::from("[status] handlers:");
             for i in 0..0x1cu32 {
-                let f = self.mem.read_u32(dd.wrapping_add(0x44 + i * 8)).unwrap_or(0);
-                let id = self.mem.read_u32(dd.wrapping_add(0x48 + i * 8)).unwrap_or(0);
+                let f = self
+                    .mem
+                    .read_u32(dd.wrapping_add(0x44 + i * 8))
+                    .unwrap_or(0);
+                let id = self
+                    .mem
+                    .read_u32(dd.wrapping_add(0x48 + i * 8))
+                    .unwrap_or(0);
                 if f != 0 {
                     line.push_str(&format!(" [{i}]={f:#x}/id{id:#x}"));
                 }
@@ -7182,9 +7768,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             let b = self.mem.read_u32(0x60b078).unwrap_or(0);
             let c = self.mem.read_u32(0x60b07c).unwrap_or(0);
             let hwnd = self.mem.read_u32(0x62ce74).unwrap_or(0);
-            eprintln!(
-                "[status] scene2 act_arg={a:#x} b078={b:#x} b07c={c:#x} hwnd={hwnd:#x}"
-            );
+            eprintln!("[status] scene2 act_arg={a:#x} b078={b:#x} b07c={c:#x} hwnd={hwnd:#x}");
             // Hooks de mensagem do engine (usados no WndProc) e a base do mundo.
             let h1 = self.mem.read_u32(0x5ca218).unwrap_or(0);
             let h2 = self.mem.read_u32(0x5ca21c).unwrap_or(0);
@@ -7281,7 +7865,11 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
         // Retornos dos Present (diagnóstico EMU_PRESENT_RET): acumulado.
         if !self.present_ret_hist.is_empty() {
-            let mut v: Vec<(u32, u64)> = self.present_ret_hist.iter().map(|(k, c)| (*k, *c)).collect();
+            let mut v: Vec<(u32, u64)> = self
+                .present_ret_hist
+                .iter()
+                .map(|(k, c)| (*k, *c))
+                .collect();
             v.sort_by_key(|(_, c)| !c);
             let mut line = String::from("[status] prests:");
             for (r, count) in v.iter().take(8) {
@@ -7312,8 +7900,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         // plano mas o cursor cresce, é fragmentação da free-list.
         let live_bytes: u64 = self.alloc_sizes.values().map(|&s| s as u64).sum();
         let free_bytes: u64 = self.free_blocks.values().map(|&s| s as u64).sum();
-        let mut live_com: std::collections::HashMap<&str, u64> =
-            std::collections::HashMap::new();
+        let mut live_com: std::collections::HashMap<&str, u64> = std::collections::HashMap::new();
         for o in &self.com.objects {
             if o.refcount > 0 {
                 *live_com.entry(o.kind).or_default() += 1;
@@ -7499,10 +8086,7 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
             crate::imalloc::dispatch(self, index, this, &args)?
         } else if matches!(
             kind,
-            "IDirectDraw7"
-                | "IDirectDrawSurface7"
-                | "IDirectDrawClipper"
-                | "IDirectDrawPalette"
+            "IDirectDraw7" | "IDirectDrawSurface7" | "IDirectDrawClipper" | "IDirectDrawPalette"
         ) {
             // DirectDraw mínimo (ddraw.rs): dispatch próprio, como o IMalloc.
             crate::ddraw::dispatch(self, kind, index, this, &args)?
@@ -7538,14 +8122,190 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     }
 
     /// Abre (ou cria) uma chave de registro.
-    pub fn registry_open_impl(&mut self, path: &str, _create: bool) -> u32 {
-        // Reutiliza handle existente para o mesmo caminho.
-        if let Some((h, _)) = self.registry_handles.iter().find(|(_, p)| p == path) {
-            return *h;
+    /// Inicializa chaves conhecidas a partir da seed e carrega a
+    /// persistência (se `registry_path` definido) por cima dela.
+    fn init_registry(&mut self) {
+        let keys: Vec<String> = self.registry.keys().cloned().collect();
+        for k in keys {
+            // chave do valor = caminho\valor; registra os prefixos.
+            if let Some(pos) = k.rfind('\\') {
+                self.registry_add_key(&k[..pos]);
+            }
         }
+        self.registry_add_key("Software");
+        // Caixa de exibição da seed (a busca segue case-insensitive).
+        for (lower, display) in [
+            ("software", "Software"),
+            ("software\\activision", "Software\\Activision"),
+            (
+                "software\\activision\\madagascar",
+                "Software\\Activision\\Madagascar",
+            ),
+            (
+                "software\\activision\\madagascar\\settings",
+                "Software\\Activision\\Madagascar\\Settings",
+            ),
+            (
+                "software\\empire interactive",
+                "Software\\Empire Interactive",
+            ),
+            (
+                "software\\empire interactive\\antz extreme racing",
+                "Software\\Empire Interactive\\antz extreme racing",
+            ),
+        ] {
+            self.registry_key_case
+                .insert(lower.to_string(), display.to_string());
+        }
+        self.registry_value_case.insert(
+            "software\\empire interactive\\antz extreme racing\\cdroot".to_string(),
+            "CDroot".to_string(),
+        );
+        if let Some(path) = self.registry_path.clone() {
+            self.registry_load(&path);
+        }
+    }
+
+    /// Define o arquivo de persistência e carrega o que houver nele
+    /// (JNI: diretório gravável do jogo; CLI: EMU_REGISTRY_FILE).
+    pub fn set_registry_path(&mut self, path: std::path::PathBuf) {
+        self.registry_load(&path);
+        self.registry_path = Some(path);
+    }
+
+    /// Registra a chave (e prefixos) preservando a caixa de exibição
+    /// da primeira criação; a busca é sempre pelo caminho minúsculo.
+    fn registry_add_key(&mut self, path: &str) {
+        let path = path.trim_matches('\\');
+        if path.is_empty() {
+            return;
+        }
+        let mut lower = String::new();
+        let mut display = String::new();
+        for part in path.split('\\') {
+            if part.is_empty() {
+                continue;
+            }
+            if !lower.is_empty() {
+                lower.push('\\');
+                display.push('\\');
+            }
+            lower.push_str(&part.to_ascii_lowercase());
+            display.push_str(part);
+            self.registry_keys.insert(lower.clone());
+            self.registry_key_case
+                .entry(lower.clone())
+                .or_insert_with(|| display.clone());
+        }
+    }
+
+    /// Chave interna de um valor: `caminho\\valor` minúsculo
+    /// (caminho vazio = raiz; nome vazio = valor padrão).
+    fn registry_value_key(path: &str, name: &str) -> String {
+        let name = name.to_ascii_lowercase();
+        if path.is_empty() {
+            format!("\\{name}")
+        } else {
+            format!("{path}\\{name}")
+        }
+    }
+
+    fn registry_key_exists(&self, path: &str) -> bool {
+        let path = path.trim_matches('\\').to_ascii_lowercase();
+        if path.is_empty() {
+            return true;
+        }
+        if self.registry_keys.contains(&path) {
+            return true;
+        }
+        // Valor ou subchave sob o caminho também prova existência.
+        let prefix = format!("{path}\\");
+        self.registry.keys().any(|k| k.starts_with(&prefix))
+            || self.registry_keys.iter().any(|k| k.starts_with(&prefix))
+    }
+
+    fn registry_load(&mut self, path: &std::path::Path) {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            match parts.as_slice() {
+                // K leva o caminho com caixa de exibição (arquivos
+                // antigos levavam minúsculo: caixa = minúsculo).
+                ["K", key] => self.registry_add_key(key),
+                ["V", key, ty, hex] | ["V", key, ty, hex, _] => {
+                    let ty: u32 = ty.parse().unwrap_or(1);
+                    let bytes: Vec<u8> = (0..hex.len())
+                        .step_by(2)
+                        .filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+                        .collect();
+                    let key = key.to_ascii_lowercase();
+                    if let Some(pos) = key.rfind('\\') {
+                        self.registry_add_key(&key[..pos]);
+                    }
+                    if let Some(display) = parts.get(4) {
+                        if !display.is_empty() {
+                            self.registry_value_case
+                                .entry(key.clone())
+                                .or_insert_with(|| display.to_string());
+                        }
+                    }
+                    self.registry.insert(key, (ty, bytes));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn registry_save(&self) {
+        let Some(path) = &self.registry_path else {
+            return;
+        };
+        let mut out = String::new();
+        let mut keys: Vec<&String> = self.registry_keys.iter().collect();
+        keys.sort();
+        for k in keys {
+            let display = self.registry_key_case.get(k).unwrap_or(k);
+            out.push_str(&format!("K\t{display}\n"));
+        }
+        let mut vals: Vec<(&String, &(u32, Vec<u8>))> = self.registry.iter().collect();
+        vals.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, (ty, bytes)) in vals {
+            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let display = self
+                .registry_value_case
+                .get(k)
+                .map(|d| d.as_str())
+                .unwrap_or("");
+            out.push_str(&format!("V\t{k}\t{ty}\t{hex}\t{display}\n"));
+        }
+        // Escrita atômica simples: tmp + rename no mesmo diretório.
+        let tmp = path.with_extension("dat.tmp");
+        if std::fs::write(&tmp, out).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
+    /// Abre uma chave: com `create=false`, chave ausente devolve 0
+    /// (o handler traduz para ERROR_FILE_NOT_FOUND — ACHADO-037).
+    pub fn registry_open_impl(&mut self, path: &str, create: bool) -> u32 {
+        let lower = path.trim_matches('\\').to_ascii_lowercase();
+        if create {
+            self.registry_add_key(path);
+            self.registry_save();
+        } else if !self.registry_key_exists(&lower) {
+            return 0;
+        } else {
+            // Registra a caixa se ainda não houver (primeira vence).
+            self.registry_add_key(path);
+        }
+        // Handle NOVO por abertura: fechar um não invalida o outro
+        // (antes o mesmo handle era devolvido e um RegCloseKey
+        // quebrava todos os detentores).
         let h = self.next_reg_handle;
         self.next_reg_handle += 4;
-        self.registry_handles.push((h, path.to_string()));
+        self.registry_handles.push((h, lower));
         h
     }
 
@@ -7566,6 +8326,12 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
     /// Tenta despachar uma exceção com `code` pelos handlers SEH instalados
     /// (cadeia `fs:[0]`). Devolve `true` se um handler capturou.
     fn dispatch_exception(&mut self, code: u32) -> bool {
+        self.dispatch_exception_info(code, &[])
+    }
+
+    /// Como `dispatch_exception`, com `ExceptionInformation` completo
+    /// no EXCEPTION_RECORD (ACHADO-007: AV leva [read/write, endereço]).
+    fn dispatch_exception_info(&mut self, code: u32, info: &[u32]) -> bool {
         let fsb = self.regs.fs_base;
         let mut seh = match self.mem.read_u32(fsb) {
             Ok(v) if v != 0xFFFF_FFFF && v != 0 => v,
@@ -7582,7 +8348,10 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
                 let _ = self.mem.write_u32(exc + 4, 0);
                 let _ = self.mem.write_u32(exc + 8, 0);
                 let _ = self.mem.write_u32(exc + 12, self.fault_eip);
-                let _ = self.mem.write_u32(exc + 16, 0);
+                let _ = self.mem.write_u32(exc + 16, info.len().min(15) as u32);
+                for (i, v) in info.iter().take(15).enumerate() {
+                    let _ = self.mem.write_u32(exc + 20 + (i as u32) * 4, *v);
+                }
                 // Zera o CONTEXT inteiro num unico write (179 writes de
                 // 4 bytes pagavam verificacao de pagina por palavra).
                 static ZEROS: [u8; 0x2cc] = [0u8; 0x2cc];
@@ -7669,6 +8438,62 @@ fn parse_fake_keys() -> Vec<(u64, u64, u8)> {
         }
         false
     }
+
+    /// Caminho completo de uma exceção de CPU/memória (ACHADO-007):
+    /// cadeia SEH -> filtro unhandled -> não tratada (`false`).
+    /// Guarda anti-loop: o mesmo (eip, código) re-despachado >16×
+    /// seguidas sem progresso vira não tratada (filtro que devolve
+    /// CONTINUE_EXECUTION sem corrigir a causa).
+    fn handle_cpu_exception(&mut self, code: u32, info: &[u32]) -> bool {
+        let eip = self.fault_eip;
+        if self.seh_redispatch.0 == eip && self.seh_redispatch.1 == code {
+            self.seh_redispatch.2 += 1;
+            if self.seh_redispatch.2 > 16 {
+                if self.seh_trace {
+                    eprintln!("[seh] loop de re-dispatch em {eip:#x} code={code:#x}");
+                }
+                return false;
+            }
+        } else {
+            self.seh_redispatch = (eip, code, 1);
+        }
+        if self.dispatch_exception_info(code, info) {
+            return true;
+        }
+        // UnhandledExceptionFilter do guest, se instalado.
+        let filter = self.unhandled_filter;
+        if filter != 0 {
+            let base = self.regs.esp.wrapping_sub(0x800) & !0xF;
+            let exc = base;
+            let ctx = exc + 0x40;
+            let ptrs = ctx + 0x2cc;
+            let _ = self.mem.write_u32(exc, code);
+            let _ = self.mem.write_u32(exc + 4, 0);
+            let _ = self.mem.write_u32(exc + 8, 0);
+            let _ = self.mem.write_u32(exc + 12, self.fault_eip);
+            let _ = self.mem.write_u32(exc + 16, info.len().min(15) as u32);
+            for (i, v) in info.iter().take(15).enumerate() {
+                let _ = self.mem.write_u32(exc + 20 + (i as u32) * 4, *v);
+            }
+            static ZEROS: [u8; 0x2cc] = [0u8; 0x2cc];
+            let _ = self.mem.write(ctx, &ZEROS);
+            let _ = self.mem.write_u32(ctx + 0xB8, self.regs.eip);
+            let _ = self.mem.write_u32(ctx + 0xC4, self.regs.esp);
+            let _ = self.mem.write_u32(ptrs, exc);
+            let _ = self.mem.write_u32(ptrs + 4, ctx);
+            if let Ok(ret) = <Self as HleContext>::call_guest(self, filter, &[ptrs]) {
+                // EXCEPTION_CONTINUE_EXECUTION (-1): retoma.
+                if ret == 0xFFFF_FFFF {
+                    let new_eip = self.mem.read_u32(ctx + 0xB8).unwrap_or(0);
+                    if new_eip != 0 {
+                        self.regs.eip = new_eip;
+                    }
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 fn optional_dir(pe: &emu_pe::PeFile) -> EmuResult<usize> {
@@ -7690,6 +8515,492 @@ fn read_cstr(d: &[u8], o: usize) -> String {
     };
     let end = tail.iter().take(256).position(|&b| b == 0).unwrap_or(0);
     String::from_utf8_lossy(&tail[..end]).into_owned()
+}
+
+// ---- Fase 2: helpers internos (waits/sync/CS/APC/mensagens/timers) ----
+
+impl Machine {
+    /// O objeto está sinalizado para `tid`? (sem adquirir)
+    fn object_signaled(&self, handle: u32, tid: u32) -> bool {
+        if let Some(t) = self.threads.iter().find(|t| t.handle == handle) {
+            return t.state == 2;
+        }
+        if let Some(o) = self.sync_objects.iter().find(|o| o.handle == handle) {
+            return match o.kind {
+                0 => o.count > 0,
+                2 => o.owner.is_none() || o.owner == Some(tid),
+                _ => o.count != 0,
+            };
+        }
+        // Handle desconhecido (arquivo/COM/processo): sinalizado,
+        // compatibilidade histórica do WaitForSingleObject.
+        handle != 0
+    }
+
+    /// Adquire o objeto para `tid`: 0=ok, 1=ok abandonado, -1=não
+    /// sinalizado. Pressupõe `object_signaled` quando chamado em lote.
+    fn acquire_object(&mut self, handle: u32, tid: u32) -> i32 {
+        if self.threads.iter().any(|t| t.handle == handle) {
+            return if self.object_signaled(handle, tid) {
+                0
+            } else {
+                -1
+            };
+        }
+        let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) else {
+            return if handle != 0 { 0 } else { -1 };
+        };
+        match o.kind {
+            0 => {
+                if o.count > 0 {
+                    o.count -= 1;
+                    0
+                } else {
+                    -1
+                }
+            }
+            2 => {
+                if o.owner == Some(tid) {
+                    o.recursion += 1;
+                    0
+                } else if o.owner.is_none() {
+                    o.owner = Some(tid);
+                    o.recursion = 1;
+                    o.count = 0;
+                    if o.abandoned {
+                        o.abandoned = false;
+                        1
+                    } else {
+                        0
+                    }
+                } else {
+                    -1
+                }
+            }
+            _ => {
+                if o.count != 0 {
+                    if !o.manual_reset {
+                        o.count = 0;
+                    }
+                    0
+                } else {
+                    -1
+                }
+            }
+        }
+    }
+
+    /// Input que satisfaz um MsgWait está na fila? Com
+    /// `input_available` (MsgWait comum ou `MWMO_INPUTAVAILABLE`),
+    /// qualquer mensagem da máscara serve. Sem a flag, só input
+    /// NOVO: mensagem que não casa com a foto tirada no início do
+    /// wait (input já enfileirado não acorda o MsgWaitEx).
+    fn msg_input_ready(
+        mask: u32,
+        input_available: bool,
+        snapshot: &[(u32, u32, u32, u32)],
+        queue: &std::collections::VecDeque<(u32, u32, u32, u32)>,
+    ) -> bool {
+        if input_available {
+            return queue
+                .iter()
+                .any(|&(_, msg, _, _)| Self::msg_matches_qs(msg, mask));
+        }
+        let mut old: Vec<(u32, u32, u32, u32)> = snapshot.to_vec();
+        for &m in queue.iter() {
+            if let Some(pos) = old.iter().position(|&o| o == m) {
+                old.remove(pos);
+            } else if Self::msg_matches_qs(m.1, mask) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Avalia um wait (sem bloquear): `Some(resultado)` se satisfeito
+    /// (já adquirindo), `None` se deve bloquear/timeout.
+    ///
+    /// MsgWait `fWaitAll=TRUE`: exige TODOS os objetos sinalizados
+    /// **e** input da máscara — o retorno é `WAIT_OBJECT_0+n` e os
+    /// objetos só são adquiridos quando os dois lados fecham.
+    /// Wait-all com handle duplicado de semáforo exige contagem para
+    /// cada ocorrência (duas esperas no mesmo semáforo consomem 2).
+    fn try_satisfy_wait(
+        &mut self,
+        tid: u32,
+        handles: &[u32],
+        wait_all: bool,
+        msg_mask: Option<u32>,
+        msg_input_available: bool,
+        msg_snapshot: &[(u32, u32, u32, u32)],
+        queue: &std::collections::VecDeque<(u32, u32, u32, u32)>,
+    ) -> Option<u32> {
+        let msg_ready = msg_mask
+            .map(|mask| Self::msg_input_ready(mask, msg_input_available, msg_snapshot, queue))
+            .unwrap_or(false);
+        if !wait_all && msg_ready {
+            return Some(handles.len() as u32); // WAIT_OBJECT_0 + n
+        }
+        if handles.is_empty() {
+            // MsgWait só de mensagem (n=0) com wait-all: input basta.
+            return if msg_ready { Some(0) } else { None };
+        }
+        if wait_all {
+            if msg_mask.is_some() && !msg_ready {
+                return None;
+            }
+            // Duplicados: semáforo precisa de contagem p/ cada vez
+            // que o handle aparece; os demais objetos são idempotentes
+            // (mutex recursivo, evento, thread).
+            for (i, &h) in handles.iter().enumerate() {
+                if handles[..i].contains(&h) {
+                    continue;
+                }
+                let occurrences = handles.iter().filter(|&&x| x == h).count() as i32;
+                if occurrences > 1 {
+                    if let Some(o) = self.sync_objects.iter().find(|o| o.handle == h) {
+                        if o.kind == 0 && o.count < occurrences {
+                            return None;
+                        }
+                    }
+                }
+            }
+            if handles.iter().all(|&h| self.object_signaled(h, tid)) {
+                let mut abandoned = false;
+                for &h in handles {
+                    if self.acquire_object(h, tid) == 1 {
+                        abandoned = true;
+                    }
+                }
+                if msg_mask.is_some() {
+                    return Some(if abandoned {
+                        0x80 + handles.len() as u32
+                    } else {
+                        handles.len() as u32
+                    });
+                }
+                return Some(if abandoned { 0x80 } else { 0 });
+            }
+            return None;
+        }
+        for (i, &h) in handles.iter().enumerate() {
+            if self.object_signaled(h, tid) {
+                let r = self.acquire_object(h, tid);
+                if r >= 0 {
+                    return Some(if r == 1 {
+                        0x80 + i as u32 // WAIT_ABANDONED_0+i
+                    } else {
+                        i as u32 // WAIT_OBJECT_0+i
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Classe QS_* de uma mensagem casa com a máscara do MsgWait?
+    fn msg_matches_qs(msg: u32, mask: u32) -> bool {
+        if mask == 0 {
+            return false;
+        }
+        // QS_ALLINPUT = QS_INPUT | QS_POSTMESSAGE | QS_TIMER |
+        // QS_PAINT | QS_HOTKEY (0x04FF na prática dos jogos).
+        let class = match msg {
+            0x0100..=0x0108 => 0x0001, // QS_KEY
+            0x0200 => 0x0002,          // QS_MOUSEMOVE
+            0x0201..=0x020E => 0x0004, // QS_MOUSEBUTTON
+            0x0113 => 0x0010,          // QS_TIMER
+            0x000F => 0x0020,          // QS_PAINT
+            0x0312 => 0x0080,          // QS_HOTKEY
+            _ => 0x0008,               // QS_POSTMESSAGE
+        };
+        mask & class != 0 || mask & 0x0100 != 0 && class == 0x0008
+    }
+
+    /// Fila de mensagens de uma thread (principal = `msg_queue`).
+    fn queue_of(&self, idx: usize) -> &std::collections::VecDeque<(u32, u32, u32, u32)> {
+        if idx == 0 {
+            &self.msg_queue
+        } else {
+            &self.threads[idx].msg_queue
+        }
+    }
+
+    fn queue_of_mut(
+        &mut self,
+        idx: usize,
+    ) -> &mut std::collections::VecDeque<(u32, u32, u32, u32)> {
+        if idx == 0 {
+            &mut self.msg_queue
+        } else {
+            &mut self.threads[idx].msg_queue
+        }
+    }
+
+    /// Reavalia todas as threads bloqueadas em wait de objetos e
+    /// acorda as satisfeitas (adquirindo por elas). Chamado quando
+    /// algo sinaliza: release, pulse, término de thread, PostMessage.
+    fn wake_satisfied_waiters(&mut self) {
+        for idx in 0..self.threads.len() {
+            if self.threads[idx].state != 1
+                || self.threads[idx].cs_wait.is_some()
+                || self.threads[idx].pending_get_msg.is_some()
+                || self.threads[idx].wait_handle == Self::SLEEP_WAIT_HANDLE
+            {
+                continue;
+            }
+            let tid = self.threads[idx].tid;
+            let handles = self.threads[idx].wait_handles.clone();
+            let wait_all = self.threads[idx].wait_all;
+            let mask = self.threads[idx].wait_msg_mask;
+            let input_available = self.threads[idx].wait_msg_input_available;
+            let snapshot = self.threads[idx].wait_msg_snapshot.clone();
+            if handles.is_empty() && mask.is_none() {
+                continue;
+            }
+            let queue = self.queue_of(idx).clone();
+            if let Some(result) = self.try_satisfy_wait(
+                tid,
+                &handles,
+                wait_all,
+                mask,
+                input_available,
+                &snapshot,
+                &queue,
+            ) {
+                self.wake_thread_with(idx, result);
+            }
+        }
+    }
+
+    /// Entrega os APCs da thread corrente agora (call_guest por APC).
+    fn deliver_apcs_now(&mut self) -> bool {
+        if self.cur_thread >= self.threads.len() {
+            return false;
+        }
+        let apcs = std::mem::take(&mut self.threads[self.cur_thread].apc_queue);
+        let ran = !apcs.is_empty();
+        for (routine, args) in apcs {
+            if routine != 0 {
+                let _ = <Self as HleContext>::call_guest(self, routine, &args);
+            }
+        }
+        ran
+    }
+
+    /// Acorda o primeiro waiter de uma CS liberada, transferindo a posse.
+    fn cs_wake_next(&mut self, addr: u32) {
+        let waiter = self
+            .threads
+            .iter()
+            .position(|t| t.state == 1 && t.cs_wait == Some(addr));
+        if let Some(idx) = waiter {
+            let tid = self.threads[idx].tid;
+            if let Some(cs) = self.critical_sections.get_mut(&addr) {
+                if cs.owner.is_some() {
+                    return;
+                }
+                cs.owner = Some(tid);
+                cs.recursion = 1;
+            }
+            Self::clear_wait(&mut self.threads[idx]);
+        }
+        self.cs_sync_guest(addr);
+    }
+
+    /// Espelha o estado da CS nos campos da struct guest
+    /// (`CRITICAL_SECTION`, 24 bytes): LockCount (-1 livre; senão
+    /// recursão-1 + waiters), RecursionCount, OwningThread (TID ou
+    /// 0) e SpinCount. Código que inspeciona a struct (CRT, engines)
+    /// via zeros antes, mesmo com a CS possuída.
+    fn cs_sync_guest(&mut self, addr: u32) {
+        let Some(cs) = self.critical_sections.get(&addr).cloned() else {
+            return;
+        };
+        let waiters = self
+            .threads
+            .iter()
+            .filter(|t| t.state == 1 && t.cs_wait == Some(addr))
+            .count() as u32;
+        let lock_count: u32 = match cs.owner {
+            None => 0xFFFF_FFFF, // -1: livre
+            Some(_) => cs.recursion.saturating_sub(1) + waiters,
+        };
+        let _ = self.mem.write_u32(addr + 4, lock_count);
+        let _ = self.mem.write_u32(addr + 8, cs.recursion);
+        let _ = self.mem.write_u32(addr + 12, cs.owner.unwrap_or(0));
+        let _ = self.mem.write_u32(addr + 20, cs.spin_count);
+    }
+
+    /// Dispara WM_TIMER vencidos (coalesced: no máx. 1 pendente por
+    /// (hwnd,id) na fila da dona; reagenda a partir de agora).
+    fn fire_user_timers(&mut self) {
+        let now = self.now_micros();
+        let mut due: Vec<(u32, u32, u32, u32)> = Vec::new(); // hwnd,id,func,owner
+        for t in self.user_timers.iter_mut() {
+            if now >= t.next_deadline_micros {
+                due.push((t.hwnd, t.id, t.func, t.owner_thread));
+                t.next_deadline_micros =
+                    now.saturating_add((t.elapse_ms.max(1) as u64) * 1000);
+            }
+        }
+        for (hwnd, id, func, owner) in due {
+            // TIMERPROC roda na thread DONA, via fila: posta WM_TIMER
+            // com lParam=proc (como no Windows) e o DispatchMessage
+            // da dona chama o proc. Antes o proc era chamado direto
+            // na thread corrente, fosse ela qual fosse.
+            let idx = self
+                .threads
+                .iter()
+                .position(|t| t.handle == owner)
+                .unwrap_or(0);
+            let already = self
+                .queue_of(idx)
+                .iter()
+                .any(|&(h, m, wp, _)| h == hwnd && m == 0x0113 && wp == id);
+            if !already {
+                self.queue_of_mut(idx)
+                    .push_back((hwnd, 0x0113, id, func));
+                self.wake_msg_waiters(idx);
+            }
+        }
+    }
+
+    /// Acorda waiters de mensagem (MsgWait/GetMessage) da thread `idx`
+    /// se a fila dela satisfaz o que esperam.
+    fn wake_msg_waiters(&mut self, idx: usize) {
+        if idx >= self.threads.len() || self.threads[idx].state != 1 {
+            return;
+        }
+        if let Some((msg_ptr, hwnd_filter, min, max)) = self.threads[idx].pending_get_msg {
+            if let Some(pos) = self
+                .queue_of(idx)
+                .iter()
+                .position(|&(h, m, _, _)| Self::msg_filter_match(h, m, hwnd_filter, min, max))
+            {
+                let (hwnd, message, wparam, lparam) =
+                    self.queue_of_mut(idx).remove(pos).unwrap();
+                if msg_ptr != 0 {
+                    let _ = self.mem.write_u32(msg_ptr, hwnd);
+                    let _ = self.mem.write_u32(msg_ptr + 4, message);
+                    let _ = self.mem.write_u32(msg_ptr + 8, wparam);
+                    let _ = self.mem.write_u32(msg_ptr + 12, lparam);
+                    let _ = self.mem.write_u32(msg_ptr + 16, 0);
+                    let _ = self.mem.write_u32(msg_ptr + 20, 0);
+                    let _ = self.mem.write_u32(msg_ptr + 24, 0);
+                }
+                let result = if message == 0x0012 { 0 } else { 1 }; // WM_QUIT
+                self.wake_thread_with(idx, result);
+            }
+            return;
+        }
+        if self.threads[idx].wait_msg_mask.is_some() {
+            self.wake_satisfied_waiters();
+        }
+    }
+
+    /// Filtro de Peek/GetMessage: hwnd (0 = qualquer; -1 = só
+    /// thread-messages hwnd 0) e faixa [min,max] (0,0 = todas).
+    /// WM_QUIT ignora a faixa, como no Windows.
+    fn msg_filter_match(hwnd: u32, msg: u32, hwnd_filter: u32, min: u32, max: u32) -> bool {
+        if hwnd_filter == 0xFFFF_FFFF {
+            if hwnd != 0 {
+                return false;
+            }
+        } else if hwnd_filter != 0 && hwnd != hwnd_filter {
+            return false;
+        }
+        if msg == 0x0012 {
+            return true; // WM_QUIT
+        }
+        if min == 0 && max == 0 {
+            return true;
+        }
+        msg >= min && msg <= max
+    }
+
+    /// Posta na fila da thread dona do hwnd e acorda quem esperava
+    /// mensagem nela. `hwnd == NULL` é mensagem de thread: vai para
+    /// a fila da CHAMADORA (`PostMessage(NULL,...)`,
+    /// `PostQuitMessage`), não para a principal. Hwnd sem dona
+    /// conhecida vai para a principal (injeções internas).
+    fn post_msg_routed(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
+        let idx = if hwnd == 0 {
+            self.cur_thread.min(self.threads.len().saturating_sub(1))
+        } else {
+            let owner = self.hwnd_owners.get(&hwnd).copied().unwrap_or(0);
+            self.threads
+                .iter()
+                .position(|t| t.handle == owner)
+                .unwrap_or(0)
+        };
+        self.queue_of_mut(idx).push_back((hwnd, msg, wparam, lparam));
+        self.wake_msg_waiters(idx);
+    }
+}
+
+// ---- Fase 2: coerência de views de file mapping (ACHADO-036) ----
+
+impl Machine {
+    /// Propaga uma view para o backing (arquivo ou mapping anônimo).
+    /// View só-leitura (`FILE_MAP_READ`/`FILE_MAP_COPY`/mapping
+    /// `PAGE_READONLY`) nunca propaga escrita.
+    fn sync_view_to_backing(&mut self, view: &FileView) {
+        if !view.writable {
+            return;
+        }
+        let mut buf = vec![0u8; view.len as usize];
+        if self.mem.read(view.addr, &mut buf).is_err() {
+            return;
+        }
+        if view.file_handle != 0 {
+            let _ = self.files.write_at(view.file_handle, view.offset, &buf);
+            let _ = self.files.flush(view.file_handle);
+        } else if let Some(backing) = self.anon_mappings.get_mut(&view.mapping) {
+            let off = view.offset as usize;
+            if off < backing.len() {
+                let end = (off + buf.len()).min(backing.len());
+                backing[off..end].copy_from_slice(&buf[..end - off]);
+            }
+        }
+    }
+
+    /// Todas as views de um arquivo -> arquivo (antes de Read/Close).
+    fn sync_views_of_file(&mut self, handle: u32) {
+        let views: Vec<FileView> = self
+            .file_views
+            .iter()
+            .filter(|v| v.file_handle == handle)
+            .cloned()
+            .collect();
+        for v in &views {
+            self.sync_view_to_backing(v);
+        }
+    }
+
+    /// Arquivo -> views (depois de WriteFile no mesmo handle).
+    fn refresh_views_of_file(&mut self, handle: u32) {
+        let views: Vec<FileView> = self
+            .file_views
+            .iter()
+            .filter(|v| v.file_handle == handle)
+            .cloned()
+            .collect();
+        if views.is_empty() {
+            return;
+        }
+        let Some(data) = self.files.read_all(handle) else {
+            return;
+        };
+        for v in &views {
+            let off = v.offset as usize;
+            if off >= data.len() {
+                continue;
+            }
+            let end = (off + v.len as usize).min(data.len());
+            let _ = self.mem.write(v.addr, &data[off..end]);
+        }
+    }
 }
 
 impl HleContext for Machine {
@@ -7809,6 +9120,18 @@ impl HleContext for Machine {
         Machine::dispatch_exception(self, code)
     }
 
+    fn dispatch_exception_ex(&mut self, code: u32, info: &[u32]) -> bool {
+        self.handle_cpu_exception(code, info)
+    }
+
+    fn set_unhandled_filter(&mut self, filter: u32) -> u32 {
+        std::mem::replace(&mut self.unhandled_filter, filter)
+    }
+
+    fn unhandled_filter(&self) -> u32 {
+        self.unhandled_filter
+    }
+
     fn wndproc(&self) -> Address {
         self.wndproc
     }
@@ -7822,7 +9145,9 @@ impl HleContext for Machine {
     }
 
     fn post_msg(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
-        self.msg_queue.push_back((hwnd, msg, wparam, lparam));
+        // Roteia para a fila da thread dona do hwnd (ACHADO-034);
+        // hwnd sem dona conhecida vai para a principal.
+        self.post_msg_routed(hwnd, msg, wparam, lparam);
     }
 
     fn cursor_pos(&self) -> Option<(i32, i32)> {
@@ -7834,13 +9159,137 @@ impl HleContext for Machine {
     }
 
     fn pop_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
-        self.msg_queue.pop_front()
+        let idx = self.cur_thread.min(self.threads.len().saturating_sub(1));
+        self.queue_of_mut(idx).pop_front()
     }
 
     /// Peek não-destrutivo O(1) (o default do trait drena e re-enfileira,
     /// O(n) por Peek — o loop do RenderWare dá Peek a cada frame).
     fn peek_msg(&mut self) -> Option<(u32, u32, u32, u32)> {
-        self.msg_queue.front().copied()
+        self.queue_of(self.cur_thread).front().copied()
+    }
+
+    fn pop_msg_filtered(
+        &mut self,
+        hwnd: u32,
+        min: u32,
+        max: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let idx = self.cur_thread;
+        let pos = self
+            .queue_of(idx)
+            .iter()
+            .position(|&(h, m, _, _)| Self::msg_filter_match(h, m, hwnd, min, max))?;
+        self.queue_of_mut(idx).remove(pos)
+    }
+
+    fn peek_msg_filtered(
+        &mut self,
+        hwnd: u32,
+        min: u32,
+        max: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        self.queue_of(self.cur_thread)
+            .iter()
+            .find(|&&(h, m, _, _)| Self::msg_filter_match(h, m, hwnd, min, max))
+            .copied()
+    }
+
+    fn msg_queue_len(&self) -> usize {
+        self.queue_of(self.cur_thread).len()
+    }
+
+    fn post_msg_to_thread(&mut self, tid: u32, msg: u32, wparam: u32, lparam: u32) -> bool {
+        let Some(idx) = self
+            .threads
+            .iter()
+            .position(|t| t.tid == tid && t.state != 2)
+        else {
+            return false;
+        };
+        self.queue_of_mut(idx).push_back((0, msg, wparam, lparam));
+        self.wake_msg_waiters(idx);
+        true
+    }
+
+    fn block_for_message(&mut self, msg_ptr: u32, hwnd: u32, min: u32, max: u32) -> u32 {
+        // Thread única: ninguém pode postar — WM_NULL + yield, o
+        // comportamento histórico que mantém o loop do jogo vivo.
+        if self.threads.len() <= 1 {
+            if msg_ptr != 0 {
+                let main_hwnd = self.main_hwnd;
+                let _ = self.mem.write_u32(msg_ptr, main_hwnd);
+                let _ = self.mem.write_u32(msg_ptr + 4, 0); // WM_NULL
+                let _ = self.mem.write_u32(msg_ptr + 8, 0);
+                let _ = self.mem.write_u32(msg_ptr + 12, 0);
+                let _ = self.mem.write_u32(msg_ptr + 16, 0);
+                let _ = self.mem.write_u32(msg_ptr + 20, 0);
+                let _ = self.mem.write_u32(msg_ptr + 24, 0);
+            }
+            self.thread_yield = true;
+            return 1;
+        }
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            t.state = 1;
+            t.pending_get_msg = Some((msg_ptr, hwnd, min, max));
+            t.wait_handle = 0;
+            t.wait_handles.clear();
+            t.wait_deadline_micros = 0;
+            t.wait_blocked_at_switch = self.sched_switches;
+        }
+        self.thread_yield = true;
+        1 // preset; wake preenche struct + retorno (0 se WM_QUIT)
+    }
+
+    fn set_user_timer(&mut self, hwnd: u32, id: u32, elapse_ms: u32, func: u32) -> u32 {
+        let owner = self.current_thread_handle();
+        let id = if id != 0 {
+            id
+        } else if hwnd != 0 {
+            // SetTimer com hwnd e id 0: o Windows usa o id dado (0 é
+            // válido com hwnd); mantemos 0 p/ o WM_TIMER casar.
+            0
+        } else {
+            let id = self.next_user_timer_id;
+            self.next_user_timer_id += 1;
+            id
+        };
+        let deadline = self
+            .now_micros()
+            .saturating_add((elapse_ms.max(1) as u64) * 1000);
+        if let Some(t) = self
+            .user_timers
+            .iter_mut()
+            .find(|t| t.hwnd == hwnd && t.id == id && t.owner_thread == owner)
+        {
+            t.elapse_ms = elapse_ms;
+            t.func = func;
+            t.next_deadline_micros = deadline;
+        } else {
+            self.user_timers.push(UserTimer {
+                hwnd,
+                id,
+                elapse_ms,
+                func,
+                owner_thread: owner,
+                next_deadline_micros: deadline,
+            });
+        }
+        id
+    }
+
+    fn kill_user_timer(&mut self, hwnd: u32, id: u32) -> bool {
+        let before = self.user_timers.len();
+        self.user_timers
+            .retain(|t| !(t.hwnd == hwnd && t.id == id));
+        self.user_timers.len() != before
+    }
+
+    fn register_hwnd_owner(&mut self, hwnd: u32) {
+        if hwnd != 0 {
+            let owner = self.current_thread_handle();
+            self.hwnd_owners.insert(hwnd, owner);
+        }
     }
 
     fn call_wndproc(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) -> EmuResult<u32> {
@@ -7883,12 +9332,31 @@ impl HleContext for Machine {
     }
 
     fn spawn_thread(&mut self, entry: Address, arg: Address) -> Address {
+        self.spawn_thread_ex(entry, arg, 0, false).0
+    }
+
+    fn spawn_thread_ex(
+        &mut self,
+        entry: Address,
+        arg: Address,
+        stack_size: u32,
+        suspended: bool,
+    ) -> (Address, u32) {
         let handle = self.next_thread_handle;
         self.next_thread_handle += 4;
-        // Aloca uma pilha para a thread numa região própria (0x0100_0000),
-        // longe do heap (0x2000_0000) e da pilha principal (0x0020_0000).
-        let stack = self.alloc_thread_stack();
-        let stack_top = stack.wrapping_add(THREAD_STACK_SIZE);
+        let tid = self.next_tid;
+        self.next_tid += 4;
+        // dwStackSize honrado (ACHADO-032): mínimo de 64 KiB, alinhado
+        // a página, teto de 16 MiB (reserva razoável p/ engines).
+        let size = if stack_size == 0 {
+            THREAD_STACK_SIZE
+        } else {
+            stack_size
+                .clamp(64 * 1024, 16 * 1024 * 1024)
+                .next_multiple_of(0x1000)
+        };
+        let stack = self.alloc_thread_stack_sized(size);
+        let stack_top = stack.wrapping_add(size);
         // Sentinela de fim de thread (endereço especial detectado pelo escalonador).
         let sentinel: u32 = 0xDEAD_1000;
         // Layout da pilha como se o sistema tivesse feito `push arg; call entry`:
@@ -7898,7 +9366,9 @@ impl HleContext for Machine {
         let _ = self.mem.write_u32(stack_top.wrapping_sub(4), sentinel);
         // TEB próprio da thread: a cadeia SEH (`fs:[0]`) e `fs:[0x18]` são
         // por-thread; compartilhar um único TEB corrompe a SEH entre threads.
+        // [TEB+0x24] carrega o TID real desta thread.
         let teb = self.alloc_thread_teb();
+        let _ = self.mem.write_u32(teb + 0x24, tid);
         let mut regs = emu_api::cpu::Registers::default();
         regs.esp = stack_top.wrapping_sub(4);
         regs.ebp = regs.esp;
@@ -7906,20 +9376,128 @@ impl HleContext for Machine {
         regs.fs_base = teb;
         regs.fs = 0x3B;
         regs.cs = 0x1B;
-        self.threads.push(ThreadCtx {
-            handle,
-            regs,
-            state: 0,
-            suspend_count: 0,
-            stack_base: stack,
-            sentinel,
-            wait_handle: 0,
-            wait_deadline_micros: 0,
-            wait_blocked_at_switch: 0,
-            last_ran_at_switch: 0,
-            teb,
-        });
-        handle
+        let mut t = ThreadCtx::new(handle, tid, regs, teb);
+        t.stack_base = stack;
+        t.stack_size = size;
+        t.sentinel = sentinel;
+        if suspended {
+            // CREATE_SUSPENDED: nasce parada até ResumeThread.
+            t.suspend_count = 1;
+        }
+        self.threads.push(t);
+        (handle, tid)
+    }
+
+    fn current_thread_id(&self) -> u32 {
+        self.cur_tid()
+    }
+
+    fn current_thread_handle(&self) -> u32 {
+        self.threads
+            .get(self.cur_thread)
+            .map(|t| t.handle)
+            .unwrap_or(0)
+    }
+
+    fn thread_id_of(&self, handle: u32) -> Option<u32> {
+        if handle == 0xFFFF_FFFE {
+            return Some(self.cur_tid());
+        }
+        self.threads
+            .iter()
+            .find(|t| t.handle == handle)
+            .map(|t| t.tid)
+    }
+
+    fn exit_current_thread(&mut self, code: u32) {
+        // ExitThread termina SÓ a thread corrente (ACHADO-032). Se é a
+        // principal e não há outras, o processo acaba (como no
+        // Windows: a última thread saindo encerra o processo).
+        let idx = self.cur_thread;
+        if idx >= self.threads.len() {
+            self.exit_code = Some(code);
+            return;
+        }
+        self.threads[idx].exit_code = Some(code);
+        let handle = self.threads[idx].handle;
+        let others_alive = self
+            .threads
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != idx && t.state != 2);
+        self.thread_terminated(handle);
+        if !others_alive {
+            self.exit_code = Some(code);
+        }
+        self.thread_yield = true;
+    }
+
+    fn terminate_thread(&mut self, handle: u32, code: u32) -> bool {
+        let idx = if handle == 0xFFFF_FFFE {
+            Some(self.cur_thread)
+        } else {
+            self.threads.iter().position(|t| t.handle == handle)
+        };
+        let Some(idx) = idx else { return false };
+        if self.threads[idx].state == 2 {
+            return false;
+        }
+        self.threads[idx].exit_code = Some(code);
+        let h = self.threads[idx].handle;
+        let was_cur = idx == self.cur_thread;
+        let others_alive = self
+            .threads
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != idx && t.state != 2);
+        self.thread_terminated(h);
+        if was_cur {
+            self.thread_yield = true;
+            if !others_alive {
+                // TerminateThread em si mesma sendo a única thread:
+                // encerra de verdade, como ExitThread — sem isto o
+                // escalonador devolvia a vez à thread morta e o
+                // processo seguia executando depois da chamada.
+                self.exit_code = Some(code);
+            }
+        }
+        true
+    }
+
+    fn thread_exit_code(&self, handle: u32) -> Option<Option<u32>> {
+        let t = if handle == 0xFFFF_FFFE {
+            self.threads.get(self.cur_thread)
+        } else {
+            self.threads.iter().find(|t| t.handle == handle)
+        }?;
+        if t.state == 2 {
+            Some(Some(t.exit_code.unwrap_or(0)))
+        } else {
+            Some(None)
+        }
+    }
+
+    fn set_thread_priority(&mut self, handle: u32, prio: i32) -> bool {
+        let idx = if handle == 0xFFFF_FFFE {
+            Some(self.cur_thread)
+        } else {
+            self.threads.iter().position(|t| t.handle == handle)
+        };
+        let Some(idx) = idx else { return false };
+        if self.threads[idx].state == 2 {
+            return false;
+        }
+        self.threads[idx].priority = prio.clamp(-15, 15);
+        true
+    }
+
+    fn get_thread_priority(&self, handle: u32) -> Option<i32> {
+        let t = if handle == 0xFFFF_FFFE {
+            self.threads.get(self.cur_thread)
+        } else {
+            self.threads.iter().find(|t| t.handle == handle)
+        }?;
+        Some(t.priority)
     }
 
     fn request_yield(&mut self) {
@@ -7927,13 +9505,7 @@ impl HleContext for Machine {
     }
 
     fn block_current_thread(&mut self, handle: u32) {
-        if let Some(t) = self.threads.get_mut(self.cur_thread) {
-            t.state = 1;
-            t.wait_handle = handle;
-            // Bloqueio sem timeout: não carrega deadline velha.
-            t.wait_deadline_micros = 0;
-        }
-        self.thread_yield = true;
+        self.block_current_thread_timeout(handle, 0xFFFF_FFFF);
     }
 
     fn block_current_thread_timeout(&mut self, handle: u32, timeout_ms: u32) {
@@ -7948,6 +9520,12 @@ impl HleContext for Machine {
         if let Some(t) = self.threads.get_mut(self.cur_thread) {
             t.state = 1;
             t.wait_handle = handle;
+            t.wait_handles = vec![handle];
+            t.wait_all = false;
+            t.wait_msg_mask = None;
+            t.wait_msg_input_available = false;
+            t.wait_msg_snapshot.clear();
+            t.wait_preserve_eax = false;
             t.wait_deadline_micros = deadline;
             t.wait_blocked_at_switch = self.sched_switches;
         }
@@ -7965,9 +9543,11 @@ impl HleContext for Machine {
             // tomado. Só adianta quando ninguém mais pode rodar (aí o
             // sono é o único progresso possível, ex.: waits por timeout
             // em jogo de thread única).
-            let other_ready = self.threads.iter().enumerate().any(|(i, t)| {
-                i != self.cur_thread && t.state == 0 && t.suspend_count == 0
-            });
+            let other_ready = self
+                .threads
+                .iter()
+                .enumerate()
+                .any(|(i, t)| i != self.cur_thread && t.state == 0 && t.suspend_count == 0);
             let cur_runnable = self
                 .threads
                 .get(self.cur_thread)
@@ -7981,6 +9561,7 @@ impl HleContext for Machine {
                 let deadline = self.now_micros().saturating_add(micros);
                 if let Some(t) = self.threads.get_mut(self.cur_thread) {
                     t.state = 1;
+                    t.wait_alertable = self.next_sleep_alertable;
                     t.wait_handle = Self::SLEEP_WAIT_HANDLE;
                     t.wait_deadline_micros = deadline;
                     t.wait_blocked_at_switch = self.sched_switches;
@@ -8002,9 +9583,11 @@ impl HleContext for Machine {
             return;
         }
         let capped = micros.min(60_000_000);
-        let other_ready = self.threads.iter().enumerate().any(|(i, t)| {
-            i != self.cur_thread && t.state == 0 && t.suspend_count == 0
-        });
+        let other_ready = self
+            .threads
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != self.cur_thread && t.state == 0 && t.suspend_count == 0);
         let cur_runnable = self
             .threads
             .get(self.cur_thread)
@@ -8013,6 +9596,7 @@ impl HleContext for Machine {
             let deadline = self.now_micros().saturating_add(capped);
             if let Some(t) = self.threads.get_mut(self.cur_thread) {
                 t.state = 1;
+                t.wait_alertable = self.next_sleep_alertable;
                 t.wait_handle = Self::SLEEP_WAIT_HANDLE;
                 t.wait_deadline_micros = deadline;
                 t.wait_blocked_at_switch = self.sched_switches;
@@ -8023,6 +9607,9 @@ impl HleContext for Machine {
     }
 
     fn thread_state(&self, handle: u32) -> Option<u8> {
+        if handle == 0xFFFF_FFFE {
+            return self.threads.get(self.cur_thread).map(|t| t.state);
+        }
         self.threads
             .iter()
             .find(|t| t.handle == handle)
@@ -8030,24 +9617,46 @@ impl HleContext for Machine {
     }
 
     fn thread_terminated(&mut self, handle: u32) {
-        if let Some(t) = self.threads.iter_mut().find(|t| t.handle == handle) {
-            t.state = 2;
-        }
-        // Acorda quem esperava por ele.
-        let wake: Vec<u32> = self
+        let tid = self
             .threads
             .iter()
-            .filter(|t| t.state == 1 && t.wait_handle == handle)
-            .map(|t| t.handle)
-            .collect();
-        for h in wake {
-            if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
-                t.state = 0;
-                t.wait_handle = 0;
-                // Não está mais esperando: a deadline não vale mais.
-                t.wait_deadline_micros = 0;
+            .find(|t| t.handle == handle)
+            .map(|t| t.tid);
+        if let Some(t) = self.threads.iter_mut().find(|t| t.handle == handle) {
+            t.state = 2;
+            Self::clear_wait(t);
+            t.state = 2;
+        }
+        if let Some(tid) = tid {
+            // Mutexes da morta ficam abandonados (ACHADO-033): o
+            // próximo waiter recebe WAIT_ABANDONED e vira dono.
+            for o in self.sync_objects.iter_mut() {
+                if o.kind == 2 && o.owner == Some(tid) {
+                    o.owner = None;
+                    o.recursion = 0;
+                    o.count = 1;
+                    o.abandoned = true;
+                }
+            }
+            // CriticalSections da morta são liberadas e o primeiro
+            // waiter de cada uma assume (no Windows a CS de thread
+            // morta é comportamento indefinido; liberar é o útil).
+            let cs_addrs: Vec<u32> = self
+                .critical_sections
+                .iter()
+                .filter(|(_, cs)| cs.owner == Some(tid))
+                .map(|(a, _)| *a)
+                .collect();
+            for addr in cs_addrs {
+                if let Some(cs) = self.critical_sections.get_mut(&addr) {
+                    cs.owner = None;
+                    cs.recursion = 0;
+                }
+                self.cs_wake_next(addr);
             }
         }
+        // Acorda quem esperava por ela (reavaliando o conjunto WFMO).
+        self.wake_satisfied_waiters();
     }
 
     fn suspend_thread(&mut self, handle: u32) -> u32 {
@@ -8093,16 +9702,21 @@ impl HleContext for Machine {
         prev
     }
 
-    fn create_sync(&mut self, kind: u8, initial: i32, _max: i32) -> u32 {
+    fn create_sync(&mut self, kind: u8, initial: i32, max: i32) -> u32 {
         let handle = self.next_sync_handle;
         self.next_sync_handle += 4;
+        let max_count = if max > 0 { max } else { i32::MAX };
         self.sync_objects.push(SyncObject {
             handle,
             kind,
-            count: initial,
+            count: initial.clamp(0, max_count),
             // Eventos criados por aqui são manual-reset (o comportamento
             // histórico — ver `create_event` para o auto-reset).
             manual_reset: true,
+            max_count,
+            owner: None,
+            recursion: 0,
+            abandoned: false,
         });
         handle
     }
@@ -8113,8 +9727,33 @@ impl HleContext for Machine {
         self.sync_objects.push(SyncObject {
             handle,
             kind: 1,
-            count: initial,
+            count: if initial != 0 { 1 } else { 0 },
             manual_reset,
+            max_count: 1,
+            owner: None,
+            recursion: 0,
+            abandoned: false,
+        });
+        handle
+    }
+
+    fn create_mutex_owned(&mut self, initial_owner: bool) -> u32 {
+        let handle = self.next_sync_handle;
+        self.next_sync_handle += 4;
+        let (count, owner, recursion) = if initial_owner {
+            (0, Some(self.cur_tid()), 1)
+        } else {
+            (1, None, 0)
+        };
+        self.sync_objects.push(SyncObject {
+            handle,
+            kind: 2,
+            count,
+            manual_reset: true,
+            max_count: 1,
+            owner,
+            recursion,
+            abandoned: false,
         });
         handle
     }
@@ -8126,38 +9765,23 @@ impl HleContext for Machine {
             .map(|o| o.count)
     }
 
+    fn sync_kind(&self, handle: u32) -> Option<u8> {
+        self.sync_objects
+            .iter()
+            .find(|o| o.handle == handle)
+            .map(|o| o.kind)
+    }
+
     fn try_acquire_sync(&mut self, handle: u32) -> bool {
-        if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
-            match o.kind {
-                // Semáforo e mutex: consomem uma unidade (ficam não sinalizados).
-                0 | 2 => {
-                    if o.count > 0 {
-                        o.count -= 1;
-                        true
-                    } else {
-                        false
-                    }
-                }
-                // Evento manual-reset: sinalizado permanece sinalizado.
-                // Evento auto-reset: o sinal é consumido por quem adquire
-                // (um único waiter — como no Windows; sem isto o padrão
-                // de streaming do DirectSound, que usa eventos auto-reset,
-                // veria o mesmo disparo para sempre).
-                _ => {
-                    if o.count != 0 {
-                        if !o.manual_reset {
-                            o.count = 0;
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                }
-            }
-        } else {
-            // Handle desconhecido (ex.: thread já terminada) = sinalizado.
-            true
+        self.try_acquire_sync_ex(handle) >= 0
+    }
+
+    fn try_acquire_sync_ex(&mut self, handle: u32) -> i32 {
+        if self.sync_count(handle).is_none() {
+            return -2;
         }
+        let tid = self.cur_tid();
+        self.acquire_object(handle, tid)
     }
 
     fn reset_sync(&mut self, handle: u32) -> bool {
@@ -8174,52 +9798,275 @@ impl HleContext for Machine {
     }
 
     fn release_sync(&mut self, handle: u32, n: i32) -> bool {
+        let Some(pos) = self.sync_objects.iter().position(|o| o.handle == handle) else {
+            return false;
+        };
+        match self.sync_objects[pos].kind {
+            0 => {
+                // Semáforo com teto (ACHADO-033): exceder o máximo
+                // falha sem mudar a contagem.
+                if n <= 0 {
+                    return false;
+                }
+                let o = &mut self.sync_objects[pos];
+                if o.count.saturating_add(n) > o.max_count {
+                    return false;
+                }
+                o.count += n;
+            }
+            2 => {
+                // Mutex: só a dona libera, uma recursão por vez.
+                let tid = self.cur_tid();
+                let o = &mut self.sync_objects[pos];
+                if o.owner != Some(tid) {
+                    return false;
+                }
+                o.recursion = o.recursion.saturating_sub(1);
+                if o.recursion == 0 {
+                    o.owner = None;
+                    o.count = 1;
+                }
+            }
+            _ => {
+                // Evento: sinaliza (auto-reset acorda um waiter via
+                // reavaliação, que consome o sinal ao adquirir).
+                self.sync_objects[pos].count = 1;
+            }
+        }
+        self.wake_satisfied_waiters();
+        true
+    }
+
+    fn pulse_event(&mut self, handle: u32) -> bool {
+        let Some(pos) = self.sync_objects.iter().position(|o| o.handle == handle) else {
+            return false;
+        };
+        if self.sync_objects[pos].kind != 1 {
+            return false;
+        }
+        // Sinaliza, acorda quem pode ser satisfeito e reseta na mesma
+        // operação: quem não acordou não vê sinal depois.
+        self.sync_objects[pos].count = 1;
+        self.wake_satisfied_waiters();
         if let Some(o) = self.sync_objects.iter_mut().find(|o| o.handle == handle) {
-            // Evento auto-reset: o sinal pertence a (no máximo) um waiter.
-            // Se há alguém bloqueado nele, acorda só o primeiro e consome
-            // o sinal (count = 0) — no modelo cooperativo, acordar É a
-            // aquisição: o `WaitForSingleObject` bloqueado já retornou
-            // `WAIT_OBJECT_0` quando bloqueou. Sem waiter, o sinal fica
-            // guardado (count = 1) até o próximo `Wait` consumir.
-            // (Manual-reset, semáforo e mutex mantêm o comportamento
-            // antigo: sinalizam e acordam todos os waiters.)
-            if o.kind == 1 && !o.manual_reset {
-                let waiter = self
-                    .threads
-                    .iter()
-                    .find(|t| t.state == 1 && t.wait_handle == handle)
-                    .map(|t| t.handle);
-                if let Some(h) = waiter {
-                    o.count = 0;
-                    if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
-                        t.state = 0;
-                        t.wait_handle = 0;
-                    }
-                } else {
-                    o.count = o.count.saturating_add(n.max(1));
-                }
-                return true;
-            }
-            o.count = o.count.saturating_add(n.max(1));
-            // Acorda threads bloqueadas neste handle.
-            let waiters: Vec<u32> = self
+            o.count = 0;
+        }
+        true
+    }
+
+    fn wait_for_objects(
+        &mut self,
+        handles: &[u32],
+        wait_all: bool,
+        timeout_ms: u32,
+        alertable: bool,
+        msg_wake_mask: Option<u32>,
+        msg_input_available: bool,
+    ) -> u32 {
+        // Wait alertável com APC pendente: entrega e devolve
+        // WAIT_IO_COMPLETION (antes de testar os objetos).
+        if alertable
+            && self
                 .threads
-                .iter()
-                .filter(|t| t.state == 1 && t.wait_handle == handle)
-                .map(|t| t.handle)
-                .collect();
-            for h in waiters {
-                if let Some(t) = self.threads.iter_mut().find(|t| t.handle == h) {
-                    t.state = 0;
-                    t.wait_handle = 0;
-                    // Não está mais esperando: a deadline não vale mais.
-                    t.wait_deadline_micros = 0;
-                }
+                .get(self.cur_thread)
+                .map(|t| !t.apc_queue.is_empty())
+                .unwrap_or(false)
+        {
+            self.deliver_apcs_now();
+            return 0xC0; // WAIT_IO_COMPLETION
+        }
+        let tid = self.cur_tid();
+        let queue = self.queue_of(self.cur_thread).clone();
+        // Sem MWMO_INPUTAVAILABLE, a foto da fila é o ponto de corte:
+        // só input postado depois daqui acorda o MsgWaitEx.
+        let snapshot: Vec<(u32, u32, u32, u32)> = if msg_wake_mask.is_some()
+            && !msg_input_available
+        {
+            queue.iter().copied().collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(result) = self.try_satisfy_wait(
+            tid,
+            handles,
+            wait_all,
+            msg_wake_mask,
+            msg_input_available,
+            &snapshot,
+            &queue,
+        ) {
+            return result;
+        }
+        if timeout_ms == 0 {
+            return 0x102; // WAIT_TIMEOUT (poll)
+        }
+        // Bloqueia: preset WAIT_FAILED, corrigido ao acordar
+        // (sinalização, timeout ou anti-deadlock honesto).
+        let deadline = if timeout_ms == 0xFFFF_FFFF {
+            0
+        } else {
+            self.now_micros()
+                .saturating_add(timeout_ms as u64 * 1000)
+        };
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            t.state = 1;
+            t.wait_handle = handles.first().copied().unwrap_or(0);
+            t.wait_handles = handles.to_vec();
+            t.wait_all = wait_all;
+            t.wait_alertable = alertable;
+            t.wait_msg_mask = msg_wake_mask;
+            t.wait_msg_input_available = msg_input_available;
+            t.wait_msg_snapshot = snapshot;
+            t.wait_preserve_eax = false;
+            t.wait_deadline_micros = deadline;
+            t.wait_blocked_at_switch = self.sched_switches;
+        }
+        self.thread_yield = true;
+        0xFFFF_FFFF // WAIT_FAILED (preset)
+    }
+
+    fn wait_preserve_return(&mut self) {
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            if t.state == 1 {
+                t.wait_preserve_eax = true;
             }
+        }
+    }
+
+    fn queue_user_apc_args(&mut self, routine: u32, thread: u32, args: &[u32]) -> bool {
+        let idx = if thread == 0xFFFF_FFFE {
+            Some(self.cur_thread)
+        } else {
+            self.threads.iter().position(|t| t.handle == thread)
+        };
+        let Some(idx) = idx else { return false };
+        if self.threads[idx].state == 2 {
+            return false;
+        }
+        self.threads[idx].apc_queue.push((routine, args.to_vec()));
+        // Se a alvo está em wait alertável, acorda com
+        // WAIT_IO_COMPLETION; a rotina roda quando ela for escalonada.
+        if self.threads[idx].state == 1 && self.threads[idx].wait_alertable {
+            self.threads[idx].apc_pending_delivery = true;
+            self.wake_thread_with(idx, 0xC0);
+        }
+        true
+    }
+
+    fn deliver_apcs(&mut self) -> bool {
+        self.deliver_apcs_now()
+    }
+
+    fn sleep_alertable(&mut self, timeout_ms: u32) -> u32 {
+        if self
+            .threads
+            .get(self.cur_thread)
+            .map(|t| !t.apc_queue.is_empty())
+            .unwrap_or(false)
+        {
+            self.deliver_apcs_now();
+            return 0xC0; // WAIT_IO_COMPLETION
+        }
+        if timeout_ms == 0 {
+            return 258; // WAIT_TIMEOUT
+        }
+        if timeout_ms == 0xFFFF_FFFF {
+            // Bloqueia até um APC chegar (preset WAIT_TIMEOUT p/ o
+            // anti-deadlock; o APC acorda com WAIT_IO_COMPLETION).
+            if let Some(t) = self.threads.get_mut(self.cur_thread) {
+                t.state = 1;
+                t.wait_handle = Self::SLEEP_WAIT_HANDLE;
+                t.wait_handles.clear();
+                t.wait_alertable = true;
+                t.wait_deadline_micros = 0;
+                t.wait_blocked_at_switch = self.sched_switches;
+            }
+            self.thread_yield = true;
+            return 258;
+        }
+        self.next_sleep_alertable = true;
+        self.advance_clock(timeout_ms as u64 * 1000);
+        self.next_sleep_alertable = false;
+        self.request_yield();
+        258 // WAIT_TIMEOUT (APC no meio acorda com 0xC0 nos regs salvos)
+    }
+
+    fn cs_init(&mut self, addr: u32) {
+        self.cs_init_spin(addr, 0);
+    }
+
+    fn cs_init_spin(&mut self, addr: u32, spin: u32) {
+        self.critical_sections.insert(
+            addr,
+            CsState {
+                owner: None,
+                recursion: 0,
+                spin_count: spin,
+            },
+        );
+        self.cs_sync_guest(addr);
+    }
+
+    fn cs_try_enter(&mut self, addr: u32) -> bool {
+        let tid = self.cur_tid();
+        let cs = self.critical_sections.entry(addr).or_insert(CsState {
+            owner: None,
+            recursion: 0,
+            spin_count: 0,
+        });
+        let got = if cs.owner.is_none() || cs.owner == Some(tid) {
+            cs.owner = Some(tid);
+            cs.recursion += 1;
             true
         } else {
             false
+        };
+        self.cs_sync_guest(addr);
+        got
+    }
+
+    fn cs_enter(&mut self, addr: u32) {
+        if self.cs_try_enter(addr) {
+            return;
         }
+        // Outra thread é dona: bloqueia até o Leave transferir a posse.
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            t.state = 1;
+            t.cs_wait = Some(addr);
+            t.wait_handle = 0;
+            t.wait_handles.clear();
+            t.wait_deadline_micros = 0;
+            t.wait_blocked_at_switch = self.sched_switches;
+        }
+        self.cs_sync_guest(addr); // LockCount reflete o waiter
+        self.thread_yield = true;
+    }
+
+    fn cs_leave(&mut self, addr: u32) {
+        let tid = self.cur_tid();
+        let freed = if let Some(cs) = self.critical_sections.get_mut(&addr) {
+            if cs.owner != Some(tid) {
+                return; // Leave de não-dona: ignorado
+            }
+            cs.recursion = cs.recursion.saturating_sub(1);
+            if cs.recursion == 0 {
+                cs.owner = None;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if freed {
+            self.cs_wake_next(addr); // transfere + sincroniza
+        } else {
+            self.cs_sync_guest(addr);
+        }
+    }
+
+    fn cs_delete(&mut self, addr: u32) {
+        self.critical_sections.remove(&addr);
     }
 
     fn named_object_exists(&self, name: &str) -> bool {
@@ -8230,6 +10077,22 @@ impl HleContext for Machine {
         if !self.named_objects.iter().any(|n| n == name) {
             self.named_objects.push(name.to_string());
         }
+    }
+
+    fn named_sync_handle(&self, name: &str) -> Option<u32> {
+        if name.is_empty() {
+            return None;
+        }
+        self.named_sync.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    fn register_named_sync(&mut self, name: &str, handle: u32) {
+        if name.is_empty() {
+            return;
+        }
+        self.named_sync
+            .insert(name.to_ascii_lowercase(), handle);
+        self.register_named_object(name);
     }
 
     fn call_guest(&mut self, addr: Address, args: &[u32]) -> EmuResult<u32> {
@@ -8292,24 +10155,24 @@ impl HleContext for Machine {
                 };
                 if let Some((dll, func)) = thunk_hit {
                     {
-                    let prof_t0 = if self.prof_enabled {
-                        Some(std::time::Instant::now())
-                    } else {
-                        None
-                    };
-                    let r = self.call_hle(&dll, &func);
-                    if let Some(t) = prof_t0 {
-                        let ns = t.elapsed().as_nanos() as u64;
-                        self.prof_hle_ns += ns;
-                        let e = self
-                            .prof_hle_by_func
-                            .entry(format!("{dll}!{func}"))
-                            .or_insert((0, 0));
-                        e.0 += 1;
-                        e.1 += ns;
+                        let prof_t0 = if self.prof_enabled {
+                            Some(std::time::Instant::now())
+                        } else {
+                            None
+                        };
+                        let r = self.call_hle(&dll, &func);
+                        if let Some(t) = prof_t0 {
+                            let ns = t.elapsed().as_nanos() as u64;
+                            self.prof_hle_ns += ns;
+                            let e = self
+                                .prof_hle_by_func
+                                .entry(format!("{dll}!{func}"))
+                                .or_insert((0, 0));
+                            e.0 += 1;
+                            e.1 += ns;
+                        }
+                        r?;
                     }
-                    r?;
-                }
                     continue;
                 }
                 self.recent_eips[self.recent_pos] = (self.regs.eip, self.regs.esp);
@@ -8373,22 +10236,38 @@ impl HleContext for Machine {
                     }
                 }
                 let prof_t0 = if self.prof_enabled {
-                Some(std::time::Instant::now())
-            } else {
-                None
-            };
-            let step_res = self.interp.step(&mut self.regs, &mut self.mem);
-            if let Some(t) = prof_t0 {
-                self.prof_interp_ns += t.elapsed().as_nanos() as u64;
-            }
-            // Contabilidade F8: o passo do interpretador dentro da chamada
-            // também conta (só passos concluídos; fault aborta a chamada).
-            if step_res.is_ok() {
-                self.instructions += 1;
-                self.guest_insn += 1;
-            }
-            match step_res {
+                    Some(std::time::Instant::now())
+                } else {
+                    None
+                };
+                let step_res = self.interp.step(&mut self.regs, &mut self.mem);
+                if let Some(t) = prof_t0 {
+                    self.prof_interp_ns += t.elapsed().as_nanos() as u64;
+                }
+                // Contabilidade F8: o passo do interpretador dentro da chamada
+                // também conta (só passos concluídos; fault aborta a chamada).
+                if step_res.is_ok() {
+                    self.instructions += 1;
+                    self.guest_insn += 1;
+                }
+                match step_res {
                     Ok(StepResult::Continue) => {}
+                    Ok(StepResult::Raise(exc)) => {
+                        // SEH também dentro de call_guest (ACHADO-007).
+                        self.fault_eip = exc.faulting_eip;
+                        if !self.handle_cpu_exception(exc.code, &[]) {
+                            self.regs.eip = saved_eip;
+                            self.regs.esp = saved_esp;
+                            self.regs.ebp = saved_ebp;
+                            self.regs.ebx = saved_ebx;
+                            self.regs.esi = saved_esi;
+                            self.regs.edi = saved_edi;
+                            return Err(EmuError::Internal(format!(
+                                "exceção não tratada em call_guest: {:#010x}",
+                                exc.code
+                            )));
+                        }
+                    }
                     Ok(other) => {
                         self.regs.eip = saved_eip;
                         self.regs.esp = saved_esp;
@@ -8401,6 +10280,18 @@ impl HleContext for Machine {
                         )));
                     }
                     Err(e) => {
+                        // AV dentro da chamada: SEH antes de desistir.
+                        if let EmuError::MemoryFault { address, kind } = e {
+                            let kind_code = match kind {
+                                emu_api::error::MemAccess::Read => 0,
+                                emu_api::error::MemAccess::Write => 1,
+                                emu_api::error::MemAccess::Execute => 8,
+                            };
+                            self.fault_eip = cur_eip;
+                            if self.handle_cpu_exception(0xC000_0005, &[kind_code, address]) {
+                                continue;
+                            }
+                        }
                         // Diagnóstico: imprime o rastro de EIPs do render.
                         if std::env::var("EMU_GUEST_TRACE").is_ok() {
                             let n = self.recent_eips.len();
@@ -8470,76 +10361,335 @@ impl HleContext for Machine {
         }
         self.files.open(path, create, create, truncate)
     }
+
+    fn file_open_ex(
+        &mut self,
+        path: &str,
+        access: u32,
+        share: u32,
+        create: bool,
+        truncate: bool,
+    ) -> Result<u32, u32> {
+        // dwShareMode honesto (ACHADO-036): conflito com abertura
+        // existente do mesmo caminho -> ERROR_SHARING_VIOLATION (32).
+        let norm = path.replace('/', "\\").to_ascii_lowercase();
+        let want_read = access & 0x8000_0001 != 0;
+        let want_write = access & 0x4000_0002 != 0;
+        for (_, p, a, sh) in &self.open_file_shares {
+            if *p != norm {
+                continue;
+            }
+            let ex_read = a & 0x8000_0001 != 0;
+            let ex_write = a & 0x4000_0002 != 0;
+            // FILE_SHARE_READ=1, FILE_SHARE_WRITE=2.
+            if (ex_write && share & 2 == 0)
+                || (want_write && sh & 2 == 0)
+                || (ex_read && share & 1 == 0)
+                || (want_read && sh & 1 == 0)
+            {
+                return Err(32); // ERROR_SHARING_VIOLATION
+            }
+        }
+        // Ativação .stream também neste caminho (mesmo gatilho).
+        let h = self.file_open(path, create, truncate);
+        // file_open abre write=create; se pediram escrita sem criar
+        // (OPEN_EXISTING+GENERIC_WRITE) o handle acima veio só-leitura
+        // no host — reabre com escrita quando necessário.
+        let h = if want_write && !create {
+            if h != 0 {
+                self.files.close(h);
+            }
+            self.files.open(path, true, false, truncate)
+        } else {
+            h
+        };
+        if h == 0 {
+            return Err(2); // ERROR_FILE_NOT_FOUND
+        }
+        self.open_file_shares.push((h, norm, access, share));
+        Ok(h)
+    }
+
     fn file_read(&mut self, handle: u32, max: usize) -> Option<Vec<u8>> {
+        if self.closed_file_handles.contains(&handle) {
+            return None; // fechado pelo guest (retido só p/ mapping)
+        }
+        // Escritas na view aparecem no ReadFile (coerência).
+        self.sync_views_of_file(handle);
         self.files.read(handle, max)
     }
     fn file_read_all(&mut self, handle: u32) -> Option<Vec<u8>> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
+        self.sync_views_of_file(handle);
         self.files.read_all(handle)
     }
     fn file_mapping_create(&mut self, handle: u32) -> u32 {
-        if self.files.read_all(handle).is_none() {
-            return 0;
-        }
-        let h = self.next_mapping;
-        self.next_mapping += 1;
-        self.file_mappings.insert(h, handle);
-        h
+        self.file_mapping_create_ex(handle, 0, 4) // PAGE_READWRITE
     }
-    fn file_mapping_view(&mut self, mapping: u32, offset: u32, len: u32) -> u32 {
-        let Some(handle) = self.file_mappings.get(&mapping).copied() else {
-            return 0;
-        };
+    fn file_mapping_create_ex(&mut self, handle: u32, size: u64, protect: u32) -> u32 {
+        let h = self.next_mapping;
+        if handle == 0xFFFF_FFFF {
+            // Mapping anônimo (pagefile): backing próprio.
+            if size == 0 || size > 512 * 1024 * 1024 {
+                return 0;
+            }
+            self.next_mapping += 1;
+            self.anon_mappings.insert(h, vec![0u8; size as usize]);
+            self.mapping_sizes.insert(h, size);
+            self.mapping_protect.insert(h, protect);
+            return h;
+        }
+        if self.closed_file_handles.contains(&handle) {
+            return 0; // handle já fechado pelo guest
+        }
+        self.sync_views_of_file(handle);
         let Some(data) = self.files.read_all(handle) else {
             return 0;
         };
-        let off = offset as usize;
-        if off > data.len() {
+        // O mapping mantém o arquivo vivo: CloseHandle(file) depois
+        // disto não fecha o arquivo enquanto o mapping/view viver.
+        if !self.files.retain(handle) {
             return 0;
         }
-        let end = if len == 0 {
-            data.len()
+        let size = if size == 0 { data.len() as u64 } else { size };
+        if size > data.len() as u64 {
+            // Mapping maior que o arquivo estende o arquivo (Windows).
+            let _ = self.files.write_at(handle, size - 1, &[0]);
+        }
+        self.next_mapping += 1;
+        self.file_mappings.insert(h, handle);
+        self.mapping_sizes.insert(h, size);
+        self.mapping_protect.insert(h, protect);
+        h
+    }
+    fn file_mapping_view(&mut self, mapping: u32, offset: u32, len: u32) -> u32 {
+        self.file_mapping_view_ex(mapping, offset as u64, len as u64, 2) // FILE_MAP_WRITE
+    }
+    fn file_mapping_view_ex(
+        &mut self,
+        mapping: u32,
+        offset: u64,
+        len: u64,
+        access: u32,
+    ) -> u32 {
+        if self.closed_mappings.contains(&mapping) {
+            return 0; // mapping já fechado: view nova falha
+        }
+        let (data, file_handle) = if let Some(handle) = self.file_mappings.get(&mapping).copied()
+        {
+            self.sync_views_of_file(handle);
+            match self.files.read_all(handle) {
+                Some(d) => (d, handle),
+                None => return 0,
+            }
+        } else if self.anon_mappings.contains_key(&mapping) {
+            // Views anônimas existentes propagam antes de reler.
+            let views: Vec<FileView> = self
+                .file_views
+                .iter()
+                .filter(|v| v.mapping == mapping)
+                .cloned()
+                .collect();
+            for v in &views {
+                self.sync_view_to_backing(v);
+            }
+            match self.anon_mappings.get(&mapping) {
+                Some(b) => (b.clone(), 0),
+                None => return 0,
+            }
         } else {
-            (off + len as usize).min(data.len())
+            return 0;
         };
-        let slice = data[off..end].to_vec();
-        let addr = self.guest_alloc(slice.len().max(1) as u32, 16);
+        let map_size = self
+            .mapping_sizes
+            .get(&mapping)
+            .copied()
+            .unwrap_or(data.len() as u64);
+        // offset+len além do mapping FALHA (antes zero-preenchia e
+        // devolvia uma view maior que o mapping).
+        if offset > map_size {
+            return 0;
+        }
+        let view_len = if len == 0 {
+            map_size - offset
+        } else {
+            match offset.checked_add(len) {
+                Some(end) if end <= map_size => len,
+                _ => return 0,
+            }
+        };
+        if view_len == 0 || view_len > 512 * 1024 * 1024 {
+            return 0;
+        }
+        // Acesso: FILE_MAP_WRITE=2 (ALL_ACCESS inclui o bit),
+        // FILE_MAP_COPY=1 não propaga, FILE_MAP_READ=4 só lê.
+        // Mapping PAGE_READONLY/PAGE_EXECUTE_READ recusa view de
+        // escrita; PAGE_WRITECOPY não propaga.
+        let protect = self.mapping_protect.get(&mapping).copied().unwrap_or(4);
+        let readonly = matches!(protect & 0xFF, 0x02 | 0x20);
+        let writecopy = matches!(protect & 0xFF, 0x08 | 0x80);
+        let want_write = access & 0x0002 != 0;
+        if want_write && readonly {
+            return 0; // ERROR_ACCESS_DENIED
+        }
+        let writable = want_write && !writecopy && access & 0x0001 == 0;
+        let addr = self.guest_alloc(view_len as u32, 16);
         if addr == 0 {
             return 0;
         }
-        if self.mem.write(addr, &slice).is_ok() {
-            self.file_views.push((addr, mapping, slice.len() as u32));
-            addr
-        } else {
-            0
+        let off = offset as usize;
+        let avail = data.len().saturating_sub(off).min(view_len as usize);
+        if avail > 0 && self.mem.write(addr, &data[off..off + avail]).is_err() {
+            self.guest_free(addr);
+            return 0;
         }
+        if (avail as u64) < view_len {
+            // Dentro do mapping mas além do arquivo atual (truncado
+            // depois do create): zeros, como páginas commitadas.
+            let zeros = vec![0u8; (view_len as usize) - avail];
+            let _ = self.mem.write(addr + avail as u32, &zeros);
+        }
+        if file_handle != 0 {
+            // A view também retém o arquivo (sobrevive ao
+            // CloseHandle do mapping e do arquivo).
+            self.files.retain(file_handle);
+        }
+        self.file_views.push(FileView {
+            addr,
+            mapping,
+            file_handle,
+            offset,
+            len: view_len as u32,
+            writable,
+        });
+        addr
     }
     fn file_mapping_unview(&mut self, addr: u32) -> bool {
-        self.file_views.retain(|v| v.0 != addr);
+        let Some(pos) = self.file_views.iter().position(|v| v.addr == addr) else {
+            return false;
+        };
+        let view = self.file_views.remove(pos);
+        // Propaga (se gravável) e LIBERA a memória da view.
+        self.sync_view_to_backing(&view);
+        if view.file_handle != 0 {
+            self.files.release(view.file_handle);
+        }
+        self.guest_free(addr);
+        // Backing anônimo de mapping já fechado morre com a última view.
+        if self.closed_mappings.contains(&view.mapping)
+            && !self.file_views.iter().any(|v| v.mapping == view.mapping)
+        {
+            self.closed_mappings.remove(&view.mapping);
+            self.anon_mappings.remove(&view.mapping);
+            self.mapping_sizes.remove(&view.mapping);
+            self.mapping_protect.remove(&view.mapping);
+        }
+        true
+    }
+    fn file_mapping_flush_view(&mut self, addr: u32) -> bool {
+        let Some(view) = self.file_views.iter().find(|v| v.addr == addr).cloned() else {
+            return false;
+        };
+        self.sync_view_to_backing(&view);
         true
     }
     fn file_write(&mut self, handle: u32, data: &[u8]) -> usize {
-        self.files.write(handle, data).unwrap_or(0)
+        if self.closed_file_handles.contains(&handle) {
+            return 0;
+        }
+        // View primeiro (não perder escrita da view), depois o
+        // WriteFile, e a view reflete o resultado.
+        self.sync_views_of_file(handle);
+        let n = self.files.write(handle, data).unwrap_or(0);
+        self.refresh_views_of_file(handle);
+        n
     }
     fn file_seek(&mut self, handle: u32, dist: i64, method: u32) -> Option<u32> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
         self.files.seek(handle, dist, method)
     }
+    fn file_seek64(&mut self, handle: u32, dist: i64, method: u32) -> Option<u64> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
+        self.files.seek64(handle, dist, method)
+    }
     fn file_tell(&mut self, handle: u32) -> Option<u32> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
         self.files.tell(handle)
     }
     fn file_size(&mut self, handle: u32) -> Option<u32> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
+        self.sync_views_of_file(handle);
         self.files.size(handle)
     }
+    fn file_size64(&mut self, handle: u32) -> Option<u64> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
+        self.sync_views_of_file(handle);
+        self.files.size64(handle)
+    }
     fn file_set_end(&mut self, handle: u32) -> bool {
+        if self.closed_file_handles.contains(&handle) {
+            return false;
+        }
         self.files.set_end(handle)
     }
     fn file_flush(&mut self, handle: u32) -> bool {
+        if self.closed_file_handles.contains(&handle) {
+            return false;
+        }
+        self.sync_views_of_file(handle);
         self.files.flush(handle)
     }
     fn file_close(&mut self, handle: u32) -> bool {
-        self.files.close(handle)
+        // CloseHandle(mapping): solta a referência do mapping no
+        // arquivo; views abertas continuam vivas (retêm o arquivo).
+        if let Some(file_handle) = self.file_mappings.remove(&handle) {
+            self.mapping_sizes.remove(&handle);
+            self.mapping_protect.remove(&handle);
+            self.files.release(file_handle);
+            return true;
+        }
+        if self.anon_mappings.contains_key(&handle) && !self.closed_mappings.contains(&handle) {
+            if self.file_views.iter().any(|v| v.mapping == handle) {
+                // Backing vive até a última view; MapView novo falha.
+                self.closed_mappings.insert(handle);
+            } else {
+                self.anon_mappings.remove(&handle);
+                self.mapping_sizes.remove(&handle);
+                self.mapping_protect.remove(&handle);
+            }
+            return true;
+        }
+        if self.closed_file_handles.contains(&handle) {
+            return false; // double-close
+        }
+        self.sync_views_of_file(handle);
+        self.open_file_shares.retain(|(h, _, _, _)| *h != handle);
+        let existed = self.files.tell(handle).is_some();
+        let closed = self.files.close(handle);
+        if existed && closed {
+            // O guest não usa mais o handle, mesmo que um mapping
+            // retenha o arquivo aberto no VFS.
+            self.closed_file_handles.insert(handle);
+        }
+        closed
     }
     fn file_attributes(&self, path: &str) -> u32 {
         self.files.attributes(path)
+    }
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.files.exists(path)
     }
     fn file_metadata(&self, path: &str) -> Option<(u32, u32, u32)> {
         self.files.metadata_of(path)
@@ -8576,25 +10726,150 @@ impl HleContext for Machine {
     fn registry_close(&mut self, handle: u32) {
         self.registry_handles.retain(|(h, _)| *h != handle);
     }
-    fn registry_get(&mut self, handle: u32, name: &str) -> Option<(u32, Vec<u8>)> {
-        let path = self
-            .registry_handles
-            .iter()
-            .find(|(h, _)| *h == handle)
-            .map(|(_, p)| p.clone())?;
-        let key = format!("{path}\\{}", name.to_ascii_lowercase());
-        self.registry.get(&key).cloned()
-    }
-    fn registry_set(&mut self, handle: u32, name: &str, ty: u32, data: Vec<u8>) {
-        if let Some(path) = self
-            .registry_handles
+    fn registry_handle_path(&self, handle: u32) -> Option<String> {
+        self.registry_handles
             .iter()
             .find(|(h, _)| *h == handle)
             .map(|(_, p)| p.clone())
-        {
-            let key = format!("{path}\\{}", name.to_ascii_lowercase());
+    }
+    fn registry_get(&mut self, handle: u32, name: &str) -> Option<(u32, Vec<u8>)> {
+        let path = self.registry_handle_path(handle)?;
+        let key = Self::registry_value_key(&path, name);
+        self.registry.get(&key).cloned()
+    }
+    fn registry_set(&mut self, handle: u32, name: &str, ty: u32, data: Vec<u8>) {
+        if let Some(path) = self.registry_handle_path(handle) {
+            self.registry_add_key(&path);
+            let key = Self::registry_value_key(&path, name);
+            if !name.is_empty() {
+                // Caixa da primeira criação do valor vence.
+                self.registry_value_case
+                    .entry(key.clone())
+                    .or_insert_with(|| name.to_string());
+            }
             self.registry.insert(key, (ty, data));
+            self.registry_save();
         }
+    }
+    fn registry_enum_value(
+        &mut self,
+        handle: u32,
+        index: u32,
+    ) -> Option<(String, u32, Vec<u8>)> {
+        let path = self.registry_handle_path(handle)?;
+        let prefix = format!("{path}\\");
+        let case = self.registry_value_case.clone();
+        let mut vals: Vec<(String, u32, Vec<u8>)> = self
+            .registry
+            .iter()
+            .filter_map(|(k, (ty, data))| {
+                let rest = k.strip_prefix(&prefix)?;
+                // Valor direto da chave (sem subchave no meio).
+                if rest.contains('\\') {
+                    None
+                } else {
+                    let display = case.get(k).cloned().unwrap_or_else(|| rest.to_string());
+                    Some((display, *ty, data.clone()))
+                }
+            })
+            .collect();
+        vals.sort_by(|a, b| a.0.cmp(&b.0));
+        vals.into_iter().nth(index as usize)
+    }
+    fn registry_enum_key(&mut self, handle: u32, index: u32) -> Option<String> {
+        let path = self.registry_handle_path(handle)?;
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}\\")
+        };
+        let mut subs: Vec<String> = Vec::new();
+        for k in &self.registry_keys {
+            if let Some(rest) = k.strip_prefix(&prefix) {
+                if !rest.is_empty() {
+                    let first_lower = rest.split('\\').next().unwrap_or(rest);
+                    let full_lower = format!("{prefix}{first_lower}");
+                    let first = self
+                        .registry_key_case
+                        .get(&full_lower)
+                        .and_then(|d| d.rsplit('\\').next())
+                        .unwrap_or(first_lower)
+                        .to_string();
+                    if !subs.iter().any(|x| x.eq_ignore_ascii_case(&first)) {
+                        subs.push(first);
+                    }
+                }
+            }
+        }
+        subs.sort_by_key(|x| x.to_ascii_lowercase());
+        subs.into_iter().nth(index as usize)
+    }
+    fn registry_delete_value(&mut self, handle: u32, name: &str) -> bool {
+        let Some(path) = self.registry_handle_path(handle) else {
+            return false;
+        };
+        let key = Self::registry_value_key(&path, name);
+        let removed = self.registry.remove(&key).is_some();
+        if removed {
+            self.registry_value_case.remove(&key);
+        }
+        if removed {
+            self.registry_save();
+        }
+        removed
+    }
+    fn registry_delete_key(&mut self, handle: u32, sub: &str) -> u32 {
+        let Some(path) = self.registry_handle_path(handle) else {
+            return 6; // ERROR_INVALID_HANDLE
+        };
+        let target = if sub.is_empty() {
+            path.clone()
+        } else if path.is_empty() {
+            sub.trim_matches('\\').to_ascii_lowercase()
+        } else {
+            format!("{path}\\{}", sub.trim_matches('\\').to_ascii_lowercase())
+        };
+        if !self.registry_key_exists(&target) {
+            return 2; // ERROR_FILE_NOT_FOUND
+        }
+        let prefix = format!("{target}\\");
+        // Com subchaves: ERROR_ACCESS_DENIED, como no Windows.
+        if self
+            .registry_keys
+            .iter()
+            .any(|k| k.starts_with(&prefix))
+        {
+            return 5;
+        }
+        self.registry.retain(|k, _| !k.starts_with(&prefix));
+        self.registry_value_case.retain(|k, _| !k.starts_with(&prefix));
+        self.registry_keys.remove(&target);
+        self.registry_key_case.remove(&target);
+        self.registry_save();
+        0
+    }
+    fn registry_query_info(&mut self, handle: u32) -> Option<(u32, u32)> {
+        let path = self.registry_handle_path(handle)?;
+        let prefix = format!("{path}\\");
+        let mut subs: Vec<String> = Vec::new();
+        for k in &self.registry_keys {
+            if let Some(rest) = k.strip_prefix(&prefix) {
+                let first = rest.split('\\').next().unwrap_or(rest).to_string();
+                if !subs.contains(&first) {
+                    subs.push(first);
+                }
+            }
+        }
+        let values = self
+            .registry
+            .keys()
+            .filter(|k| {
+                k.strip_prefix(&prefix)
+                    .map(|rest| !rest.contains('\\'))
+                    .unwrap_or(false)
+            })
+            .count();
+        Some((subs.len() as u32, values as u32))
     }
 
     fn load_library(&mut self, name: &str) -> u32 {
@@ -8883,8 +11158,8 @@ mod opstats_tests {
     #[test]
     fn is_sse_op2_cobre_os_bracos_do_decode_sse() {
         for op2 in [
-            0x10, 0x11, 0x28, 0x2C, 0x2E, 0x58, 0x5D, 0x5F, 0x6F, 0x70, 0xAE, 0xC6, 0xD1,
-            0xEF, 0xF6, 0xFB,
+            0x10, 0x11, 0x28, 0x2C, 0x2E, 0x58, 0x5D, 0x5F, 0x6F, 0x70, 0xAE, 0xC6, 0xD1, 0xEF,
+            0xF6, 0xFB,
         ] {
             assert!(is_sse_op2(op2), "op2 {op2:#04x} devia ser SSE");
         }
@@ -9018,12 +11293,21 @@ mod wsock_oleaut_tests {
         let swapped = call(&mut m, "wsock32.dll", "htons", &[0x1234]);
         assert_eq!(swapped, 0x3412);
         assert_eq!(call(&mut m, "wsock32.dll", "ntohs", &[swapped]), 0x1234);
-        assert_eq!(call(&mut m, "wsock32.dll", "htonl", &[0x1234_5678]), 0x7856_3412);
-        assert_eq!(call(&mut m, "wsock32.dll", "ntohl", &[0x7856_3412]), 0x1234_5678);
+        assert_eq!(
+            call(&mut m, "wsock32.dll", "htonl", &[0x1234_5678]),
+            0x7856_3412
+        );
+        assert_eq!(
+            call(&mut m, "wsock32.dll", "ntohl", &[0x7856_3412]),
+            0x1234_5678
+        );
 
         // WSAStartup escreve WSADATA com wVersion 2.2.
         let wsadata = m.guest_alloc(512, 8);
-        assert_eq!(call(&mut m, "wsock32.dll", "WSAStartup", &[0x0101, wsadata]), 0);
+        assert_eq!(
+            call(&mut m, "wsock32.dll", "WSAStartup", &[0x0101, wsadata]),
+            0
+        );
         assert_eq!(rd16(&mut m, wsadata), 0x0202);
         let mut desc = [0u8; 11];
         m.memory_read_buf(wsadata + 4, &mut desc).unwrap();
@@ -9045,7 +11329,10 @@ mod wsock_oleaut_tests {
         m.memory_write_u32(set + 4, sock).unwrap();
         m.memory_write_u32(set + 8, 999).unwrap();
         assert_eq!(call(&mut m, "wsock32.dll", "__WSAFDIsSet", &[sock, set]), 1);
-        assert_eq!(call(&mut m, "wsock32.dll", "__WSAFDIsSet", &[12345, set]), 0);
+        assert_eq!(
+            call(&mut m, "wsock32.dll", "__WSAFDIsSet", &[12345, set]),
+            0
+        );
 
         // gethostname.
         let host = m.guest_alloc(64, 1);
@@ -9070,7 +11357,10 @@ mod wsock_oleaut_tests {
 
         // closesocket válido, depois inválido com WSANOTNITSOCK.
         assert_eq!(call(&mut m, "wsock32.dll", "closesocket", &[sock]), 0);
-        assert_eq!(call(&mut m, "wsock32.dll", "closesocket", &[sock]), 0xFFFF_FFFF);
+        assert_eq!(
+            call(&mut m, "wsock32.dll", "closesocket", &[sock]),
+            0xFFFF_FFFF
+        );
         assert_eq!(call(&mut m, "wsock32.dll", "WSAGetLastError", &[]), 10038);
 
         // ord#116 == WSACleanup (spec do Wine): zera o refcount.
@@ -9091,7 +11381,10 @@ mod wsock_oleaut_tests {
         assert_ne!(bstr, 0);
         assert_eq!(rd32(&mut m, bstr - 4), 10);
         assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[bstr]), 5);
-        assert_eq!(call(&mut m, "oleaut32.dll", "SysStringByteLen", &[bstr]), 10);
+        assert_eq!(
+            call(&mut m, "oleaut32.dll", "SysStringByteLen", &[bstr]),
+            10
+        );
         assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[0]), 0);
 
         // SysAllocStringLen(NULL, 3): 3 unidades zeradas.
@@ -9104,7 +11397,10 @@ mod wsock_oleaut_tests {
         let slot = m.guest_alloc(4, 4);
         m.memory_write_u32(slot, bstr).unwrap();
         let src2 = wr_wide(&mut m, "hi!");
-        assert_eq!(call(&mut m, "oleaut32.dll", "SysReAllocString", &[slot, src2]), 0);
+        assert_eq!(
+            call(&mut m, "oleaut32.dll", "SysReAllocString", &[slot, src2]),
+            0
+        );
         let bstr2 = rd32(&mut m, slot);
         assert_eq!(call(&mut m, "oleaut32.dll", "SysStringLen", &[bstr2]), 3);
         call(&mut m, "oleaut32.dll", "SysFreeString", &[bstr2]);
@@ -9133,7 +11429,10 @@ mod wsock_oleaut_tests {
         call(&mut m, "oleaut32.dll", "VariantInit", &[vdst]);
         m.memory_write_buf(vsrc, &3u16.to_le_bytes()).unwrap(); // VT_I4
         m.memory_write_u32(vsrc + 8, 42).unwrap();
-        assert_eq!(call(&mut m, "oleaut32.dll", "VariantCopy", &[vdst, vsrc]), 0);
+        assert_eq!(
+            call(&mut m, "oleaut32.dll", "VariantCopy", &[vdst, vsrc]),
+            0
+        );
         assert_eq!(rd16(&mut m, vdst), 3);
         assert_eq!(rd32(&mut m, vdst + 8), 42);
     }
@@ -9153,13 +11452,27 @@ mod wsock_oleaut_tests {
         assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayGetDim", &[psa]), 2);
 
         let out = m.guest_alloc(4, 4);
-        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayGetLBound", &[psa, 2, out]), 0);
+        assert_eq!(
+            call(&mut m, "oleaut32.dll", "SafeArrayGetLBound", &[psa, 2, out]),
+            0
+        );
         assert_eq!(rd32(&mut m, out), 5);
-        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayGetUBound", &[psa, 2, out]), 0);
+        assert_eq!(
+            call(&mut m, "oleaut32.dll", "SafeArrayGetUBound", &[psa, 2, out]),
+            0
+        );
         assert_eq!(rd32(&mut m, out), 8);
 
         let pvslot = m.guest_alloc(4, 4);
-        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayAccessData", &[psa, pvslot]), 0);
+        assert_eq!(
+            call(
+                &mut m,
+                "oleaut32.dll",
+                "SafeArrayAccessData",
+                &[psa, pvslot]
+            ),
+            0
+        );
         let data = rd32(&mut m, pvslot);
         assert_ne!(data, 0);
 
@@ -9167,12 +11480,23 @@ mod wsock_oleaut_tests {
         let idx = m.guest_alloc(8, 4);
         m.memory_write_u32(idx, 1).unwrap();
         m.memory_write_u32(idx + 4, 6).unwrap();
-        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayPtrOfIndex", &[psa, idx, pvslot]), 0);
+        assert_eq!(
+            call(
+                &mut m,
+                "oleaut32.dll",
+                "SafeArrayPtrOfIndex",
+                &[psa, idx, pvslot]
+            ),
+            0
+        );
         assert_eq!(rd32(&mut m, pvslot), data + 20);
         m.memory_write_u32(data + 20, 777).unwrap();
         assert_eq!(rd32(&mut m, data + 20), 777);
 
-        assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayUnaccessData", &[psa]), 0);
+        assert_eq!(
+            call(&mut m, "oleaut32.dll", "SafeArrayUnaccessData", &[psa]),
+            0
+        );
         assert_eq!(call(&mut m, "oleaut32.dll", "SafeArrayDestroy", &[psa]), 0);
     }
 }
@@ -9290,7 +11614,7 @@ mod wallclock_tests {
     fn antispiral_teto_por_frame() {
         let mut m = Machine::new().unwrap();
         m.antispiral_cap_env = Some(100_000); // 100 ms
-        // Antes do primeiro Present não há teto (boot/load).
+                                              // Antes do primeiro Present não há teto (boot/load).
         m.instructions = 30_000_000; // 10 s a /3
         assert_eq!(m.now_micros(), 10_000_000);
         m.note_present(); // arma a âncora em 10 s

@@ -233,6 +233,17 @@ pub trait HleContext {
     /// Registra um objeto nomeado.
     fn register_named_object(&mut self, name: &str);
 
+    /// Handle do objeto de sincronização nomeado nesta máquina
+    /// (`CreateMutexA`/`OpenEventA` por nome). O estado é por
+    /// `Machine` — um mapa global vazaria handles de uma execução
+    /// para outra no mesmo processo (relaunch no Android, testes).
+    fn named_sync_handle(&self, _name: &str) -> Option<u32> {
+        None
+    }
+
+    /// Registra `name -> handle` nesta máquina.
+    fn register_named_sync(&mut self, _name: &str, _handle: u32) {}
+
     /// Bloqueia a thread atual à espera de um handle.
     fn block_current_thread(&mut self, handle: u32);
 
@@ -309,6 +320,328 @@ pub trait HleContext {
         false
     }
 
+    // ---- Fase 2 do roadmap: núcleo Win32 (threads/sync/mensagens) ----
+    //
+    // Métodos com implementação padrão conservadora; o `Machine`
+    // (emu-core) sobrescreve todos com a semântica real. Os padrões
+    // existem para não quebrar contextos de teste mínimos.
+
+    /// TID real da thread corrente (`GetCurrentThreadId`).
+    fn current_thread_id(&self) -> u32 {
+        0x1238
+    }
+
+    /// Handle real da thread corrente (0 = principal no modelo atual).
+    fn current_thread_handle(&self) -> u32 {
+        0xFFFF_FFFE
+    }
+
+    /// TID de uma thread pelo handle (`None` = handle desconhecido;
+    /// o pseudo-handle -2 é a thread corrente).
+    fn thread_id_of(&self, _handle: u32) -> Option<u32> {
+        None
+    }
+
+    /// `CreateThread` completo: pilha pedida (0 = padrão) e
+    /// `CREATE_SUSPENDED`. Devolve `(handle, tid)`.
+    fn spawn_thread_ex(
+        &mut self,
+        entry: Address,
+        arg: Address,
+        _stack_size: u32,
+        _suspended: bool,
+    ) -> (Address, u32) {
+        (self.spawn_thread(entry, arg), 0x1238)
+    }
+
+    /// `ExitThread`: termina **só** a thread corrente com `code`.
+    /// Padrão antigo: encerra o processo (só contextos mínimos).
+    fn exit_current_thread(&mut self, code: u32) {
+        self.request_exit(code);
+    }
+
+    /// `TerminateThread(handle, code)`: mata a thread alvo.
+    fn terminate_thread(&mut self, _handle: u32, _code: u32) -> bool {
+        false
+    }
+
+    /// Código de saída de uma thread: `None` = handle desconhecido,
+    /// `Some(None)` = ainda ativa (STILL_ACTIVE), `Some(Some(c))` =
+    /// terminou com `c`.
+    fn thread_exit_code(&self, handle: u32) -> Option<Option<u32>> {
+        match self.thread_state(handle) {
+            Some(2) => Some(Some(0)),
+            Some(_) => Some(None),
+            None => None,
+        }
+    }
+
+    /// `SetThreadPriority` real (o escalonador usa o valor).
+    fn set_thread_priority(&mut self, _handle: u32, _prio: i32) -> bool {
+        false
+    }
+
+    /// `GetThreadPriority` real (`None` = handle inválido).
+    fn get_thread_priority(&self, _handle: u32) -> Option<i32> {
+        None
+    }
+
+    /// Espera por um conjunto de objetos (`WaitForMultipleObjects` /
+    /// `MsgWaitForMultipleObjects` e variantes Ex). Devolve o valor
+    /// Win32 (`WAIT_OBJECT_0+i`, `WAIT_ABANDONED_0+i`, `WAIT_TIMEOUT`,
+    /// `WAIT_IO_COMPLETION`, `WAIT_OBJECT_0+n` p/ mensagem, ou
+    /// `WAIT_FAILED`). Quando bloqueia, o valor devolvido é o preset
+    /// que o escalonador corrige ao acordar a thread.
+    /// `msg_wake_mask`: `Some(mask)` = também acorda por mensagem na
+    /// fila da thread (QS_*); `alertable` = entrega APCs.
+    fn wait_for_objects(
+        &mut self,
+        _handles: &[u32],
+        _wait_all: bool,
+        _timeout_ms: u32,
+        _alertable: bool,
+        _msg_wake_mask: Option<u32>,
+        _msg_input_available: bool,
+    ) -> u32 {
+        0xFFFF_FFFF // WAIT_FAILED
+    }
+
+    /// Marca o wait bloqueado da thread corrente como "interno" do
+    /// handler: ao acordar, o escalonador NÃO sobrescreve `eax` com o
+    /// resultado do wait — o retorno do handler é o valor final. É o
+    /// caso do `GetOverlappedResult(bWait=TRUE)`, que espera o evento
+    /// do OVERLAPPED mas devolve TRUE/FALSE próprio: sem isto o wake
+    /// gravava `WAIT_OBJECT_0` (0) por cima do `Ok(1)` e a função
+    /// parecia falhar justamente no sucesso.
+    fn wait_preserve_return(&mut self) {}
+
+    /// Aquisição com distinção de abandono: 0 = adquirido,
+    /// 1 = adquirido abandonado (mutex cujo dono morreu),
+    /// -1 = não sinalizado, -2 = handle inválido/não-sync.
+    fn try_acquire_sync_ex(&mut self, handle: u32) -> i32 {
+        if self.sync_count(handle).is_none() {
+            -2
+        } else if self.try_acquire_sync(handle) {
+            0
+        } else {
+            -1
+        }
+    }
+
+    /// Tipo de um objeto de sync: 0=semáforo, 1=evento, 2=mutex.
+    fn sync_kind(&self, _handle: u32) -> Option<u8> {
+        None
+    }
+
+    /// `PulseEvent`: acorda os waiters e reseta o evento.
+    fn pulse_event(&mut self, _handle: u32) -> bool {
+        false
+    }
+
+    /// Cria mutex com dono inicial (`CreateMutexA` bInitialOwner).
+    fn create_mutex_owned(&mut self, initial_owner: bool) -> u32 {
+        self.create_sync(2, if initial_owner { 0 } else { 1 }, 1)
+    }
+
+    /// `QueueUserAPC(routine, thread, arg)`.
+    fn queue_user_apc(&mut self, routine: u32, thread: u32, arg: u32) -> bool {
+        self.queue_user_apc_args(routine, thread, &[arg])
+    }
+
+    /// APC com vários argumentos (rotina de conclusão de
+    /// `ReadFileEx`/`WriteFileEx`: erro, bytes, OVERLAPPED*).
+    fn queue_user_apc_args(&mut self, _routine: u32, _thread: u32, _args: &[u32]) -> bool {
+        false
+    }
+
+
+    /// Entrega os APCs pendentes da thread corrente (chama as rotinas
+    /// guest). Devolve `true` se algum rodou.
+    fn deliver_apcs(&mut self) -> bool {
+        false
+    }
+
+    /// `SleepEx(ms, TRUE)`: dorme alertável; devolve
+    /// `WAIT_IO_COMPLETION` (0xC0) se um APC rodou, senão
+    /// `WAIT_TIMEOUT` (258). INFINITE bloqueia até chegar APC.
+    fn sleep_alertable(&mut self, timeout_ms: u32) -> u32 {
+        if self.deliver_apcs() {
+            return 0xC0;
+        }
+        if timeout_ms != 0xFFFF_FFFF {
+            self.advance_clock(timeout_ms as u64 * 1000);
+        }
+        self.request_yield();
+        258
+    }
+
+    /// `InitializeCriticalSection` no endereço guest `addr`.
+    fn cs_init(&mut self, _addr: u32) {}
+    /// `InitializeCriticalSectionAndSpinCount`/`Ex`: idem, com spin.
+    fn cs_init_spin(&mut self, addr: u32, _spin: u32) {
+        self.cs_init(addr);
+    }
+    /// `EnterCriticalSection`: adquire ou bloqueia a thread corrente.
+    fn cs_enter(&mut self, _addr: u32) {}
+    /// `TryEnterCriticalSection`: `true` se adquiriu sem bloquear.
+    fn cs_try_enter(&mut self, _addr: u32) -> bool {
+        true
+    }
+    /// `LeaveCriticalSection`.
+    fn cs_leave(&mut self, _addr: u32) {}
+    /// `DeleteCriticalSection`.
+    fn cs_delete(&mut self, _addr: u32) {}
+
+    /// Retira a próxima mensagem da fila **da thread corrente** que
+    /// casa com `(hwnd, min, max)` (0/0 = todas; WM_QUIT ignora o
+    /// filtro, como no Windows). Mensagens fora do filtro ficam.
+    fn pop_msg_filtered(
+        &mut self,
+        _hwnd: u32,
+        _min: u32,
+        _max: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        self.pop_msg()
+    }
+
+    /// Como `pop_msg_filtered`, sem retirar.
+    fn peek_msg_filtered(
+        &mut self,
+        _hwnd: u32,
+        _min: u32,
+        _max: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        self.peek_msg()
+    }
+
+    /// Mensagens pendentes na fila da thread corrente (p/ MsgWait).
+    fn msg_queue_len(&self) -> usize {
+        0
+    }
+
+    /// `PostThreadMessageA(idThread, msg, w, l)`: posta mensagem de
+    /// thread (hwnd NULL) na fila da thread com esse TID. `false` se
+    /// o TID não existe (ou a thread já terminou).
+    fn post_msg_to_thread(&mut self, _tid: u32, _msg: u32, _wparam: u32, _lparam: u32) -> bool {
+        false
+    }
+
+    /// `GetMessage` com fila vazia: bloqueia a thread corrente até
+    /// chegar mensagem que case com o filtro; o escalonador preenche
+    /// a struct `msg_ptr` e o retorno ao acordar. Devolve o preset.
+    fn block_for_message(&mut self, _msg_ptr: u32, _hwnd: u32, _min: u32, _max: u32) -> u32 {
+        self.request_yield();
+        1
+    }
+
+    /// `SetTimer(hwnd, id, elapse, func)`: agenda WM_TIMER real.
+    /// Devolve o id efetivo (0 = falha).
+    fn set_user_timer(&mut self, _hwnd: u32, id: u32, _elapse_ms: u32, _func: u32) -> u32 {
+        id
+    }
+
+    /// `KillTimer(hwnd, id)`.
+    fn kill_user_timer(&mut self, _hwnd: u32, _id: u32) -> bool {
+        false
+    }
+
+    /// Registra a thread corrente como dona de `hwnd` (roteamento
+    /// de `PostMessage` para a fila da dona).
+    fn register_hwnd_owner(&mut self, _hwnd: u32) {}
+
+    /// `CreateFile` com acesso/compartilhamento/disposição honestos.
+    /// `Err(código Win32)` em falha (2, 32, 80, ...).
+    fn file_open_ex(
+        &mut self,
+        path: &str,
+        _access: u32,
+        _share: u32,
+        create: bool,
+        truncate: bool,
+    ) -> Result<u32, u32> {
+        let h = self.file_open(path, create, truncate);
+        if h == 0 {
+            Err(2)
+        } else {
+            Ok(h)
+        }
+    }
+
+    /// `SetFilePointer` 64 bits: nova posição absoluta.
+    fn file_seek64(&mut self, handle: u32, dist: i64, method: u32) -> Option<u64> {
+        self.file_seek(handle, dist, method).map(|v| v as u64)
+    }
+
+    /// `GetFileSize` 64 bits.
+    fn file_size64(&mut self, handle: u32) -> Option<u64> {
+        self.file_size(handle).map(|v| v as u64)
+    }
+
+    /// `CreateFileMappingA` com tamanho (0 = tamanho do arquivo;
+    /// handle -1 = mapping anônimo de `size` bytes) e `flProtect`
+    /// (PAGE_READONLY/PAGE_READWRITE/...: view só-leitura não propaga
+    /// escrita para o arquivo).
+    fn file_mapping_create_ex(&mut self, handle: u32, _size: u64, _protect: u32) -> u32 {
+        self.file_mapping_create(handle)
+    }
+
+    /// `MapViewOfFile` com offset/tamanho 64 bits e `dwDesiredAccess`
+    /// (FILE_MAP_READ/WRITE/COPY).
+    fn file_mapping_view_ex(&mut self, mapping: u32, offset: u64, len: u64, _access: u32) -> u32 {
+        self.file_mapping_view(mapping, offset as u32, len as u32)
+    }
+
+    /// `FlushViewOfFile`: propaga a view para o arquivo.
+    fn file_mapping_flush_view(&mut self, _addr: u32) -> bool {
+        false
+    }
+
+    /// Caminho completo da chave de um handle de registro.
+    fn registry_handle_path(&self, _handle: u32) -> Option<String> {
+        None
+    }
+
+    /// `RegEnumValueA`: `(nome, tipo, dados)` por índice.
+    fn registry_enum_value(&mut self, _handle: u32, _index: u32) -> Option<(String, u32, Vec<u8>)> {
+        None
+    }
+
+    /// `RegEnumKeyExA`: nome da subchave por índice.
+    fn registry_enum_key(&mut self, _handle: u32, _index: u32) -> Option<String> {
+        None
+    }
+
+    /// `RegDeleteValueA`.
+    fn registry_delete_value(&mut self, _handle: u32, _name: &str) -> bool {
+        false
+    }
+
+    /// `RegDeleteKeyA`: devolve código de erro Win32 (0 = ok).
+    fn registry_delete_key(&mut self, _handle: u32, _sub: &str) -> u32 {
+        0
+    }
+
+    /// `RegQueryInfoKeyA`: `(nº subchaves, nº valores)`.
+    fn registry_query_info(&mut self, _handle: u32) -> Option<(u32, u32)> {
+        None
+    }
+
+    /// Despacha exceção com `ExceptionInformation` completo
+    /// (AV: `[0]`=0 read/1 write/8 DEP, `[1]`=endereço).
+    fn dispatch_exception_ex(&mut self, code: u32, _info: &[u32]) -> bool {
+        self.dispatch_exception(code)
+    }
+
+    /// `SetUnhandledExceptionFilter`: guarda e devolve o anterior.
+    fn set_unhandled_filter(&mut self, _filter: u32) -> u32 {
+        0
+    }
+
+    /// Filtro de exceção não tratada instalado (0 = nenhum).
+    fn unhandled_filter(&self) -> u32 {
+        0
+    }
+
     // ---- Objetos COM (D3D8 etc.) ----
 
     /// Cria um objeto COM no guest com uma vtable de thunks.
@@ -363,6 +696,12 @@ pub trait HleContext {
     fn file_close(&mut self, handle: u32) -> bool;
     /// Atributos de um caminho.
     fn file_attributes(&self, path: &str) -> u32;
+
+    /// Existência p/ disposições do CreateFile (mesmo alcance do open,
+    /// incluindo fallbacks de leitura do VFS).
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.file_attributes(path) != 0xFFFF_FFFF
+    }
     /// Metadados `(attributes, size_lo, size_hi)`.
     fn file_metadata(&self, path: &str) -> Option<(u32, u32, u32)>;
     /// Cria um diretório.
@@ -658,8 +997,8 @@ pub fn missing_import(dll: &str, function: &str) -> EmuError {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::CallingConvention;
+    use super::*;
 
     fn dummy_handler(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
         Ok(0)

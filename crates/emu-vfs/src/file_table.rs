@@ -67,6 +67,11 @@ pub struct FindEntry {
 struct OpenFile {
     handle: u32,
     file: OpenFileData,
+    /// Referências vivas: 1 do handle do guest + 1 por file mapping
+    /// e por view aberta sobre ele. `CloseHandle(file)` com mapping
+    /// vivo NÃO fecha o arquivo (semântica do Windows: o mapping
+    /// mantém o arquivo aberto até a última view sair).
+    refs: u32,
 }
 
 struct FindState {
@@ -425,6 +430,7 @@ impl FileTable {
                         self.files.push(OpenFile {
                             handle,
                             file: OpenFileData::Host(file),
+                            refs: 1,
                         });
                         handle
                     }
@@ -446,6 +452,7 @@ impl FileTable {
                         self.files.push(OpenFile {
                             handle,
                             file: OpenFileData::Iso(Cursor::new(bytes)),
+                            refs: 1,
                         });
                         handle
                     }
@@ -499,6 +506,7 @@ impl FileTable {
                 self.files.push(OpenFile {
                     handle,
                     file: OpenFileData::Host(file),
+                    refs: 1,
                 });
                 handle
             }
@@ -528,6 +536,7 @@ impl FileTable {
                 self.files.push(OpenFile {
                     handle,
                     file: OpenFileData::Host(file),
+                    refs: 1,
                 });
                 handle
             }
@@ -887,6 +896,57 @@ impl FileTable {
         }
     }
 
+    /// Move o ponteiro, posição 64 bits (`SetFilePointer` com high).
+    pub fn seek64(&mut self, handle: u32, dist: i64, method: u32) -> Option<u64> {
+        let f = self.files.iter_mut().find(|f| f.handle == handle)?;
+        let pos = match method {
+            0 => SeekFrom::Start(dist.max(0) as u64),
+            1 => SeekFrom::Current(dist),
+            2 => SeekFrom::End(dist),
+            _ => return None,
+        };
+        match &mut f.file {
+            OpenFileData::Host(file) => file.seek(pos).ok(),
+            OpenFileData::Iso(cursor) => cursor.seek(pos).ok(),
+        }
+    }
+
+    /// Tamanho 64 bits (`GetFileSize` com high dword).
+    pub fn size64(&mut self, handle: u32) -> Option<u64> {
+        let f = self.files.iter_mut().find(|f| f.handle == handle)?;
+        match &f.file {
+            OpenFileData::Host(file) => file.metadata().ok().map(|m| m.len()),
+            OpenFileData::Iso(cursor) => Some(cursor.get_ref().len() as u64),
+        }
+    }
+
+    /// Escreve em `offset` sem mover a posição lógica (coerência de
+    /// view de file mapping, ACHADO-036). ISO = somente leitura.
+    pub fn write_at(&mut self, handle: u32, offset: u64, data: &[u8]) -> Option<usize> {
+        let f = self.files.iter_mut().find(|f| f.handle == handle)?;
+        match &mut f.file {
+            OpenFileData::Host(file) => {
+                let saved = file.stream_position().ok()?;
+                file.seek(SeekFrom::Start(offset)).ok()?;
+                let n = file.write(data).ok()?;
+                let _ = file.seek(SeekFrom::Start(saved));
+                Some(n)
+            }
+            OpenFileData::Iso(_) => None,
+        }
+    }
+
+    /// O caminho existe (host ou ISO)? Para disposições do CreateFile.
+    pub fn exists(&mut self, win_path: &str) -> bool {
+        // Mesmo alcance do `open` de leitura: resolução direta ou
+        // fallback por nome simples/sufixo (ex.: "/effectstextures.txd"
+        // do Antz vive num subdiretório). Sem isto, OPEN_EXISTING
+        // recusava arquivo que o open antigo achava pelo fallback.
+        self.resolve_any(win_path).is_some()
+            || self.fallback_bare_name(win_path).is_some()
+            || self.fallback_suffix(win_path).is_some()
+    }
+
     /// Trunca o arquivo no tamanho dado (`SetEndOfFile`). Arquivos do ISO
     /// são somente leitura (devolve `false`).
     pub fn set_end(&mut self, handle: u32) -> bool {
@@ -915,14 +975,34 @@ impl FileTable {
         }
     }
 
-    /// Fecha um handle.
+    /// Fecha um handle (solta uma referência; o arquivo só fecha de
+    /// verdade quando a última referência — mapping/view — sai).
     pub fn close(&mut self, handle: u32) -> bool {
-        if let Some(pos) = self.files.iter().position(|f| f.handle == handle) {
-            self.files.remove(pos);
-            true
-        } else {
-            false
+        self.release(handle)
+    }
+
+    /// Retém o arquivo aberto (file mapping/view): `CloseHandle` do
+    /// guest depois disto não o fecha. `false` se o handle não existe.
+    pub fn retain(&mut self, handle: u32) -> bool {
+        match self.files.iter_mut().find(|f| f.handle == handle) {
+            Some(f) => {
+                f.refs += 1;
+                true
+            }
+            None => false,
         }
+    }
+
+    /// Solta uma referência retida; remove a entrada na última.
+    pub fn release(&mut self, handle: u32) -> bool {
+        let Some(pos) = self.files.iter().position(|f| f.handle == handle) else {
+            return false;
+        };
+        self.files[pos].refs = self.files[pos].refs.saturating_sub(1);
+        if self.files[pos].refs == 0 {
+            self.files.remove(pos);
+        }
+        true
     }
 
     /// Atributos de um caminho (`GetFileAttributesA`). Um override de

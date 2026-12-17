@@ -567,6 +567,9 @@ fn register_class_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn create_window_ex_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     ctx.set_main_hwnd(MAIN_HWND);
+    // Fila de mensagens por thread (ACHADO-034): a dona da janela é
+    // a thread criadora; PostMessage roteia p/ a fila dela.
+    ctx.register_hwnd_owner(MAIN_HWND);
     // A janela principal nasce com o foco e ativa (o `GetFocus` e o
     // `GetActiveWindow` a devolvem até que `SetFocus`/`SetActiveWindow`
     // mudem).
@@ -1811,9 +1814,14 @@ fn dialog_box_param_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     const WM_INITDIALOG: u32 = 0x110;
     const WM_COMMAND: u32 = 0x111;
     const IDOK: u32 = 1;
+    ctx.register_hwnd_owner(DIALOG_HWND);
     if proc != 0 {
         ctx.call_guest(proc, &[DIALOG_HWND, WM_INITDIALOG, 0, init_param])?;
-        ctx.call_guest(proc, &[DIALOG_HWND, WM_COMMAND, IDOK, 0])?;
+        // Auto-IDOK é requisito do boot do Antz (diálogo de vídeo sem
+        // UI); EMU_DIALOG_AUTOOK=0 desliga p/ diagnóstico (ACHADO-034).
+        if std::env::var("EMU_DIALOG_AUTOOK").map(|v| v != "0").unwrap_or(true) {
+            ctx.call_guest(proc, &[DIALOG_HWND, WM_COMMAND, IDOK, 0])?;
+        }
     }
     Ok(ctx.dialog_result().unwrap_or(IDOK))
 }
@@ -1826,6 +1834,7 @@ fn dialog_box_param_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// PeekMessage/DispatchMessage). Diferente do `DialogBoxParamA`, NÃO
 /// simula clique: o usuário (ou um harness) dirige os comandos.
 fn create_dialog_param_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    ctx.register_hwnd_owner(MAIN_HWND);
     let proc = ctx.arg32(3)?;
     let init_param = ctx.arg32(4)?;
     const WM_INITDIALOG: u32 = 0x110;
@@ -2539,17 +2548,29 @@ fn get_dlg_item_text_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     }
     Ok(0)
 }
-static NEXT_TIMER_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 fn set_timer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // SetTimer(hwnd, nIDEvent, uElapse, lpTimerFunc): id sintético.
+    // SetTimer(hwnd, nIDEvent, uElapse, lpTimerFunc): WM_TIMER real
+    // (coalescido) na fila da dona, ou TIMERPROC via call_guest.
+    let hwnd = ctx.arg32(0)?;
     let id = ctx.arg32(1)?;
+    let elapse = ctx.arg32(2)?;
+    let func = ctx.arg32(3)?;
     if std::env::var("EMU_EV_TRACE").is_ok() {
-        eprintln!("[ev] SetTimer hwnd={:#x} id={id} elapse={} func={:#x}", ctx.arg32(0).unwrap_or(0), ctx.arg32(2).unwrap_or(0), ctx.arg32(3).unwrap_or(0));
+        eprintln!("[ev] SetTimer hwnd={hwnd:#x} id={id} elapse={elapse} func={func:#x}");
     }
-    if id != 0 {
-        return Ok(id);
+    Ok(ctx.set_user_timer(hwnd, id, elapse, func))
+}
+
+fn kill_timer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // KillTimer(hwnd, nIDEvent)
+    let hwnd = ctx.arg32(0)?;
+    let id = ctx.arg32(1)?;
+    if ctx.kill_user_timer(hwnd, id) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(87);
+        Ok(0)
     }
-    Ok(NEXT_TIMER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 fn get_dc_any(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // GetWindowDC/GetDCEx: DC sintético (os desenhos são no-op).
@@ -2882,6 +2903,12 @@ fn dispatch_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let message = ctx.memory_read_u32(msg + 4)?;
     let wparam = ctx.memory_read_u32(msg + 8)?;
     let lparam = ctx.memory_read_u32(msg + 12)?;
+    // WM_TIMER de SetTimer com TIMERPROC: lParam é o proc e o
+    // DispatchMessage o chama na thread dona (semântica real).
+    if message == 0x0113 && lparam != 0 {
+        let time = ctx.tick_count();
+        return ctx.call_guest(lparam, &[hwnd, message, wparam, time]);
+    }
     let r = ctx.call_wndproc(hwnd, message, wparam, lparam)?;
     Ok(r)
 }
@@ -3008,6 +3035,9 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     static PEEK_COUNT: AtomicU32 = AtomicU32::new(0);
     // PeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg)
     let msg = ctx.arg32(0)?;
+    let filter_hwnd = ctx.arg32(1)?;
+    let filter_min = ctx.arg32(2)?;
+    let filter_max = ctx.arg32(3)?;
     let remove = ctx.arg32(4)?;
     // Contador de Peeks do processo: serve ao AUTOENTER e ao clique de
     // mouse (ambos postam na fila; a contagem é por chamada, não por
@@ -3130,12 +3160,16 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         }
     }
     // wRemoveMsg: PM_REMOVE (1) tira da fila, PM_NOREMOVE (0) só espia.
-    // Antes o handler ignorava o flag e SEMPRE tirava — com PM_NOREMOVE a
-    // mensagem era consumida pelo Peek e perdida para o GetMessage, e o
-    // DispatchMessage só despachava WM_NULL (o menu do Antz nunca abria).
-    // (Os filtros wMsgFilterMin/Max continuam ignorados, como antes: o
-    // loop do RenderWare usa 0,0 — todas as mensagens.)
-    let next = if remove != 0 { ctx.pop_msg() } else { ctx.peek_msg() };
+    // Filtros hwnd/faixa reais (ACHADO-034): mensagem fora do filtro
+    // permanece na fila.
+    let next = if remove != 0 {
+        ctx.pop_msg_filtered(filter_hwnd, filter_min, filter_max)
+    } else {
+        ctx.peek_msg_filtered(filter_hwnd, filter_min, filter_max)
+    };
+    if std::env::var("EMU_EV_TRACE").is_ok() && (n < 20 || n % 100_000 == 0) {
+        eprintln!("[ev] Peek n={n} hwnd={filter_hwnd:#x} min={filter_min:#x} max={filter_max:#x} remove={remove} queue={} next={next:?}", ctx.msg_queue_len());
+    }
     let Some((hwnd, message, wparam, lparam)) = next else {
         return Ok(0); // nada na fila
     };
@@ -3152,27 +3186,31 @@ fn peek_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn get_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // GetMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax): devolve a
-    // próxima mensagem REAL da fila. Antes sempre devolvia um WM_NULL
-    // falso — a mensagem que o PeekMessage tinha consumido era perdida e o
-    // DispatchMessage só despachava WM_NULL (o menu do Antz nunca abria).
-    // Fila vazia: WM_NULL + yield (o GetMessage real bloquearia até chegar
-    // uma mensagem; aqui ceder a vez mantém o loop vivo e as threads do
-    // engine rodam). WM_QUIT (0x0012): escreve a struct e devolve 0 — é o
-    // sinal de fim do loop no Win32 real.
+    // GetMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax): próxima
+    // mensagem da fila DA THREAD com filtros; fila vazia bloqueia até
+    // PostMessage/timer (thread única mantém WM_NULL+yield, senão o
+    // loop principal travaria sem quem poste — ver block_for_message).
+    // WM_QUIT: escreve a struct e devolve 0.
     let msg = ctx.arg32(0)?;
-    let Some((hwnd, message, wparam, lparam)) = ctx.pop_msg() else {
+    let filter_hwnd = ctx.arg32(1)?;
+    let filter_min = ctx.arg32(2)?;
+    let filter_max = ctx.arg32(3)?;
+    let Some((hwnd, message, wparam, lparam)) =
+        ctx.pop_msg_filtered(filter_hwnd, filter_min, filter_max)
+    else {
+        // Bloqueia (ou WM_NULL+yield se thread única); ao acordar com
+        // mensagem, o escalonador preenche a struct e o retorno.
+        ctx.block_for_message(msg, filter_hwnd, filter_min, filter_max);
         if msg != 0 {
             let hwnd = ctx.main_hwnd();
-            ctx.memory_write_u32(msg, hwnd)?; // hwnd
-            ctx.memory_write_u32(msg + 4, 0)?; // message = WM_NULL
-            ctx.memory_write_u32(msg + 8, 0)?; // wParam
-            ctx.memory_write_u32(msg + 12, 0)?; // lParam
-            ctx.memory_write_u32(msg + 16, 0)?; // time
-            ctx.memory_write_u32(msg + 20, 0)?; // pt.x
-            ctx.memory_write_u32(msg + 24, 0)?; // pt.y
+            ctx.memory_write_u32(msg, hwnd)?;
+            ctx.memory_write_u32(msg + 4, 0)?; // WM_NULL (preset)
+            ctx.memory_write_u32(msg + 8, 0)?;
+            ctx.memory_write_u32(msg + 12, 0)?;
+            ctx.memory_write_u32(msg + 16, 0)?;
+            ctx.memory_write_u32(msg + 20, 0)?;
+            ctx.memory_write_u32(msg + 24, 0)?;
         }
-        ctx.request_yield();
         return Ok(1);
     };
     if msg != 0 {
@@ -3180,13 +3218,12 @@ fn get_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         ctx.memory_write_u32(msg + 4, message)?;
         ctx.memory_write_u32(msg + 8, wparam)?;
         ctx.memory_write_u32(msg + 12, lparam)?;
-        ctx.memory_write_u32(msg + 16, 0)?; // time
-        ctx.memory_write_u32(msg + 20, 0)?; // pt.x
-        ctx.memory_write_u32(msg + 24, 0)?; // pt.y
+        ctx.memory_write_u32(msg + 16, 0)?;
+        ctx.memory_write_u32(msg + 20, 0)?;
+        ctx.memory_write_u32(msg + 24, 0)?;
     }
     if message == 0x0012 {
-        // WM_QUIT
-        return Ok(0);
+        return Ok(0); // WM_QUIT
     }
     Ok(1)
 }
@@ -3217,11 +3254,26 @@ fn translate_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn post_quit_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // PostQuitMessage(nExitCode): enfileira WM_QUIT; o GetMessage devolve
-    // 0 quando o retira, encerrando o loop. Antes era no-op (nunca postava).
+    // PostQuitMessage(nExitCode): WM_QUIT (hwnd NULL) na fila da
+    // thread CHAMADORA; o GetMessage dela devolve 0 ao retirá-lo.
     let code = ctx.arg32(0)?;
-    ctx.post_msg(ctx.main_hwnd(), 0x0012, code, 0); // WM_QUIT
+    ctx.post_msg(0, 0x0012, code, 0); // WM_QUIT
     Ok(0)
+}
+
+fn post_thread_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // PostThreadMessageA(idThread, Msg, wParam, lParam): mensagem
+    // de thread (hwnd NULL) na fila do TID alvo.
+    let tid = ctx.arg32(0)?;
+    let msg = ctx.arg32(1)?;
+    let wparam = ctx.arg32(2)?;
+    let lparam = ctx.arg32(3)?;
+    if ctx.post_msg_to_thread(tid, msg, wparam, lparam) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(1444); // ERROR_INVALID_THREAD_ID
+        Ok(0)
+    }
 }
 
 fn post_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -3232,7 +3284,9 @@ fn post_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let msg = ctx.arg32(1)?;
     let wparam = ctx.arg32(2)?;
     let lparam = ctx.arg32(3)?;
-    let hwnd = if hwnd != 0 { hwnd } else { ctx.main_hwnd() };
+    // hwnd NULL = mensagem de thread: fila da chamadora (o roteamento
+    // no Machine trata hwnd 0 assim); HWND_BROADCAST vai p/ principal.
+    let hwnd = if hwnd == 0xFFFF { ctx.main_hwnd() } else { hwnd };
     ctx.post_msg(hwnd, msg, wparam, lparam);
     Ok(1)
 }
@@ -3369,7 +3423,7 @@ pub fn module() -> HleModule {
             f("GetCursor", 0, get_cursor),
             f("GetCapture", 0, ret_zero),
             f("SetTimer", 4, set_timer),
-            f("KillTimer", 2, ret_one),
+            f("KillTimer", 2, kill_timer),
             f("GetWindowPlacement", 2, get_window_placement),
             f("SetWindowPlacement", 2, ret_one),
             f("IsWindowVisible", 1, is_window_visible),
@@ -3419,6 +3473,7 @@ pub fn module() -> HleModule {
             f("GetSysColorBrush", 1, get_sys_color_brush),
             f("WaitForInputIdle", 2, wait_for_input_idle),
             f("MsgWaitForMultipleObjects", 5, msg_wait_for_multiple_objects),
+            f("MsgWaitForMultipleObjectsEx", 5, msg_wait_for_multiple_objects_ex),
             f("ExitWindowsEx", 2, exit_windows_ex),
             f("CharNextA", 1, char_next_a),
             f("CharPrevA", 2, char_prev_a),
@@ -3452,6 +3507,8 @@ pub fn module() -> HleModule {
             f("TranslateMessage", 1, translate_message),
             f("PostQuitMessage", 1, post_quit_message),
             f("PostMessageA", 4, post_message_a),
+            f("PostThreadMessageA", 4, post_thread_message_a),
+            f("PostThreadMessageW", 4, post_thread_message_a),
             f("SendMessageA", 4, send_message_a),
             f("GetMessageW", 4, get_message_a),
             f("PeekMessageW", 5, peek_message_a),
@@ -4081,9 +4138,65 @@ fn wait_for_input_idle(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // WaitForInputIdle(hProcess, dwMilliseconds): sem processo filho.
     Ok(0) // WAIT_OBJECT_0
 }
-fn msg_wait_for_multiple_objects(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // MsgWaitForMultipleObjects: sinaliza objeto + mensagem prontos.
-    Ok(0) // WAIT_OBJECT_0
+fn msg_wait_impl(
+    ctx: &mut dyn HleContext,
+    n: u32,
+    ptr: u32,
+    wait_all: bool,
+    timeout: u32,
+    mask: u32,
+    alertable: bool,
+    input_available: bool,
+) -> EmuResult<u32> {
+    if n > 63 || (n > 0 && ptr == 0) {
+        ctx.set_last_error(87);
+        return Ok(0xFFFF_FFFF);
+    }
+    let mut handles = Vec::new();
+    for i in 0..n {
+        handles.push(ctx.memory_read_u32(ptr + i * 4)?);
+    }
+    if handles.iter().any(|&h| h == 0) {
+        ctx.set_last_error(6);
+        return Ok(0xFFFF_FFFF);
+    }
+    Ok(ctx.wait_for_objects(
+        &handles,
+        wait_all,
+        timeout,
+        alertable,
+        Some(mask),
+        input_available,
+    ))
+}
+
+fn msg_wait_for_multiple_objects(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // MsgWaitForMultipleObjects(nCount, pHandles, fWaitAll, timeout,
+    // dwWakeMask): input já enfileirado acorda (equivale a
+    // MWMO_INPUTAVAILABLE); fWaitAll exige objetos E input.
+    let (n, ptr) = (ctx.arg32(0)?, ctx.arg32(1)?);
+    let wait_all = ctx.arg32(2)? != 0;
+    let (timeout, mask) = (ctx.arg32(3)?, ctx.arg32(4)?);
+    msg_wait_impl(ctx, n, ptr, wait_all, timeout, mask, false, true)
+}
+
+fn msg_wait_for_multiple_objects_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // MsgWaitForMultipleObjectsEx(nCount, pHandles, timeout,
+    // dwWakeMask, dwFlags) — 5 args, SEM fWaitAll: wait-all é o
+    // flag MWMO_WAITALL=1, MWMO_ALERTABLE=2, MWMO_INPUTAVAILABLE=4
+    // (sem ele, input já enfileirado NÃO acorda; só input novo).
+    let (n, ptr) = (ctx.arg32(0)?, ctx.arg32(1)?);
+    let (timeout, mask, flags) = (ctx.arg32(2)?, ctx.arg32(3)?, ctx.arg32(4)?);
+    msg_wait_impl(
+        ctx,
+        n,
+        ptr,
+        flags & 1 != 0,
+        timeout,
+        mask,
+        flags & 2 != 0,
+        flags & 4 != 0,
+    )
 }
 fn exit_windows_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // ExitWindowsEx: não desliga nada; TRUE (o chamador segue).

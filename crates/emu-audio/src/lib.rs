@@ -67,8 +67,12 @@ pub fn apply_pan(samples: &mut [i16], channels: u16, pan: i32) {
         (1.0 - pan, 1.0)
     };
     for frame in samples.chunks_exact_mut(2) {
-        frame[0] = (frame[0] as f32 * gl).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-        frame[1] = (frame[1] as f32 * gr).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        frame[0] = (frame[0] as f32 * gl)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        frame[1] = (frame[1] as f32 * gr)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
     }
 }
 
@@ -117,8 +121,12 @@ pub fn place_mono_pan(sample: i16, pan: i32) -> (i16, i16) {
     } else {
         (1.0 - pan, 1.0)
     };
-    let l = (sample as f32 * gl).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-    let r = (sample as f32 * gr).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    let l = (sample as f32 * gl)
+        .round()
+        .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    let r = (sample as f32 * gr)
+        .round()
+        .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
     (l, r)
 }
 
@@ -427,12 +435,18 @@ pub fn mixer_push(
 /// nada a drenar. O chamador empurra as amostras ao sink (em chunks) e
 /// atualiza os contadores/traço.
 pub fn mixer_drain_until(watermark_us: u64) -> Option<(u64, Vec<i16>)> {
-    GLOBAL_MIXER.lock().unwrap_or_else(|e| e.into_inner()).drain_until(watermark_us)
+    GLOBAL_MIXER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain_until(watermark_us)
 }
 
 /// Drena TUDO o que está no mixer (fim de execução / troca de sink).
 pub fn mixer_drain_all() -> Option<(u64, Vec<i16>)> {
-    GLOBAL_MIXER.lock().unwrap_or_else(|e| e.into_inner()).drain_until(u64::MAX)
+    GLOBAL_MIXER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain_until(u64::MAX)
 }
 
 /// Formato atual do mixer (`None` antes do primeiro push).
@@ -447,7 +461,10 @@ pub fn mixer_format() -> Option<(u32, u16)> {
 
 /// Frames ainda não drenados no mixer.
 pub fn mixer_pending_frames() -> u64 {
-    GLOBAL_MIXER.lock().unwrap_or_else(|e| e.into_inner()).pending_frames()
+    GLOBAL_MIXER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pending_frames()
 }
 
 // ---------------------------------------------------------------------------
@@ -485,7 +502,11 @@ impl RingBuffer {
     }
 
     pub fn len_samples(&self) -> usize {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.len()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -493,11 +514,18 @@ impl RingBuffer {
     }
 
     pub fn dropped_samples(&self) -> u64 {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).dropped_samples
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dropped_samples
     }
 
     pub fn clear(&self) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).queue.clear();
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .clear();
     }
 
     /// Empurra amostras; devolve quantas foram aceitas (o excedente é
@@ -612,7 +640,9 @@ fn wav_header(sample_rate: u32, channels: u16, data_bytes: u64) -> [u8; 44] {
     h[20..22].copy_from_slice(&1u16.to_le_bytes()); // PCM
     h[22..24].copy_from_slice(&channels.to_le_bytes());
     h[24..28].copy_from_slice(&sample_rate.to_le_bytes());
-    let byte_rate = sample_rate.saturating_mul(channels as u32).saturating_mul(2);
+    let byte_rate = sample_rate
+        .saturating_mul(channels as u32)
+        .saturating_mul(2);
     h[28..32].copy_from_slice(&byte_rate.to_le_bytes());
     h[32..34].copy_from_slice(&(channels.saturating_mul(2)).to_le_bytes());
     h[34..36].copy_from_slice(&16u16.to_le_bytes());
@@ -716,7 +746,13 @@ impl AudioSink for WavFileSink {
         let converted = if sample_rate == self.sample_rate && channels == self.channels {
             samples.to_vec()
         } else {
-            convert_format(samples, sample_rate, channels, self.sample_rate, self.channels)
+            convert_format(
+                samples,
+                sample_rate,
+                channels,
+                self.sample_rate,
+                self.channels,
+            )
         };
         if converted.is_empty() {
             return;
@@ -768,8 +804,14 @@ static GLOBAL_PUSHES: AtomicU64 = AtomicU64::new(0);
 /// descartado após `flush`). A troca de sink zera o mixer (o áudio
 /// misturado pendente pertencia ao sink antigo).
 pub fn set_global_sink(sink: Box<dyn AudioSink>) {
-    GLOBAL_MIXER.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let old = GLOBAL_SINK.lock().unwrap_or_else(|e| e.into_inner()).replace(sink);
+    GLOBAL_MIXER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    let old = GLOBAL_SINK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(sink);
     if let Some(mut old) = old {
         old.flush();
     }
@@ -782,14 +824,23 @@ pub fn take_global_sink() -> Option<Box<dyn AudioSink>> {
     if let (Some((rate, channels)), Some((_, samples))) = (fmt, mixer_drain_all()) {
         push_global(&samples, rate, channels);
     }
-    GLOBAL_MIXER.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let mut sink = GLOBAL_SINK.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    GLOBAL_MIXER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    let mut sink = GLOBAL_SINK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()?;
     sink.flush();
     Some(sink)
 }
 
 pub fn has_global_sink() -> bool {
-    GLOBAL_SINK.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    GLOBAL_SINK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
 }
 
 /// Empurra amostras para o sink global. Devolve os frames de entrada
@@ -829,7 +880,11 @@ pub fn flush_global_sink() {
     if let (Some((rate, channels)), Some((_, samples))) = (fmt, mixer_drain_all()) {
         push_global(&samples, rate, channels);
     }
-    if let Some(sink) = GLOBAL_SINK.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    if let Some(sink) = GLOBAL_SINK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
         sink.flush();
     }
 }
@@ -929,16 +984,10 @@ mod tests {
         // 4 Hz -> 2 Hz: pega frames 0 e 2.
         assert_eq!(resample_linear(&[0, 100, 200, 300], 1, 4, 2), vec![0, 200]);
         // 2 Hz -> 4 Hz: interpola e segura o último frame.
-        assert_eq!(
-            resample_linear(&[0, 100], 1, 2, 4),
-            vec![0, 50, 100, 100]
-        );
+        assert_eq!(resample_linear(&[0, 100], 1, 2, 4), vec![0, 50, 100, 100]);
         assert_eq!(resample_linear(&[9, 8], 1, 44100, 44100), vec![9, 8]);
 
-        assert_eq!(
-            convert_channels(&[5, -7], 1, 2),
-            vec![5, 5, -7, -7]
-        );
+        assert_eq!(convert_channels(&[5, -7], 1, 2), vec![5, 5, -7, -7]);
         assert_eq!(convert_channels(&[100, -100, 101, 100], 2, 1), vec![0, 100]);
         assert_eq!(convert_channels(&[1, 2, 3], 0, 2), Vec::<i16>::new());
 
@@ -984,7 +1033,10 @@ mod tests {
         assert_eq!(u16::from_le_bytes(bytes[20..22].try_into().unwrap()), 1);
         assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().unwrap()), 2);
         assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 22050);
-        assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 22050 * 4);
+        assert_eq!(
+            u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
+            22050 * 4
+        );
         assert_eq!(u16::from_le_bytes(bytes[32..34].try_into().unwrap()), 4);
         assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()), 16);
         assert_eq!(&bytes[36..40], b"data");
@@ -1034,8 +1086,14 @@ mod tests {
         set_global_sink(Box::new(NullSink::new()));
         // Dois pushes idênticos no mesmo instante virtual (o caso do
         // Antz: o mesmo loop em 2 buffers) somam — não saem em sequência.
-        assert_eq!(mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000), 4);
-        assert_eq!(mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000), 4);
+        assert_eq!(
+            mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000),
+            4
+        );
+        assert_eq!(
+            mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000),
+            4
+        );
         // Nada drena antes do watermark.
         assert!(mixer_drain_until(1_000_000).is_none());
         // Drena os 4 frames somados (saturante: 2000+2000=4000, sem clip).
@@ -1078,10 +1136,7 @@ mod tests {
         set_global_sink(Box::new(NullSink::new()));
         // Primeiro push estéreo fixa o formato; um push mono com pan
         // total à esquerda só soa no canal esquerdo.
-        assert_eq!(
-            mixer_push(&[1000, 1000, 1000, 1000], 22050, 2, 0, 0),
-            2
-        );
+        assert_eq!(mixer_push(&[1000, 1000, 1000, 1000], 22050, 2, 0, 0), 2);
         assert_eq!(mixer_push(&[500, 500], 22050, 1, -10000, 0), 2);
         let (_, out) = mixer_drain_until(1_000_000).expect("dreno");
         // [1000+500, 1000+0, 1000+500, 1000+0]

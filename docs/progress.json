@@ -105,24 +105,24 @@
     "interfaces": [
       {
         "name": "kernel32",
-        "total": 218,
-        "implemented": 206,
+        "total": 226,
+        "implemented": 214,
         "partial": 10,
         "stub": 2,
-        "percent": 94
+        "percent": 95
       },
       {
         "name": "user32",
-        "total": 191,
-        "implemented": 105,
-        "partial": 34,
-        "stub": 52,
-        "percent": 55
+        "total": 194,
+        "implemented": 110,
+        "partial": 33,
+        "stub": 51,
+        "percent": 57
       },
       {
         "name": "msvcrt",
-        "total": 138,
-        "implemented": 138,
+        "total": 147,
+        "implemented": 147,
         "partial": 0,
         "stub": 0,
         "percent": 100
@@ -153,11 +153,11 @@
       },
       {
         "name": "advapi32",
-        "total": 19,
-        "implemented": 9,
+        "total": 21,
+        "implemented": 14,
         "partial": 7,
-        "stub": 3,
-        "percent": 47
+        "stub": 0,
+        "percent": 67
       },
       {
         "name": "winmm",
@@ -233,11 +233,11 @@
       }
     ],
     "total": {
-      "total": 839,
-      "implemented": 604,
-      "partial": 127,
-      "stub": 108,
-      "percent": 72
+      "total": 861,
+      "implemented": 631,
+      "partial": 126,
+      "stub": 104,
+      "percent": 73
     }
   },
   "directinput": {
@@ -1101,7 +1101,7 @@
   },
   "notes": [
     "Totals count non-IUnknown methods (QueryInterface/AddRef/Release excluded).",
-    "Win32 HLE: 828 unique functions across 16 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
+    "Win32 HLE: 850 unique functions across 16 DLLs. dinput8/dsound are in the DirectInput/DirectSound sections; d3d8/d3d8d in the D3D8 entry points.",
     "DirectInput/DirectSound totals include the DLL entry points (DirectInput8Create, DirectSoundCreate8, ord#11).",
     "The 'missing' section counts whole DLLs/components with no HLE module; its total (6850) is the full official surface. The audited percentages elsewhere are over the audited subset only.",
     "The 'cpu_instructions' families OVERLAP by design ('0F (2-byte)' counts all 256 op2, including the MMX/SSE/SSE2/SSE3/3DNow! op2); its total (902) is a sum of families, not a partition of the ISA. Partial there means decodes with WRONG semantics (silent mis-decode), not 'does part of the work'."

@@ -206,11 +206,19 @@ pub enum Insn {
         reverse: bool,
     },
     /// `cmpxchg r/m, r` (0F B0/B1): compara AL/AX/EAX com o destino.
-    Cmpxchg { dst: Operand, src: Operand },
+    Cmpxchg {
+        dst: Operand,
+        src: Operand,
+    },
     /// `xadd r/m, r` (0F C0/C1).
-    Xadd { dst: Operand, src: Operand },
+    Xadd {
+        dst: Operand,
+        src: Operand,
+    },
     /// `cmpxchg8b m64` (0F C7 /1): compara EDX:EAX com a memória.
-    Cmpxchg8b { mem: MemOperand },
+    Cmpxchg8b {
+        mem: MemOperand,
+    },
     /// `bswap r32` (0F C8–CF): troca de endian (sempre 32 bits; o prefixo
     /// 66 é ignorado).
     Bswap(u8),
@@ -250,12 +258,19 @@ pub enum Insn {
     /// Instrução SSE/SSE2.
     Sse(crate::sse::Sse),
     /// `jecxz rel8` (E3); `addr16` = prefixo 67 (testa CX, não ECX).
-    Jecxz { rel: i32, addr16: bool },
+    Jecxz {
+        rel: i32,
+        addr16: bool,
+    },
     /// `loopne`/`loope`/`loop rel8` (E0/E1/E2, ACHADO-001): decrementa
     /// ECX (CX com prefixo 67) e salta se != 0; `kind`: 0 = loopne
     /// (exige ZF=0), 1 = loope (exige ZF=1), 2 = loop (só a contagem).
     /// Não toca em flags.
-    Loop { rel: i32, kind: u8, addr16: bool },
+    Loop {
+        rel: i32,
+        kind: u8,
+        addr16: bool,
+    },
 }
 
 /// Erros do decodificador.
@@ -1525,19 +1540,9 @@ fn decode_sse(
             };
             let imm = d.u8()?;
             if p66 {
-                Sse::Shufpd {
-                    dst,
-                    src,
-                    mem,
-                    imm,
-                }
+                Sse::Shufpd { dst, src, mem, imm }
             } else {
-                Sse::Shufps {
-                    dst,
-                    src,
-                    mem,
-                    imm,
-                }
+                Sse::Shufps { dst, src, mem, imm }
             }
         }
         // `punpcklqdq`/`punpckhqdq` (`66 0F 6C/6D`, 128 bits).
@@ -2064,8 +2069,8 @@ fn decode_sse(
                 }));
             }
             let op = match reg {
-                2 => 0u8, // psrl
-                6 => 2u8, // psll
+                2 => 0u8,                // psrl
+                6 => 2u8,                // psll
                 4 if op2 != 0x73 => 1u8, // psra (71/72)
                 _ => return Ok(None),
             };
@@ -3162,9 +3167,29 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                     // 96 97 9A 9E A0 A4 A6 A7 AA AE B0 B4 B6 B7 BB BF.
                     if !matches!(
                         suffix,
-                        0x0C | 0x0D | 0x1C | 0x1D | 0x8A | 0x8E | 0x90 | 0x94 | 0x96 | 0x97
-                            | 0x9A | 0x9E | 0xA0 | 0xA4 | 0xA6 | 0xA7 | 0xAA | 0xAE | 0xB0
-                            | 0xB4 | 0xB6 | 0xB7 | 0xBB | 0xBF
+                        0x0C | 0x0D
+                            | 0x1C
+                            | 0x1D
+                            | 0x8A
+                            | 0x8E
+                            | 0x90
+                            | 0x94
+                            | 0x96
+                            | 0x97
+                            | 0x9A
+                            | 0x9E
+                            | 0xA0
+                            | 0xA4
+                            | 0xA6
+                            | 0xA7
+                            | 0xAA
+                            | 0xAE
+                            | 0xB0
+                            | 0xB4
+                            | 0xB6
+                            | 0xB7
+                            | 0xBB
+                            | 0xBF
                     ) {
                         return Err(DecodeError::Unknown);
                     }

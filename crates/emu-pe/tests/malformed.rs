@@ -33,7 +33,7 @@ fn pe_minimo() -> Vec<u8> {
     put_u32(&mut d, opt + 56, 0x2000); // size_of_image
     put_u32(&mut d, opt + 60, 0x200); // size_of_headers
     put_u32(&mut d, opt + 92, 16); // num_rva
-    // Diretório de imports (1): RVA 0x1000.
+                                   // Diretório de imports (1): RVA 0x1000.
     put_u32(&mut d, opt + 96 + 8, 0x1000);
     put_u32(&mut d, opt + 96 + 12, 40);
     // Seção .text.
@@ -44,11 +44,11 @@ fn pe_minimo() -> Vec<u8> {
     put_u32(&mut d, sec + 16, 0x200); // raw_size
     put_u32(&mut d, sec + 20, 0x200); // raw_offset
     put_u32(&mut d, sec + 36, 0x6000_0000); // READ|EXEC
-    // Descritor de import em raw 0x200 (RVA 0x1000).
+                                            // Descritor de import em raw 0x200 (RVA 0x1000).
     put_u32(&mut d, 0x200, 0x1028); // original_first_thunk
     put_u32(&mut d, 0x200 + 12, 0x1040); // name RVA
     put_u32(&mut d, 0x200 + 16, 0x1030); // first_thunk
-    // Thunk (RVA 0x1028): hint/name RVA 0x1050, terminador 0.
+                                         // Thunk (RVA 0x1028): hint/name RVA 0x1050, terminador 0.
     put_u32(&mut d, 0x228, 0x1050);
     d[0x240..0x240 + 9].copy_from_slice(b"TEST.dll\0");
     // hint (2 bytes) + nome em RVA 0x1050.
@@ -159,7 +159,11 @@ fn fuzz_leve_parse_e_map_sem_panic() {
             d[pos] = next() as u8;
         }
         // Metade das iterações mapeia em base diferente (relocações).
-        let load_base = if iter % 2 == 0 { 0x40_0000 } else { 0x1000_0000 };
+        let load_base = if iter % 2 == 0 {
+            0x40_0000
+        } else {
+            0x1000_0000
+        };
         let r = std::panic::catch_unwind(|| {
             if let Ok(pe) = parse(&d) {
                 let _ = PeLoader::new().map(&pe, load_base);

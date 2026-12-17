@@ -57,14 +57,20 @@ fn haddps_e_hsubps() {
     let (regs, _) = run(
         &[0xF2, 0x0F, 0x7C, 0xC1],
         &[],
-        regs_xmm(xmm_f32([1.0, 2.0, 3.0, 4.0]), xmm_f32([10.0, 20.0, 30.0, 40.0])),
+        regs_xmm(
+            xmm_f32([1.0, 2.0, 3.0, 4.0]),
+            xmm_f32([10.0, 20.0, 30.0, 40.0]),
+        ),
     );
     assert_eq!(regs.xmm[0], xmm_f32([3.0, 7.0, 30.0, 70.0]));
     // hsubps xmm0, xmm1 (F2 0F 7D C1)
     let (regs, _) = run(
         &[0xF2, 0x0F, 0x7D, 0xC1],
         &[],
-        regs_xmm(xmm_f32([1.0, 2.0, 3.0, 4.0]), xmm_f32([10.0, 20.0, 30.0, 40.0])),
+        regs_xmm(
+            xmm_f32([1.0, 2.0, 3.0, 4.0]),
+            xmm_f32([10.0, 20.0, 30.0, 40.0]),
+        ),
     );
     assert_eq!(regs.xmm[0], xmm_f32([-1.0, -1.0, -10.0, -10.0]));
 }
@@ -100,7 +106,10 @@ fn addsubps_alterna_sinais() {
     let (regs, _) = run(
         &[0xF2, 0x0F, 0xD0, 0xC1],
         &[],
-        regs_xmm(xmm_f32([1.0, 2.0, 3.0, 4.0]), xmm_f32([10.0, 20.0, 30.0, 40.0])),
+        regs_xmm(
+            xmm_f32([1.0, 2.0, 3.0, 4.0]),
+            xmm_f32([10.0, 20.0, 30.0, 40.0]),
+        ),
     );
     assert_eq!(regs.xmm[0], xmm_f32([-9.0, 22.0, -27.0, 44.0]));
 }
