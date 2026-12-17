@@ -138,4 +138,6 @@ trademark of its respective owner.
 
 ## License
 
-This project does not currently include a license file.
+MIT — see [LICENSE](LICENSE). (The license covers this project's own
+code only; it grants no rights to any game or other third-party
+content, which is not included in this repository.)
