@@ -12,6 +12,14 @@ os **layouts antigos** (`GamepadLayout`/`KeyboardLayout` em `data/InputLayouts.k
 clusters fixos + `ClusterOffset`). Ou seja: o usuário edita perfis que não afetam o jogo.
 Todo o esforço da missão (E-01) passa por ligar perfil → overlay com **um único renderer**.
 
+> **CORREÇÃO (rodada 2)**: a frase "não existe: canvas, arrastar, grade/snap…"
+> abaixo estava INCOMPLETA na Fase 0 — `ControlEditorScreen.kt`/`ControlEditorLogic.kt`
+> já tinham canvas tela-cheia com grade/snap/drag/nudge por acessibilidade, e a
+> tela de perfis já tinha duplicar/importar/exportar SAF (OpenDocument/CreateDocument,
+> `ControlProfilesScreen.kt:109/122`). O achado central (perfil desconectado do
+> jogo) permanece válido. Os gaps recalibrados estão no relatório da rodada 1/2
+> do Criador.
+
 ## Fluxo de edição hoje (passo a passo)
 
 1. `ControlsScreen.kt:62` (hub de controles) → rota `controlProfiles` (`App.kt:92`).
@@ -22,8 +30,11 @@ Todo o esforço da missão (E-01) passa por ligar perfil → overlay com **um ú
    (`ControlBindingCapture.kt`, foco + `onPreviewKeyEvent` `:125-150`), salvar/voltar
    com descarte (`:108-119`).
 
-Não existe: canvas, arrastar, grade/snap, undo/redo, duplicar elemento, modo Testar,
-lista de elementos, painel não-modal, importar/exportar, modelos prontos.
+Não existia (Fase 0, calibrado na rodada 2): undo/redo, duplicar ELEMENTO,
+modo Testar, lista de elementos, painel não-modal, modelos prontos, tipos novos
+(faixa/trackpad/gatilho), bindings de mouse, seletor com busca/categorias.
+Existia já: canvas com grade/snap/drag (ControlEditorScreen.kt), duplicar perfil,
+importar/exportar SAF (ControlProfilesScreen.kt:109/122), captura física.
 
 ## Modelo de dados (já Winlator-like, mas incompleto)
 
