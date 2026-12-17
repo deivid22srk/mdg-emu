@@ -1331,6 +1331,31 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _th
 /// segurada ao pausar não fica presa durante/sem o pause, e um release
 /// que chegue depois (com o portão de controles fechado no Kotlin) não
 /// precisa atravessar um estado já limpo.
+/// Logcat direto do Rust: tag `emu-di`, nível INFO. Sem isso nada do
+/// emulador aparece no `adb logcat` — o teste do usuário no aparelho
+/// não produzia evidência nenhuma (rodada 3).
+#[link(name = "log")]
+extern "C" {
+    fn __android_log_print(prio: i32, tag: *const i8, fmt: *const i8, ...) -> i32;
+}
+
+fn di_log(msg: &str) {
+    use std::ffi::CString;
+    let tag = CString::new("emu-di").unwrap();
+    // Sem format args: só a linha (o % é escapado pela CString do fmt).
+    if let Ok(fmt) = CString::new(msg.replace('%', "")) {
+        unsafe { __android_log_print(4, tag.as_ptr(), fmt.as_ptr()) };
+    }
+}
+
+/// Drena o trace dinput (`emu_core::d3d8::di_trace_drain`) para o
+/// logcat — chamado por frame (`nativeFrameTick`) e por `nativeStats`.
+fn di_flush() {
+    for line in emu_core::d3d8::di_trace_drain() {
+        di_log(&line);
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePause(_env: JNIEnv, _this: JClass) {
     STATE.paused.store(true, Ordering::SeqCst);
@@ -1354,6 +1379,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetPadOutputMode(
         emu_input::PadOutputMode::Gamepad
     };
     emu_input::set_pad_output_mode(mode);
+    di_log(&format!("pad output mode={} (0=gamepad 1=teclado/mouse)", mode));
 }
 
 /// `nativeInputFocusLost()`: foco perdido sem pausar (A10 da missão
@@ -1698,6 +1724,11 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeInput(
     // O botão vai para o estado compartilhado de `emu-input` — o mesmo
     // caminho de `nativeAxis`. O encaminhamento ao guest é M14.
     emu_input::set_button(control as u32, pressed == JNI_TRUE);
+    di_log(&format!(
+        "pad input control={} pressed={}",
+        control,
+        pressed == JNI_TRUE
+    ));
 }
 
 /// `nativeAxis(stick, x, y)`: eixos do analógico virtual (`stick` é
@@ -1714,6 +1745,16 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAxis(
     y: jfloat,
 ) {
     emu_input::set_axis(stick as u32, x, y);
+    use std::sync::atomic::Ordering;
+    static LAST_AXIS: std::sync::Mutex<(i32, f32, f32)> =
+        std::sync::Mutex::new((0, 0.0, 0.0));
+    let q = (stick, (x * 100.0) as i32 as f32 / 100.0, (y * 100.0) as i32 as f32 / 100.0);
+    let mut last = LAST_AXIS.lock().unwrap();
+    if q.1 != last.1 || q.2 != last.2 {
+        di_log(&format!("pad axis stick={} x={:.2} y={:.2}", stick, q.1, q.2));
+    }
+    *last = q;
+    drop(last);
 }
 
 /// `nativeKey(dik, pressed)`: tecla do teclado virtual (`dik` é o
@@ -1731,6 +1772,11 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeKey(
     pressed: jboolean,
 ) {
     emu_input::set_key(dik as u8, pressed == JNI_TRUE);
+    di_log(&format!(
+        "pad key dik=0x{:02x} pressed={}",
+        dik,
+        pressed == JNI_TRUE
+    ));
 }
 
 /// `nativeMouse(x, y, buttons)`: posição ABSOLUTA do cursor (coords do
@@ -1952,6 +1998,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStats(
     let frames = STATE.frames.load(Ordering::Relaxed) as i64;
     let mode = STATE.effective_cpu.load(Ordering::Relaxed) as i64;
     let _ = env.set_long_array_region(&arr, 0, &[ins, frames, mode]);
+    di_flush();
     arr.into_raw()
 }
 
@@ -1962,6 +2009,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeFrameTick(_env: JNIEnv
     if STATE.running.load(Ordering::SeqCst) {
         STATE.frames.fetch_add(1, Ordering::Relaxed);
     }
+    di_flush();
 }
 
 #[cfg(test)]

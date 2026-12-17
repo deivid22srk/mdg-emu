@@ -485,3 +485,20 @@ modo de saída "Teclado/Mouse" (no modo Gamepad o pad não vira teclado
 por design — A7). Detalhes em
 `docs/directinput/reports/rodada-2-madagascar.md`; a resposta VISUAL no
 aparelho continua dependendo de um novo teste do usuário.
+
+
+## Rodada 3 (2026-12-17): diagnóstico em logcat — o aparelho não emitia
+## UMA linha do emulador
+
+Segundo teste do usuário (logcat colado, mesmo aparelho): de novo zero
+linhas do emulador — não dá para saber nem se o jogo enxerga teclado ou
+joystick. O overlay Android e os defaults foram re-auditados (overlay
+visível por padrão, entrega `onInput` → `nativeInput` correta; o APK da
+release estava no SHA do fix 53adbfe). Entrega desta rodada:
+`DI_TRACE` em `d3d8.rs` (anel de 96 linhas com as chamadas DirectInput
+do jogo — CreateDevice/SetDataFormat/Acquire/GetDeviceState/GetDeviceData,
+com throttle 8+1/128 nos polados), drenado para o logcat (tag `emu-di`)
+por `nativeFrameTick`/`nativeStats`; e logs do input virtual no JNI
+(`pad input/axis/key/output mode`). O PRÓXIMO logcat do usuário decide
+o fix definitivo: se aparecer só `GetDeviceState a0=272`, o jogo lê
+joystick (modo Gamepad); se `a0=256`, lê teclado (modo Teclado/Mouse).

@@ -1901,6 +1901,101 @@ fn ensure_texture_surface_bits(m: &mut Machine, surf: Address) {
 /// Devolve `(valor_em_eax, número_de_argumentos_explícitos)`, **sem contar o
 /// `this`**. É a contagem que o `call_com` usa para limpar a pilha (a ABI real
 /// do D3D8 empilha o `this` como primeiro argumento).
+/// Trace de diagnóstico das chamadas DirectInput do jogo (rodada 3 —
+/// Madagascar): anel limitado de linhas legíveis. O lado Android drena
+/// com `di_trace_drain()` no `nativeFrameTick`/`nativeStats` e imprime
+/// no logcat (tag `emu-di`) — sem isso, o logcat do aparelho não tem
+/// UMA linha do emulador e o teste do usuário não produz evidência.
+/// `GetDeviceState`/`GetDeviceData` são polados por frame: só os 8
+/// primeiros e depois 1 a cada 128 (com o total acumulado) para o anel
+/// não afogar de polls.
+static DI_TRACE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::VecDeque<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Default::default()));
+static DI_GDS_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DI_GDD_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Empurra uma linha no anel (cap 96; o mais antigo sai).
+pub fn di_trace_push(line: String) {
+    let mut q = DI_TRACE.lock().unwrap();
+    if q.len() >= 96 {
+        q.pop_front();
+    }
+    q.push_back(line);
+}
+
+/// Drena o anel (as linhas saem — cada chamada entrega uma vez só).
+pub fn di_trace_drain() -> Vec<String> {
+    let mut q = DI_TRACE.lock().unwrap();
+    q.drain(..).collect()
+}
+
+/// Nome dos métodos de `IDirectInputDevice8` conforme o índice do
+/// dispatch deste HLE (a vtable aqui não é a ordem canônica do
+/// `dinput.h` — é a ordem que o `idirect_input_device8` implementa).
+fn di_dev_method(index: usize) -> &'static str {
+    match index {
+        3 => "GetCapabilities",
+        4 => "EnumObjects",
+        5 => "GetProperty",
+        6 => "SetProperty",
+        7 => "Acquire",
+        8 => "Unacquire",
+        9 => "GetDeviceState",
+        10 => "GetDeviceData",
+        11 => "SetDataFormat",
+        12 => "SetEventNotification",
+        13 => "SetCooperativeLevel",
+        14 => "GetObjectInfo",
+        15 => "GetDeviceInfo",
+        _ => "idx?",
+    }
+}
+
+/// Linha de trace para uma chamada dinput que acabou de retornar.
+fn di_trace_call(iface: &str, index: usize, this: Address, args: &[u32; 8], ret: u32) {
+    use std::sync::atomic::Ordering;
+    let name = if iface == "DI8" {
+        if index == 3 {
+            "CreateDevice"
+        } else {
+            return; // CreateDevice é o que interessa do DI8 (o resto é init de runtime)
+        }
+    } else {
+        di_dev_method(index)
+    };
+    // Throttle dos polados por frame: primeiros 8 + 1 a cada 128.
+    let n;
+    if index == 9 {
+        n = DI_GDS_N.fetch_add(1, Ordering::Relaxed) + 1;
+        if n > 8 && n % 128 != 1 {
+            return;
+        }
+    } else if index == 10 {
+        n = DI_GDD_N.fetch_add(1, Ordering::Relaxed) + 1;
+        if n > 8 && n % 128 != 1 {
+            return;
+        }
+    } else {
+        n = 0;
+    }
+    let total = if n > 0 {
+        format!(" (n={})", n)
+    } else {
+        String::new()
+    };
+    let extra = match index {
+        9 | 11 => format!(" a0={}", args[0]), // tamanho / ponteiro do formato
+        13 => format!(" hwnd=0x{:x} flags=0x{:x}", args[0], args[1]),
+        7 | 8 | 12 => format!(" h=0x{:x}", args[0]),
+        _ => String::new(),
+    };
+    di_trace_push(format!(
+        "{} dev0x{:x} {}{} ret=0x{:x}{}",
+        iface, this, name, extra, ret, total
+    ));
+}
+
 pub fn dispatch(
     m: &mut Machine,
     kind: &str,
@@ -1993,8 +2088,16 @@ pub fn dispatch(
         | "IVideoWindow" | "IBasicVideo" | "IBasicAudio" | "IMediaSeeking" => {
             crate::directshow::dispatch(m, kind, index, this, args)
         }
-        "IDirectInput8" | "IDirectInput" => idirect_input8(m, index, this, args),
-        "IDirectInputDevice8" => idirect_input_device8(m, index, this, args),
+        "IDirectInput8" | "IDirectInput" => {
+            let (ret, n) = idirect_input8(m, index, this, args)?;
+            di_trace_call("DI8", index, this, args, ret);
+            Ok((ret, n))
+        }
+        "IDirectInputDevice8" => {
+            let (ret, n) = idirect_input_device8(m, index, this, args)?;
+            di_trace_call("DEV", index, this, args, ret);
+            Ok((ret, n))
+        }
         "ID3DXBuffer" => d3dx_buffer(m, index, this, args),
         _ => Ok((0, 0)),
     }
