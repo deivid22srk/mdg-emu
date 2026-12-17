@@ -808,3 +808,688 @@ fn raise_exception_sem_handler_encerra() {
     );
     assert_eq!(m.exit_code, Some(0xE000_0001));
 }
+
+// ---------- Rodada 2: bloqueadores do crítico ----------
+
+/// Empilha `push imm32` no código guest em construção.
+fn push_imm(code: &mut Vec<u8>, v: u32) {
+    code.push(0x68);
+    code.extend_from_slice(&v.to_le_bytes());
+}
+
+/// Emite `call thunk` (rel32) na posição atual do código em `at`.
+fn emit_call(code: &mut Vec<u8>, at: u32, thunk: u32) {
+    let pos = at + code.len() as u32;
+    code.push(0xE8);
+    code.extend_from_slice(&thunk.wrapping_sub(pos + 5).to_le_bytes());
+}
+
+#[test]
+fn get_overlapped_result_bwait_evento_sinalizado_depois() {
+    // Bloqueador 1: o wake gravava WAIT_OBJECT_0 (0) por cima do
+    // TRUE do handler. Main espera (bWait=TRUE) um OVERLAPPED
+    // pendente; a worker sinaliza o evento depois.
+    let mut m = new_machine();
+    let ev = call(&mut m, "kernel32.dll", "CreateEventA", &[0, 0, 0, 0]);
+    let ov = SCRATCH + 0x400;
+    m.mem.write_u32(ov, 0x103).unwrap(); // STATUS_PENDING
+    m.mem.write_u32(ov + 4, 123).unwrap(); // InternalHigh = bytes
+    m.mem.write_u32(ov + 0x10, ev).unwrap(); // hEvent
+    let bytes_out = SCRATCH + 0x200;
+    m.mem.write_u32(bytes_out, 0xAAAA).unwrap();
+    // Main 0x1000: GetOverlappedResult(0, ov, &bytes, TRUE);
+    // mov [CNT_A], eax; jmp $
+    let thunk = m.thunks.register("kernel32.dll", "GetOverlappedResult");
+    let mut code = Vec::new();
+    push_imm(&mut code, 1);
+    push_imm(&mut code, bytes_out);
+    push_imm(&mut code, ov);
+    push_imm(&mut code, 0);
+    emit_call(&mut code, 0x1000, thunk);
+    code.push(0xA3); // mov [CNT_A], eax
+    code.extend_from_slice(&CNT_A.to_le_bytes());
+    code.extend_from_slice(&[0xEB, 0xFE]);
+    m.mem.write(0x1000, &code).unwrap();
+    // Worker 0x1100: SetEvent(ev); inc [CNT_B]; jmp $
+    let thunk = m.thunks.register("kernel32.dll", "SetEvent");
+    let mut code = Vec::new();
+    push_imm(&mut code, ev);
+    emit_call(&mut code, 0x1100, thunk);
+    code.extend_from_slice(&[0xFF, 0x05]);
+    code.extend_from_slice(&CNT_B.to_le_bytes());
+    code.extend_from_slice(&[0xEB, 0xFE]);
+    m.mem.write(0x1100, &code).unwrap();
+    m.spawn_thread(0x1100, 0);
+    let _ = m.run(300_000);
+    assert_eq!(m.mem.read_u32(CNT_B).unwrap(), 1, "worker sinalizou");
+    assert_eq!(
+        m.mem.read_u32(CNT_A).unwrap(),
+        1,
+        "GetOverlappedResult devolve TRUE, não WAIT_OBJECT_0"
+    );
+    assert_eq!(m.mem.read_u32(bytes_out).unwrap(), 123);
+    assert_eq!(m.exit_code, None);
+}
+
+#[test]
+fn msgwait_wait_all_exige_objetos_e_input() {
+    // Bloqueador 2a: fWaitAll=TRUE exige todos os objetos E input.
+    let mut m = new_machine();
+    let ev1 = call(&mut m, "kernel32.dll", "CreateEventA", &[0, 1, 1, 0]);
+    let ev2 = call(&mut m, "kernel32.dll", "CreateEventA", &[0, 1, 1, 0]);
+    let sem = call(&mut m, "kernel32.dll", "CreateSemaphoreA", &[0, 0, 1, 0]);
+    m.mem.write_u32(BUF, ev1).unwrap();
+    m.mem.write_u32(BUF + 4, ev2).unwrap();
+    // Objetos prontos, sem input: timeout e nada consumido.
+    assert_eq!(
+        call(&mut m, "user32.dll", "MsgWaitForMultipleObjects", &[2, BUF, 1, 0, 1]),
+        0x102
+    );
+    assert_eq!(m.sync_count(ev1), Some(1));
+    // Com input: WAIT_OBJECT_0+n.
+    m.post_msg(0x1234, 0x0100, 0x41, 0); // WM_KEYDOWN (QS_KEY=1)
+    assert_eq!(
+        call(&mut m, "user32.dll", "MsgWaitForMultipleObjects", &[2, BUF, 1, 0, 1]),
+        2
+    );
+    // Input presente mas objeto não sinalizado: timeout.
+    m.mem.write_u32(BUF, sem).unwrap();
+    m.mem.write_u32(BUF + 4, ev1).unwrap();
+    assert_eq!(
+        call(&mut m, "user32.dll", "MsgWaitForMultipleObjects", &[2, BUF, 1, 0, 1]),
+        0x102
+    );
+    assert_eq!(m.msg_queue_len(), 1, "mensagem não consumida");
+}
+
+#[test]
+fn msgwait_ex_inputavailable_e_input_novo() {
+    // Bloqueador 2b: sem MWMO_INPUTAVAILABLE, input já enfileirado
+    // não acorda o MsgWaitEx; com a flag, acorda. Assinatura real
+    // do Ex: (n, handles, timeout, mask, flags) — 5 args.
+    let mut m = new_machine();
+    let sem = call(&mut m, "kernel32.dll", "CreateSemaphoreA", &[0, 0, 1, 0]);
+    m.mem.write_u32(BUF, sem).unwrap();
+    m.post_msg(0x1234, 0x0100, 0x41, 0); // input velho na fila
+    assert_eq!(
+        call(&mut m, "user32.dll", "MsgWaitForMultipleObjectsEx", &[1, BUF, 0, 1, 0]),
+        0x102,
+        "sem MWMO_INPUTAVAILABLE o input velho não acorda"
+    );
+    assert_eq!(
+        call(&mut m, "user32.dll", "MsgWaitForMultipleObjectsEx", &[1, BUF, 0, 1, 4]),
+        1,
+        "com MWMO_INPUTAVAILABLE acorda"
+    );
+    // Bloqueado sem a flag: input NOVO (mesma tupla) acorda.
+    let _w = m.spawn_thread(0x1100, 0);
+    let r = call(
+        &mut m,
+        "user32.dll",
+        "MsgWaitForMultipleObjectsEx",
+        &[1, BUF, 0xFFFF_FFFF, 1, 0],
+    );
+    assert_eq!(r, 0xFFFF_FFFF, "preset enquanto bloqueado");
+    assert_eq!(m.threads[0].state, 1);
+    m.post_msg(0x1234, 0x0100, 0x41, 0); // input novo
+    assert_eq!(m.threads[0].state, 0, "input novo acordou");
+    assert_eq!(m.threads[0].regs.eax, 1, "WAIT_OBJECT_0+n");
+}
+
+#[test]
+fn mapping_close_file_readonly_e_bounds() {
+    // Bloqueador 3: arquivo vivo após CloseHandle(file); view
+    // só-leitura não propaga; offset+len além do mapping falha.
+    let mut m = new_machine();
+    let root = temp_root("map2");
+    std::fs::write(root.join("data.bin"), b"0123456789ABCDEF").unwrap();
+    m.files.set_root(root.clone());
+    write_cstr(&mut m, BUF, "C:\\data.bin");
+    let f = call(&mut m, "kernel32.dll", "CreateFileA", &[BUF, 0xC000_0000, 3, 0, 3, 0, 0]);
+    let map = call(&mut m, "kernel32.dll", "CreateFileMappingA", &[f, 0, 4, 0, 0, 0]);
+    assert_ne!(map, 0);
+    // Fecha o arquivo ANTES de mapear: a view ainda nasce e lê.
+    assert_eq!(call(&mut m, "kernel32.dll", "CloseHandle", &[f]), 1);
+    let n_out = SCRATCH + 0x200;
+    assert_eq!(
+        call(&mut m, "kernel32.dll", "ReadFile", &[f, SCRATCH + 0x600, 4, n_out, 0]),
+        0,
+        "handle fechado não lê mais"
+    );
+    let view = call(&mut m, "kernel32.dll", "MapViewOfFile", &[map, 2, 0, 0, 0]);
+    assert_ne!(view, 0, "MapView após CloseHandle(file) funciona");
+    assert_eq!(m.mem.read_u32(view).unwrap(), u32::from_le_bytes(*b"0123"));
+    m.mem.write(view, b"XYZW").unwrap();
+    assert_eq!(call(&mut m, "kernel32.dll", "UnmapViewOfFile", &[view]), 1);
+    assert_eq!(
+        std::fs::read(root.join("data.bin")).unwrap(),
+        b"XYZW456789ABCDEF",
+        "escrita da view propagou mesmo com o arquivo fechado"
+    );
+    // Bounds: offset+len além do mapping (16 bytes) falha.
+    assert_eq!(call(&mut m, "kernel32.dll", "MapViewOfFile", &[map, 2, 0, 8, 16]), 0);
+    assert_eq!(call(&mut m, "kernel32.dll", "MapViewOfFile", &[map, 2, 0, 16, 1]), 0);
+    let ok_view = call(&mut m, "kernel32.dll", "MapViewOfFile", &[map, 2, 0, 8, 8]);
+    assert_ne!(ok_view, 0);
+    // View viva sobrevive ao CloseHandle do mapping; MapView novo falha.
+    assert_eq!(call(&mut m, "kernel32.dll", "CloseHandle", &[map]), 1);
+    assert_eq!(call(&mut m, "kernel32.dll", "MapViewOfFile", &[map, 2, 0, 0, 0]), 0);
+    m.mem.write(ok_view, b"QQQQ").unwrap();
+    assert_eq!(call(&mut m, "kernel32.dll", "UnmapViewOfFile", &[ok_view]), 1);
+    assert_eq!(&std::fs::read(root.join("data.bin")).unwrap()[8..12], b"QQQQ");
+
+    // PAGE_READONLY: view FILE_MAP_READ não propaga; FILE_MAP_WRITE falha.
+    write_cstr(&mut m, BUF, "C:\\data.bin");
+    let f2 = call(&mut m, "kernel32.dll", "CreateFileA", &[BUF, 0xC000_0000, 3, 0, 3, 0, 0]);
+    let rmap = call(&mut m, "kernel32.dll", "CreateFileMappingA", &[f2, 0, 2, 0, 0, 0]);
+    assert_ne!(rmap, 0);
+    assert_eq!(
+        call(&mut m, "kernel32.dll", "MapViewOfFile", &[rmap, 2, 0, 0, 0]),
+        0,
+        "FILE_MAP_WRITE em PAGE_READONLY falha"
+    );
+    let rview = call(&mut m, "kernel32.dll", "MapViewOfFile", &[rmap, 4, 0, 0, 0]);
+    assert_ne!(rview, 0);
+    m.mem.write(rview, b"ZZZZ").unwrap();
+    assert_eq!(call(&mut m, "kernel32.dll", "FlushViewOfFile", &[rview, 0]), 1);
+    assert_eq!(call(&mut m, "kernel32.dll", "UnmapViewOfFile", &[rview]), 1);
+    assert_eq!(
+        &std::fs::read(root.join("data.bin")).unwrap()[..4],
+        b"XYZW",
+        "view só-leitura não propagou"
+    );
+    // FILE_MAP_READ em mapping gravável também não propaga.
+    let wmap = call(&mut m, "kernel32.dll", "CreateFileMappingA", &[f2, 0, 4, 0, 0, 0]);
+    let rview2 = call(&mut m, "kernel32.dll", "MapViewOfFile", &[wmap, 4, 0, 0, 0]);
+    assert_ne!(rview2, 0);
+    m.mem.write(rview2, b"ZZZZ").unwrap();
+    assert_eq!(call(&mut m, "kernel32.dll", "UnmapViewOfFile", &[rview2]), 1);
+    assert_eq!(&std::fs::read(root.join("data.bin")).unwrap()[..4], b"XYZW");
+}
+
+#[test]
+fn terminate_thread_em_si_mesma_thread_unica() {
+    // Bloqueador 4: TerminateThread(-2) sendo a única thread
+    // encerra o processo; o código depois da chamada não roda.
+    let mut m = new_machine();
+    let thunk = m.thunks.register("kernel32.dll", "TerminateThread");
+    let mut code = Vec::new();
+    push_imm(&mut code, 9);
+    push_imm(&mut code, 0xFFFF_FFFE);
+    emit_call(&mut code, 0x1000, thunk);
+    code.extend_from_slice(&[0xFF, 0x05]); // inc [CNT_A] (não pode rodar)
+    code.extend_from_slice(&CNT_A.to_le_bytes());
+    code.extend_from_slice(&[0xEB, 0xFE]);
+    m.mem.write(0x1000, &code).unwrap();
+    let r = m.run(100_000);
+    assert!(
+        matches!(r, Ok(emu_api::cpu::StepResult::Exit(9))),
+        "processo encerra com o código do TerminateThread: {r:?}"
+    );
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 0);
+    assert_eq!(m.threads[0].exit_code, Some(9));
+}
+
+#[test]
+fn exit_thread_de_verdade_worker_e_principal() {
+    // Worker: ExitThread(33) não retorna; processo segue vivo.
+    let mut m = new_machine();
+    let thunk = m.thunks.register("kernel32.dll", "ExitThread");
+    let mut code = Vec::new();
+    push_imm(&mut code, 33);
+    emit_call(&mut code, 0x1100, thunk);
+    code.extend_from_slice(&[0xFF, 0x05]); // inc [CNT_A] (não pode rodar)
+    code.extend_from_slice(&CNT_A.to_le_bytes());
+    code.extend_from_slice(&[0xEB, 0xFE]);
+    m.mem.write(0x1100, &code).unwrap();
+    m.spawn_thread(0x1100, 0);
+    let _ = m.run(200_000);
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 0, "ExitThread não retorna");
+    assert_eq!(m.threads[1].state, 2);
+    assert_eq!(m.threads[1].exit_code, Some(33));
+    assert_eq!(m.exit_code, None, "processo vivo com a principal");
+    // Principal única: ExitThread(5) encerra o processo.
+    let mut m = new_machine();
+    let thunk = m.thunks.register("kernel32.dll", "ExitThread");
+    let mut code = Vec::new();
+    push_imm(&mut code, 5);
+    emit_call(&mut code, 0x1000, thunk);
+    code.extend_from_slice(&[0xFF, 0x05]);
+    code.extend_from_slice(&CNT_A.to_le_bytes());
+    code.extend_from_slice(&[0xEB, 0xFE]);
+    m.mem.write(0x1000, &code).unwrap();
+    let r = m.run(100_000);
+    assert!(matches!(r, Ok(emu_api::cpu::StepResult::Exit(5))), "{r:?}");
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 0);
+}
+
+#[test]
+fn critical_section_contencao_e_campos_guest() {
+    let mut m = new_machine();
+    let cs = SCRATCH + 0x400;
+    call(&mut m, "kernel32.dll", "InitializeCriticalSectionAndSpinCount", &[cs, 4000]);
+    // Campos guest: LockCount=-1, Recursion=0, Owner=0, Spin=4000.
+    assert_eq!(m.mem.read_u32(cs + 4).unwrap(), 0xFFFF_FFFF);
+    assert_eq!(m.mem.read_u32(cs + 8).unwrap(), 0);
+    assert_eq!(m.mem.read_u32(cs + 12).unwrap(), 0);
+    assert_eq!(m.mem.read_u32(cs + 20).unwrap(), 4000);
+    call(&mut m, "kernel32.dll", "EnterCriticalSection", &[cs]);
+    assert_eq!(m.mem.read_u32(cs + 4).unwrap(), 0, "LockCount possuída");
+    assert_eq!(m.mem.read_u32(cs + 8).unwrap(), 1, "RecursionCount");
+    assert_eq!(m.mem.read_u32(cs + 12).unwrap(), 0x1238, "OwningThread");
+    // Worker: TryEnter (falha, guarda em CNT_B), Enter (bloqueia),
+    // inc CNT_A, Leave, jmp $.
+    let try_thunk = m.thunks.register("kernel32.dll", "TryEnterCriticalSection");
+    let enter_thunk = m.thunks.register("kernel32.dll", "EnterCriticalSection");
+    let leave_thunk = m.thunks.register("kernel32.dll", "LeaveCriticalSection");
+    let mut code = Vec::new();
+    push_imm(&mut code, cs);
+    emit_call(&mut code, 0x1100, try_thunk);
+    code.push(0xA3); // mov [CNT_B], eax
+    code.extend_from_slice(&CNT_B.to_le_bytes());
+    push_imm(&mut code, cs);
+    emit_call(&mut code, 0x1100, enter_thunk);
+    code.extend_from_slice(&[0xFF, 0x05]); // inc [CNT_A]
+    code.extend_from_slice(&CNT_A.to_le_bytes());
+    push_imm(&mut code, cs);
+    emit_call(&mut code, 0x1100, leave_thunk);
+    code.extend_from_slice(&[0xEB, 0xFE]);
+    m.mem.write(0x1100, &code).unwrap();
+    m.spawn_thread(0x1100, 0);
+    let worker_tid = m.threads[1].tid;
+    let _ = m.run(300_000);
+    assert_eq!(m.mem.read_u32(CNT_B).unwrap(), 0, "TryEnter com contenção falha");
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 0, "worker bloqueada na CS");
+    assert_eq!(m.threads[1].state, 1);
+    assert_eq!(m.mem.read_u32(cs + 4).unwrap(), 1, "LockCount com waiter");
+    // Leave da principal transfere a posse à worker.
+    call(&mut m, "kernel32.dll", "LeaveCriticalSection", &[cs]);
+    assert_eq!(m.threads[1].state, 0, "waiter acordada com a posse");
+    assert_eq!(m.mem.read_u32(cs + 12).unwrap(), worker_tid);
+    assert_eq!(m.mem.read_u32(cs + 8).unwrap(), 1);
+    let _ = m.run(300_000);
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 1, "worker entrou após o Leave");
+    assert_eq!(m.mem.read_u32(cs + 4).unwrap(), 0xFFFF_FFFF, "livre no fim");
+    assert_eq!(m.mem.read_u32(cs + 12).unwrap(), 0);
+}
+
+#[test]
+fn pulse_event_com_waiters() {
+    // Manual-reset: PulseEvent acorda todos os waiters e reseta.
+    let mut m = new_machine();
+    let ev = call(&mut m, "kernel32.dll", "CreateEventA", &[0, 1, 0, 0]);
+    let wait_thunk = m.thunks.register("kernel32.dll", "WaitForSingleObject");
+    for (at, counter) in [(0x1100u32, CNT_A), (0x1200u32, CNT_B)] {
+        let mut code = Vec::new();
+        push_imm(&mut code, 0xFFFF_FFFF);
+        push_imm(&mut code, ev);
+        emit_call(&mut code, at, wait_thunk);
+        code.extend_from_slice(&[0xFF, 0x05]);
+        code.extend_from_slice(&counter.to_le_bytes());
+        code.extend_from_slice(&[0xEB, 0xFE]);
+        m.mem.write(at, &code).unwrap();
+        m.spawn_thread(at, 0);
+    }
+    let _ = m.run(300_000);
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 0);
+    assert_eq!(m.mem.read_u32(CNT_B).unwrap(), 0);
+    assert_eq!(call(&mut m, "kernel32.dll", "PulseEvent", &[ev]), 1);
+    assert_eq!(m.sync_count(ev), Some(0), "pulso reseta o evento");
+    let _ = m.run(300_000);
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 1, "waiter 1 acordou");
+    assert_eq!(m.mem.read_u32(CNT_B).unwrap(), 1, "waiter 2 acordou");
+    assert_eq!(
+        call(&mut m, "kernel32.dll", "WaitForSingleObject", &[ev, 0]),
+        0x102,
+        "sem sinal residual depois do pulso"
+    );
+    // Auto-reset: o pulso acorda um só.
+    let mut m = new_machine();
+    let ev = call(&mut m, "kernel32.dll", "CreateEventA", &[0, 0, 0, 0]);
+    let wait_thunk = m.thunks.register("kernel32.dll", "WaitForSingleObject");
+    for (at, counter) in [(0x1100u32, CNT_A), (0x1200u32, CNT_B)] {
+        let mut code = Vec::new();
+        push_imm(&mut code, 0xFFFF_FFFF);
+        push_imm(&mut code, ev);
+        emit_call(&mut code, at, wait_thunk);
+        code.extend_from_slice(&[0xFF, 0x05]);
+        code.extend_from_slice(&counter.to_le_bytes());
+        code.extend_from_slice(&[0xEB, 0xFE]);
+        m.mem.write(at, &code).unwrap();
+        m.spawn_thread(at, 0);
+    }
+    let _ = m.run(300_000);
+    assert_eq!(call(&mut m, "kernel32.dll", "PulseEvent", &[ev]), 1);
+    let _ = m.run(300_000);
+    let total = m.mem.read_u32(CNT_A).unwrap() + m.mem.read_u32(CNT_B).unwrap();
+    assert_eq!(total, 1, "auto-reset acorda exatamente um waiter");
+}
+
+#[test]
+fn fila_por_thread_post_null_quit_e_thread_message() {
+    // PostThreadMessage vai à fila do TID; TID inválido falha.
+    let mut m = new_machine();
+    m.spawn_thread(0x1100, 0);
+    let tid = m.threads[1].tid;
+    assert_eq!(
+        call(&mut m, "user32.dll", "PostThreadMessageA", &[tid, 0x0401, 7, 8]),
+        1
+    );
+    assert_eq!(m.threads[1].msg_queue.front().copied(), Some((0, 0x0401, 7, 8)));
+    assert_eq!(m.msg_queue_len(), 0, "nada na fila da principal");
+    assert_eq!(
+        call(&mut m, "user32.dll", "PostThreadMessageA", &[0x9999, 0x0401, 0, 0]),
+        0
+    );
+    assert_eq!(m.last_error(), 1444);
+    // PostMessage(NULL) da worker cai na fila DELA.
+    let mut m = new_machine();
+    let thunk = m.thunks.register("user32.dll", "PostMessageA");
+    let mut code = Vec::new();
+    push_imm(&mut code, 8);
+    push_imm(&mut code, 7);
+    push_imm(&mut code, 0x0402);
+    push_imm(&mut code, 0); // hwnd NULL
+    emit_call(&mut code, 0x1100, thunk);
+    code.extend_from_slice(&[0xEB, 0xFE]);
+    m.mem.write(0x1100, &code).unwrap();
+    m.spawn_thread(0x1100, 0);
+    let _ = m.run(200_000);
+    assert_eq!(m.threads[1].msg_queue.front().copied(), Some((0, 0x0402, 7, 8)));
+    assert_eq!(m.msg_queue.len(), 0, "nada na fila da principal");
+    // PostQuitMessage da worker: WM_QUIT na fila dela, não na principal.
+    let mut m = new_machine();
+    let thunk = m.thunks.register("user32.dll", "PostQuitMessage");
+    let mut code = Vec::new();
+    push_imm(&mut code, 3);
+    emit_call(&mut code, 0x1100, thunk);
+    code.extend_from_slice(&[0xEB, 0xFE]);
+    m.mem.write(0x1100, &code).unwrap();
+    m.spawn_thread(0x1100, 0);
+    let _ = m.run(200_000);
+    assert_eq!(m.threads[1].msg_queue.front().copied(), Some((0, 0x0012, 3, 0)));
+    assert_eq!(m.msg_queue.len(), 0, "nada na fila da principal");
+    // PostQuitMessage da principal: GetMessage devolve 0 com o código.
+    let mut m = new_machine();
+    call(&mut m, "user32.dll", "PostQuitMessage", &[4]);
+    assert_eq!(call(&mut m, "user32.dll", "GetMessageA", &[BUF, 0, 0, 0]), 0);
+    assert_eq!(m.mem.read_u32(BUF).unwrap(), 0, "WM_QUIT tem hwnd NULL");
+    assert_eq!(m.mem.read_u32(BUF + 4).unwrap(), 0x0012);
+    assert_eq!(m.mem.read_u32(BUF + 8).unwrap(), 4);
+}
+
+/// Handler SEH cru em 0x1200: copia code/nparams/info[0]/info[1]
+/// do EXCEPTION_RECORD p/ SCRATCH+0x500.. e devolve 0 (continuar).
+fn install_raw_seh(m: &mut emu_core::Machine, advance_eip: Option<u32>) {
+    let out = SCRATCH + 0x500;
+    let mut code = vec![0x8B, 0x44, 0x24, 0x04]; // mov eax,[esp+4] (record)
+    for (off, dst) in [(0u8, out), (16, out + 4), (20, out + 8), (24, out + 12)] {
+        code.extend_from_slice(&[0x8B, 0x48, off]); // mov ecx,[eax+off]
+        code.push(0x89);
+        code.push(0x0D); // mov [dst],ecx
+        code.extend_from_slice(&dst.to_le_bytes());
+    }
+    if let Some(eip) = advance_eip {
+        code.extend_from_slice(&[0x8B, 0x44, 0x24, 0x0C]); // mov eax,[esp+12] (context)
+        code.extend_from_slice(&[0xC7, 0x80, 0xB8, 0, 0, 0]); // mov [eax+0xB8],eip
+        code.extend_from_slice(&eip.to_le_bytes());
+    }
+    code.extend_from_slice(&[0x31, 0xC0, 0xC2, 0x10, 0x00]); // xor eax,eax; ret 16
+    m.mem.write(0x1200, &code).unwrap();
+    let frame = SCRATCH + 0x900;
+    m.mem.write_u32(frame, 0xFFFF_FFFF).unwrap();
+    m.mem.write_u32(frame + 4, 0x1200).unwrap();
+    m.mem.write_u32(m.teb_base, frame).unwrap();
+}
+
+#[test]
+fn exception_information_raise_e_av() {
+    // RaiseException com argumentos: ExceptionInformation completo.
+    let mut m = new_machine();
+    install_raw_seh(&mut m, None);
+    m.mem.write_u32(BUF, 0x1111).unwrap();
+    m.mem.write_u32(BUF + 4, 0x2222).unwrap();
+    call(&mut m, "kernel32.dll", "RaiseException", &[0xE000_0002, 0, 2, BUF]);
+    assert_eq!(m.exit_code, None, "handler capturou");
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x500).unwrap(), 0xE000_0002);
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x504).unwrap(), 2, "NumberParameters");
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x508).unwrap(), 0x1111);
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x50C).unwrap(), 0x2222);
+    // AV de escrita: info = [1 (write), endereço].
+    let mut m = new_machine();
+    install_raw_seh(&mut m, Some(0x1300));
+    m.mem.write(0x1000, &[0xA3, 0x00, 0x00, 0x00, 0x40]).unwrap(); // mov [0x40000000],eax
+    m.mem.write(0x1300, &[0xEB, 0xFE]).unwrap();
+    m.regs.eip = 0x1000;
+    let _ = m.run(100_000);
+    assert_eq!(m.exit_code, None);
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x500).unwrap(), 0xC000_0005);
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x504).unwrap(), 2);
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x508).unwrap(), 1, "write AV");
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x50C).unwrap(), 0x4000_0000);
+}
+
+#[test]
+fn timerproc_via_fila_da_dona_e_deadline_no_msgwait() {
+    // TIMERPROC não roda direto: posta WM_TIMER (lParam=proc) na
+    // fila da dona; DispatchMessage chama o proc.
+    let mut m = new_machine();
+    // Proc em 0x1200: inc [CNT_A]; ret 16
+    let mut proc_code = vec![0xFF, 0x05];
+    proc_code.extend_from_slice(&CNT_A.to_le_bytes());
+    proc_code.extend_from_slice(&[0xC2, 0x10, 0x00]);
+    m.mem.write(0x1200, &proc_code).unwrap();
+    assert_eq!(call(&mut m, "user32.dll", "SetTimer", &[0x3333, 5, 1, 0x1200]), 5);
+    let _ = m.run(200_000);
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 0, "proc não roda sem dispatch");
+    assert_eq!(
+        call(&mut m, "user32.dll", "PeekMessageA", &[BUF, 0, 0x0113, 0x0113, 1]),
+        1
+    );
+    assert_eq!(m.mem.read_u32(BUF + 8).unwrap(), 5, "wParam = id");
+    assert_eq!(m.mem.read_u32(BUF + 12).unwrap(), 0x1200, "lParam = TIMERPROC");
+    call(&mut m, "user32.dll", "DispatchMessageA", &[BUF]);
+    assert_eq!(m.mem.read_u32(CNT_A).unwrap(), 1, "dispatch chamou o proc");
+    // MsgWait infinito + SetTimer: o deadline do timer acorda.
+    let mut m = new_machine();
+    let sem = call(&mut m, "kernel32.dll", "CreateSemaphoreA", &[0, 0, 1, 0]);
+    m.mem.write_u32(BUF, sem).unwrap();
+    assert_eq!(call(&mut m, "user32.dll", "SetTimer", &[0x3333, 5, 50, 0]), 5);
+    let r = call(
+        &mut m,
+        "user32.dll",
+        "MsgWaitForMultipleObjects",
+        &[1, BUF, 0, 0xFFFF_FFFF, 0x10], // QS_TIMER
+    );
+    assert_eq!(r, 0xFFFF_FFFF, "preset enquanto bloqueado");
+    assert_eq!(m.threads[0].state, 1);
+    let _ = m.run(100_000);
+    assert_eq!(m.threads[0].state, 0, "WM_TIMER acordou o MsgWait");
+    assert_eq!(m.regs.eax, 1, "WAIT_OBJECT_0+n (mensagem)");
+    assert_eq!(m.anti_deadlock_wakes, 0, "sem anti-deadlock");
+}
+
+#[test]
+fn wait_all_handle_duplicado_semaforo() {
+    let mut m = new_machine();
+    let sem = call(&mut m, "kernel32.dll", "CreateSemaphoreA", &[0, 1, 2, 0]);
+    m.mem.write_u32(BUF, sem).unwrap();
+    m.mem.write_u32(BUF + 4, sem).unwrap();
+    // Duas esperas no mesmo semáforo consomem 2: count=1 não basta.
+    assert_eq!(
+        call(&mut m, "kernel32.dll", "WaitForMultipleObjects", &[2, BUF, 1, 0]),
+        0x102
+    );
+    assert_eq!(m.sync_count(sem), Some(1), "nada consumido no timeout");
+    assert_eq!(call(&mut m, "kernel32.dll", "ReleaseSemaphore", &[sem, 1, 0]), 1);
+    assert_eq!(
+        call(&mut m, "kernel32.dll", "WaitForMultipleObjects", &[2, BUF, 1, 0]),
+        0
+    );
+    assert_eq!(m.sync_count(sem), Some(0), "consumiu as duas");
+}
+
+#[test]
+fn registro_caixa_refcount_e_subkey_null() {
+    let dir = temp_root("reg2");
+    let path = dir.join("registry.dat");
+    let out = SCRATCH + 0x200;
+    {
+        let mut m = new_machine();
+        m.set_registry_path(path.clone());
+        write_cstr(&mut m, BUF, "Software\\MiXeD\\KeY");
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegCreateKeyExA", &[0x8000_0001, BUF, 0, 0, 0, 0, 0, out, 0]),
+            0
+        );
+        let key1 = m.mem.read_u32(out).unwrap();
+        write_cstr(&mut m, BUF, "VoLuMe");
+        m.mem.write_u32(SCRATCH + 0x600, 77).unwrap();
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegSetValueExA", &[key1, BUF, 0, 4, SCRATCH + 0x600, 4]),
+            0
+        );
+        // Abrir em outra caixa: handle NOVO (refcount), mesma chave.
+        write_cstr(&mut m, BUF, "software\\mixed\\key");
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegOpenKeyExA", &[0x8000_0001, BUF, 0, 0, out]),
+            0
+        );
+        let key2 = m.mem.read_u32(out).unwrap();
+        assert_ne!(key1, key2, "cada abertura tem handle próprio");
+        // Fechar um não invalida o outro.
+        assert_eq!(call(&mut m, "advapi32.dll", "RegCloseKey", &[key1]), 0);
+        write_cstr(&mut m, BUF, "volume");
+        let cb = SCRATCH + 0x210;
+        m.mem.write_u32(cb, 4).unwrap();
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegQueryValueExA", &[key2, BUF, 0, 0, SCRATCH + 0x600, cb]),
+            0
+        );
+        assert_eq!(m.mem.read_u32(SCRATCH + 0x600).unwrap(), 77);
+        // Enum devolve a caixa de criação do valor.
+        let name_out = SCRATCH + 0x700;
+        let name_len = SCRATCH + 0x220;
+        m.mem.write_u32(name_len, 260).unwrap();
+        m.mem.write_u32(cb, 260).unwrap();
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegEnumValueA", &[key2, 0, name_out, name_len, 0, 0, SCRATCH + 0x600, cb]),
+            0
+        );
+        assert_eq!(read_cstr(&m, name_out), "VoLuMe");
+        // Subkey NULL abre o próprio pai.
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegOpenKeyExA", &[key2, 0, 0, 0, out]),
+            0,
+            "RegOpen subkey NULL abre o pai"
+        );
+        let key3 = m.mem.read_u32(out).unwrap();
+        write_cstr(&mut m, BUF, "VOLUME");
+        m.mem.write_u32(cb, 4).unwrap();
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegQueryValueExA", &[key3, BUF, 0, 0, SCRATCH + 0x600, cb]),
+            0
+        );
+        // Enum de subchaves devolve a caixa criada (MiXeD sob Software).
+        write_cstr(&mut m, BUF, "Software");
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegOpenKeyExA", &[0x8000_0001, BUF, 0, 0, out]),
+            0
+        );
+        let soft = m.mem.read_u32(out).unwrap();
+        let mut names = Vec::new();
+        for i in 0..16 {
+            m.mem.write_u32(name_len, 260).unwrap();
+            let r = call(
+                &mut m,
+                "advapi32.dll",
+                "RegEnumKeyExA",
+                &[soft, i, name_out, name_len, 0, 0, 0, 0],
+            );
+            if r != 0 {
+                break;
+            }
+            names.push(read_cstr(&m, name_out));
+        }
+        assert!(names.iter().any(|n| n == "MiXeD"), "caixa da subchave: {names:?}");
+    }
+    {
+        // Caixa persiste entre machines (arquivo de registro).
+        let mut m = new_machine();
+        m.set_registry_path(path);
+        write_cstr(&mut m, BUF, "SOFTWARE\\MIXED\\KEY");
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegOpenKeyExA", &[0x8000_0001, BUF, 0, 0, out]),
+            0
+        );
+        let key = m.mem.read_u32(out).unwrap();
+        let name_out = SCRATCH + 0x700;
+        let name_len = SCRATCH + 0x220;
+        let cb = SCRATCH + 0x210;
+        m.mem.write_u32(name_len, 260).unwrap();
+        m.mem.write_u32(cb, 260).unwrap();
+        assert_eq!(
+            call(&mut m, "advapi32.dll", "RegEnumValueA", &[key, 0, name_out, name_len, 0, 0, SCRATCH + 0x600, cb]),
+            0
+        );
+        assert_eq!(read_cstr(&m, name_out), "VoLuMe", "caixa persistiu");
+    }
+}
+
+#[test]
+fn named_sync_por_machine_e_tipo() {
+    let mut m1 = new_machine();
+    write_cstr(&mut m1, BUF, "NomeTeste");
+    let h1 = call(&mut m1, "kernel32.dll", "CreateMutexA", &[0, 0, BUF]);
+    assert_ne!(h1, 0);
+    // Mesmo nome/tipo: mesmo handle + ALREADY_EXISTS.
+    assert_eq!(call(&mut m1, "kernel32.dll", "CreateMutexA", &[0, 0, BUF]), h1);
+    assert_eq!(m1.last_error(), 183);
+    // Mesmo nome, outro tipo: ERROR_INVALID_HANDLE.
+    assert_eq!(call(&mut m1, "kernel32.dll", "CreateEventA", &[0, 0, 0, BUF]), 0);
+    assert_eq!(m1.last_error(), 6);
+    assert_eq!(call(&mut m1, "kernel32.dll", "OpenEventA", &[0x1F0003, 0, BUF]), 0);
+    assert_eq!(m1.last_error(), 6);
+    // Outra Machine não vê o nome (antes o mapa era global).
+    let mut m2 = new_machine();
+    write_cstr(&mut m2, BUF, "NomeTeste");
+    assert_eq!(call(&mut m2, "kernel32.dll", "OpenEventA", &[0x1F0003, 0, BUF]), 0);
+    assert_eq!(m2.last_error(), 2, "nome não vaza entre machines");
+    let ev = call(&mut m2, "kernel32.dll", "CreateEventA", &[0, 0, 0, BUF]);
+    assert_ne!(ev, 0);
+    assert_eq!(call(&mut m2, "kernel32.dll", "OpenEventA", &[0x1F0003, 0, BUF]), ev);
+}
+
+#[test]
+fn msvcrt_tetos_itoa_unsigned_e_strtol_0x() {
+    let mut m = new_machine();
+    // _itoa radix != 10 é unsigned.
+    assert_eq!(call(&mut m, "msvcrt.dll", "_itoa", &[0xFFFF_FFFF, BUF, 16]), BUF);
+    assert_eq!(read_cstr(&m, BUF), "ffffffff");
+    assert_eq!(call(&mut m, "msvcrt.dll", "_itoa", &[(-5i32) as u32, BUF, 10]), BUF);
+    assert_eq!(read_cstr(&m, BUF), "-5");
+    // strtol "0x" sem dígitos: converte o "0", endptr no 'x'.
+    let end = SCRATCH + 0x200;
+    write_cstr(&mut m, BUF, "0x");
+    assert_eq!(call(&mut m, "msvcrt.dll", "strtol", &[BUF, end, 0]), 0);
+    assert_eq!(m.mem.read_u32(end).unwrap(), BUF + 1);
+    write_cstr(&mut m, BUF, "-0xg");
+    assert_eq!(call(&mut m, "msvcrt.dll", "strtol", &[BUF, end, 16]), 0);
+    assert_eq!(m.mem.read_u32(end).unwrap(), BUF + 2);
+    write_cstr(&mut m, BUF, "0x1g");
+    assert_eq!(call(&mut m, "msvcrt.dll", "strtol", &[BUF, end, 0]), 1);
+    assert_eq!(m.mem.read_u32(end).unwrap(), BUF + 3);
+    // qsort com num absurdo não aloca gigante nem crasha o host.
+    m.mem.write(0x1200, &[0x31, 0xC0, 0xC3]).unwrap(); // xor eax,eax; ret
+    m.mem.write_u32(BUF, 42).unwrap();
+    call(&mut m, "msvcrt.dll", "qsort", &[BUF, 0x4000_0000, 4, 0x1200]);
+    assert_eq!(m.mem.read_u32(BUF).unwrap(), 42, "qsort absurdo não ordena");
+    // memcpy overlap para frente e para trás (sem buffer gigante).
+    m.mem.write(BUF, b"abcdefgh").unwrap();
+    assert_eq!(call(&mut m, "msvcrt.dll", "memcpy", &[BUF, BUF + 2, 6]), BUF);
+    let mut got = [0u8; 8];
+    for i in 0..8 {
+        got[i] = m.mem.read_u32(BUF + i as u32).unwrap() as u8;
+    }
+    assert_eq!(&got, b"cdefghgh");
+}
