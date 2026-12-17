@@ -249,8 +249,13 @@ pub enum Insn {
     Std,
     /// Instrução SSE/SSE2.
     Sse(crate::sse::Sse),
-    /// `jecxz rel8`.
-    Jecxz(i32),
+    /// `jecxz rel8` (E3); `addr16` = prefixo 67 (testa CX, não ECX).
+    Jecxz { rel: i32, addr16: bool },
+    /// `loopne`/`loope`/`loop rel8` (E0/E1/E2, ACHADO-001): decrementa
+    /// ECX (CX com prefixo 67) e salta se != 0; `kind`: 0 = loopne
+    /// (exige ZF=0), 1 = loope (exige ZF=1), 2 = loop (só a contagem).
+    /// Não toca em flags.
+    Loop { rel: i32, kind: u8, addr16: bool },
 }
 
 /// Erros do decodificador.
@@ -267,8 +272,11 @@ pub enum DecodeError {
 struct Decoder<'a> {
     b: &'a [u8],
     pos: usize,
-    /// Bit 0: operand-size 16. Bit 1: address-size 16.
+    /// Prefixo 66: operand-size 16.
     op16: bool,
+    /// Prefixo 67: address-size 16 (só LOOP/JECXZ consultam hoje —
+    /// o endereçamento 16-bit geral segue fora de escopo).
+    addr16: bool,
     /// Último prefixo de segmento (0x26=ES,0x2E=CS,0x36=SS,0x3E=DS,0x64=FS,0x65=GS).
     seg: u8,
     /// Prefixo REP/REPE (0xF3) ou REPNE (0xF2); 0 = nenhum.
@@ -1117,11 +1125,18 @@ fn decode_sse(
         // `movhlps xmm1, xmm2` (reg-reg, `0F 12`): dst[0..1] = src[2..3].
         // `movlps xmm1, m64` (memória, `0F 12`): dst[0..1] = m64, dst[2..3]
         // preservado. Com `66` é `movlpd` (mesma operação de 64 bits).
-        // `F3`/`F2 0F 12` são `movsldup`/`movddup` (SSE3 — fora do escopo).
+        // `F3 0F 12` = `movsldup`, `F2 0F 12` = `movddup` (SSE3,
+        // ACHADO-001 — antes caíam em Unimplemented/exit(3)).
+        0x12 if d.rep == 0xF3 || d.rep == 0xF2 => {
+            let kind = if d.rep == 0xF3 { 0 } else { 2 };
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::MovDup {
+                dst,
+                src,
+                mem,
+                kind,
+            })?
+        }
         0x12 => {
-            if d.rep == 0xF2 || d.rep == 0xF3 {
-                return Ok(None);
-            }
             let m = d.u8()?;
             if m >> 6 == 3 {
                 Sse::Movhlps {
@@ -1177,9 +1192,15 @@ fn decode_sse(
         // `movhps xmm1, m64` (memória, `0F 16`): dst[2..3] = m64,
         // dst[0..1] preservado. Reg-reg é `movlhps`: dst[2..3] =
         // src[0..1]. Com `66` é `movhpd`. `F3 0F 16` é `movshdup`
-        // (SSE3 — fora do escopo).
+        // (SSE3, ACHADO-001); `F2 0F 16` não existe (#UD -> None).
+        0x16 if d.rep == 0xF3 => sse_bin1(op2, d, regs, |dst, src, mem| Sse::MovDup {
+            dst,
+            src,
+            mem,
+            kind: 1,
+        })?,
         0x16 => {
-            if d.rep == 0xF2 || d.rep == 0xF3 {
+            if d.rep == 0xF2 {
                 return Ok(None);
             }
             let m = d.u8()?;
@@ -2431,6 +2452,40 @@ fn decode_sse(
                 mmx: !p66,
             }
         }
+        // SSE3 horizontal/addsub (ACHADO-001): `66 0F 7C` haddpd,
+        // `F2 0F 7C` haddps, `66 0F 7D` hsubpd, `F2 0F 7D` hsubps,
+        // `66 0F D0` addsubpd, `F2 0F D0` addsubps. Sem prefixo (ou
+        // F3) é #UD -> None (Unknown ruidoso no chamador).
+        0x7C | 0x7D | 0xD0 => {
+            let op = match (op2, p66, d.rep) {
+                (0x7C, false, 0xF2) => 0,
+                (0x7C, true, 0) => 1,
+                (0x7D, false, 0xF2) => 2,
+                (0x7D, true, 0) => 3,
+                (0xD0, false, 0xF2) => 4,
+                (0xD0, true, 0) => 5,
+                _ => return Ok(None),
+            };
+            sse_bin1(op2, d, regs, |dst, src, mem| Sse::HaddSub {
+                dst,
+                src,
+                mem,
+                op,
+            })?
+        }
+        // `maskmovq mm1, mm2` (`0F F7`) / `maskmovdqu xmm1, xmm2`
+        // (`66 0F F7`): store mascarado em [EDI], só reg-reg.
+        0xF7 => {
+            let m = d.u8()?;
+            if m >> 6 != 3 {
+                return Ok(None);
+            }
+            Sse::MaskMov {
+                src: (m >> 3) & 7,
+                mask: m & 7,
+                mmx: !p66,
+            }
+        }
         _ => {
             d.pos = start;
             return Ok(None);
@@ -2516,6 +2571,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
         b: bytes,
         pos: 0,
         op16: false,
+        addr16: false,
         seg: 0,
         rep: 0,
     };
@@ -2527,6 +2583,7 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 d.pos += 1;
             }
             Some(0x67) => {
+                d.addr16 = true;
                 d.pos += 1;
             }
             Some(0xF0) => {
@@ -2668,8 +2725,16 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                 rel,
             }
         }
-        // jecxz rel8 (E3)
-        0xE3 => Insn::Jecxz(d.i8()? as i32),
+        // loopne/loope/loop rel8 (E0/E1/E2, ACHADO-001) e jecxz (E3)
+        0xE0 | 0xE1 | 0xE2 => Insn::Loop {
+            rel: d.i8()? as i32,
+            kind: op - 0xE0,
+            addr16: d.addr16,
+        },
+        0xE3 => Insn::Jecxz {
+            rel: d.i8()? as i32,
+            addr16: d.addr16,
+        },
         // mov r/m8, r8
         0x88 => {
             let m = d.u8()?;
@@ -3066,6 +3131,18 @@ pub fn decode(bytes: &[u8], regs: &emu_api::cpu::Registers) -> Result<(Insn, u8)
                     let m = d.u8()?;
                     let _ = decode_rm(&mut d, regs, m >> 6, m & 7, 1)?;
                     Insn::Sse(crate::sse::Sse::Prefetch)
+                }
+                // NOP multi-byte (0F 1F /0) e hint-NOPs reservados
+                // (0F 19-1E), ACHADO-001: padding de alinhamento de
+                // laço do MSVC 7+/ICL — executado a cada iteração.
+                // Consome o ModRM/SIB/disp p/ acertar o tamanho e não
+                // acessa memória (hint: nunca falha, mesmo com EA
+                // inválido). Sem isto qualquer binário VC7+ morria em
+                // Unimplemented/exit(3) num padding.
+                0x19..=0x1F => {
+                    let m = d.u8()?;
+                    let _ = decode_rm(&mut d, regs, m >> 6, m & 7, 4)?;
+                    Insn::Nop
                 }
                 // 3DNow! (0F 0F /r ib): ModRM + byte de sufixo.
                 0x0F => {

@@ -1365,7 +1365,12 @@ pub fn translate(
             // `jecxz rel8`: salta se ECX == 0. O `CMP` do host só decide
             // ESTE salto (o x86 não mexe nas flags): o NZCV morre aqui,
             // mas o slot 9 (EFLAGS) continua válido para os próximos.
-            Insn::Jecxz(rel) => {
+            Insn::Jecxz { rel, addr16 } => {
+                if *addr16 {
+                    // 67 E3 testa CX, não ECX: sem tradução nativa —
+                    // termina o bloco e o interpretador executa.
+                    break;
+                }
                 let target = (next_eip as i32).wrapping_add(*rel) as u32;
                 if target == start_eip && count == 0 {
                     break;
@@ -1383,17 +1388,19 @@ pub fn translate(
                 last_flag = None;
                 continue;
             }
-            // `idiv r/m` (F7 /7): EDX:EAX / divisor -> EAX quociente,
-            // EDX resto, sem tocar em flags. Divisor zero desvia p/ o
+            // `idiv r/m` (F6/F7 /7): sem tocar em flags. Divisor zero
+            // e overflow de quociente (#DE, ACHADO-002) desviam p/ o
             // stub de saida (EIP = inicio do idiv, contagem = insns
-            // anteriores) e o interpretador levanta o #DE la.
+            // anteriores) e o interpretador levanta o #DE la — nenhum
+            // registrador guest foi escrito antes dos desvios.
             Insn::Idiv(src) => {
                 if is_mem(src) {
                     emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
                     touches_mem = true;
                 }
-                let br = emit_idiv(&mut asm, src, regalloc);
-                jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
+                for br in emit_idiv(&mut asm, src, regalloc) {
+                    jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
+                }
                 pos += n as usize;
                 count += 1;
                 if regalloc {
@@ -1436,13 +1443,11 @@ pub fn translate(
                     emit_fault_guard(&mut asm, pos as u32, count, alloc_dirty, regalloc);
                     touches_mem = true;
                 }
-                let (b0, b1) = emit_div(&mut asm, src, regalloc);
-                jcc_stubs.push((b0, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
-                if let Some(b1) = b1 {
-                    jcc_stubs.push((b1, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
+                for br in emit_div(&mut asm, src, regalloc) {
+                    jcc_stubs.push((br, start_eip.wrapping_add(pos as u32), count, pack_memcnt_all(&asm.mem_mix)));
                 }
-                // O CMP do overflow size1 destroi o NZCV (nos outros
-                // tamanhos nao ha CMP, mas zerar e conservador).
+                // Os checks de overflow nao tocam o NZCV (LSR/CBNZ/EOR),
+                // mas zerar e conservador (comportamento anterior).
                 last_flag = None;
                 pos += n as usize;
                 count += 1;
@@ -2810,6 +2815,10 @@ fn sse_supported(s: &Sse) -> bool {
         // O `emit_sse` não tem codegen para eles; aceitar aqui seria
         // `unreachable!()` ("variante Sse aceita sem codegen").
         ThreeDNow { .. } | Fxsave(_) | Fxrstor(_) | Prefetch | Clflush => false,
+        // SSE3/maskmov (ACHADO-001): sem codegen nativo ainda — o
+        // bloco termina e o interpretador executa (correto, só mais
+        // lento; são raros nos jogos da era).
+        HaddSub { .. } | MovDup { .. } | MaskMov { .. } => false,
         Other => false,
     }
 }
@@ -2873,7 +2882,10 @@ fn sse_touches_mem(s: &Sse) -> bool {
         | Pshuf { mem, .. }
         | PshiftReg { mem, .. }
         | Pavg { mem, .. }
+        | HaddSub { mem, .. }
+        | MovDup { mem, .. }
         | MovqXmm { mem, .. } => mem.is_some(),
+        MaskMov { .. } => true,
         Movq { mem, .. } => mem.is_some(),
         MovqStore { .. } => true,
         Ldmxcsr(_) | Stmxcsr(_) => true,
@@ -2893,6 +2905,7 @@ fn sse_writes_mem(s: &Sse) -> bool {
         | MovdStore { .. }
         | MmxMovdStore { .. } => true,
         MovLps { store, .. } => *store,
+        MaskMov { .. } => true,
         Stmxcsr(_) => true,
         _ => false,
     }
@@ -4022,49 +4035,79 @@ fn insn_is_flag_setter(insn: &Insn) -> bool {
     )
 }
 
-/// Emite `idiv r/m` espelhando o interpretador (quirks de tamanho
-/// inclusos: size1 = AX i16 / byte zero-estendido; size2 = EDX:EAX i64 /
-/// u16 zero-estendido; size4 = EDX:EAX i64 / i32 sinal-estendido, com
-/// quociente truncado via `as u32`). Devolve a posicao do `CBZ` do
-/// divisor zero — o stub de saida registrado pelo chamador faz o
-/// interpretador levantar o #DE exatamente como sem JIT. Nao toca em
-/// flags (CBZ/SDIV nao setam NZCV).
-fn emit_idiv(asm: &mut Asm, src: &Operand, regalloc: bool) -> usize {
+/// Emite `idiv r/m` espelhando o interpretador (ACHADO-002): size1 =
+/// AX i16 / i8 sinal-estendido -> AL/AH; size2 = DX:AX i32 / i16 ->
+/// AX/DX; size4 = EDX:EAX i64 / i32 -> EAX/EDX. Devolve as posicoes
+/// dos desvios de saida (divisor zero e overflow de quociente) — os
+/// stubs registrados pelo chamador fazem o interpretador levantar o
+/// #DE exatamente como sem JIT, e nenhum registrador guest foi
+/// escrito antes deles. Nao toca em flags (CBZ/CBNZ/SDIV/EOR nao
+/// setam NZCV). O SDIV do AArch64 nao trapeia: div/0 devolve 0 (o
+/// CBZ sai antes) e INT_MIN/-1 devolve INT_MIN (o check de faixa do
+/// quociente desvia p/ o stub).
+fn emit_idiv(asm: &mut Asm, src: &Operand, regalloc: bool) -> Vec<usize> {
     let size = op_size(src).unwrap_or(4);
-    if size == 1 {
-        let dv = load_op_scratch(asm, src, X_VAL2, regalloc);
-        asm.mov_reg_w(X12, dv);
-        let br = asm.len();
-        asm.cbz_w(X12, 0);
-        let ax = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
-        // Dividendo em X10 (morto apos o SUB), quociente em X11: o
-        // store_op de Reg8 usa X10 como mascara — quociente em X10
-        // seria clobberado p/ 0xFF antes do AND.
-        asm.sbfm_w(X10, ax, 0, 15); // AX sinal-estendido
-        asm.sdiv_w(X11, X10, X12);
-        asm.mul_w(X13, X11, X12);
-        asm.sub_reg_w(X13, X10, X13);
-        store_op(asm, &Operand::Reg8(0), X11, regalloc);
-        store_op(asm, &Operand::Reg8(2), X13, regalloc);
-        return br;
-    }
+    let mut branches = Vec::new();
     let dv = load_op_scratch(asm, src, X_VAL2, regalloc);
-    asm.mov_reg_w(X11, dv);
-    if size == 4 {
-        asm.sbfm_x(X11, X11, 0, 31); // divisor i32 -> i64 com sinal
+    match size {
+        1 => {
+            asm.sbfm_w(X12, dv, 0, 7); // divisor i8 sinal-estendido
+            branches.push(asm.len());
+            asm.cbz_w(X12, 0);
+            let ax = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            asm.sbfm_w(X10, ax, 0, 15); // dividendo AX i16
+            asm.sdiv_w(X11, X10, X12);
+            // Quociente fora de i8 -> #DE no interpretador.
+            asm.sbfm_w(X13, X11, 0, 7);
+            asm.eor_reg_w(X13, X13, X11);
+            branches.push(asm.len());
+            asm.cbnz_w(X13, 0);
+            asm.mul_w(X13, X11, X12);
+            asm.sub_reg_w(X13, X10, X13);
+            store_op(asm, &Operand::Reg8(0), X11, regalloc); // AL
+            store_op(asm, &Operand::Reg8(4), X13, regalloc); // AH
+        }
+        2 => {
+            asm.sbfm_w(X12, dv, 0, 15); // divisor i16 sinal-estendido
+            branches.push(asm.len());
+            asm.cbz_w(X12, 0);
+            let lo = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            asm.ubfm_w(X10, lo, 0, 15);
+            let hi = load_op_scratch(asm, &Operand::Reg32(2), X_VAL, regalloc);
+            asm.ubfm_w(X13, hi, 0, 15);
+            asm.lsl_imm_w(X13, X13, 16);
+            asm.orr_reg_w(X10, X10, X13);
+            asm.sbfm_w(X10, X10, 0, 31); // dividendo DX:AX i32
+            asm.sdiv_w(X11, X10, X12);
+            asm.sbfm_w(X13, X11, 0, 15);
+            asm.eor_reg_w(X13, X13, X11);
+            branches.push(asm.len());
+            asm.cbnz_w(X13, 0);
+            asm.mul_w(X13, X11, X12);
+            asm.sub_reg_w(X13, X10, X13);
+            store_op(asm, &Operand::Reg16(0), X11, regalloc); // AX
+            store_op(asm, &Operand::Reg16(2), X13, regalloc); // DX
+        }
+        _ => {
+            asm.sbfm_x(X12, dv, 0, 31); // divisor i32 -> i64 com sinal
+            branches.push(asm.len());
+            asm.cbz_w(X12, 0);
+            let hi = load_op_scratch(asm, &Operand::Reg32(2), X_VAL, regalloc);
+            asm.lsl_imm_x(X10, hi, 32);
+            let lo = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            asm.orr_reg_x(X10, X10, lo); // dividendo EDX:EAX i64
+            asm.sdiv_x(X11, X10, X12);
+            asm.sbfm_x(X13, X11, 0, 31);
+            asm.eor_reg_x(X13, X13, X11);
+            branches.push(asm.len());
+            asm.cbnz_x(X13, 0);
+            asm.mul_x(X13, X11, X12);
+            asm.sub_reg_x(X13, X10, X13);
+            store_op(asm, &Operand::Reg32(0), X11, regalloc);
+            store_op(asm, &Operand::Reg32(2), X13, regalloc);
+        }
     }
-    let br = asm.len();
-    asm.cbz_w(X11, 0);
-    let lo = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
-    let hi = load_op_scratch(asm, &Operand::Reg32(2), X12, regalloc);
-    asm.lsl_imm_x(X12, hi, 32);
-    asm.orr_reg_x(X12, X12, lo);
-    asm.sdiv_x(X10, X12, X11);
-    asm.mul_x(X13, X10, X11);
-    asm.sub_reg_x(X13, X12, X13);
-    store_op(asm, &Operand::Reg32(0), X10, regalloc);
-    store_op(asm, &Operand::Reg32(2), X13, regalloc);
-    br
+    branches
 }
 
 /// Meta de mul/imul de 1 operando: so CF/OF mudam (reconstrucao no host).
@@ -4160,41 +4203,63 @@ fn emit_imul1(asm: &mut Asm, src: &Operand, regalloc: bool, meta_dead: bool) {
     }
 }
 
-/// `div r/m` espelhando o interpretador. Devolve (pos do CBZ divisor
-/// zero, pos opcional do B.CS de overflow size1) p/ stubs de saida.
-fn emit_div(asm: &mut Asm, src: &Operand, regalloc: bool) -> (usize, Option<usize>) {
+/// `div r/m` espelhando o interpretador (ACHADO-002): size1 = AX ->
+/// AL/AH; size2 = DX:AX -> AX/DX; size4 = EDX:EAX -> EAX/EDX.
+/// Devolve as posicoes dos desvios de saida (divisor zero e overflow
+/// de quociente) p/ os stubs do chamador; nenhum registrador guest
+/// foi escrito antes deles e o NZCV nao e tocado.
+fn emit_div(asm: &mut Asm, src: &Operand, regalloc: bool) -> Vec<usize> {
     let size = op_size(src).unwrap_or(4);
-    if size == 1 {
-        let dv = load_op_scratch(asm, src, X_VAL2, regalloc);
-        asm.mov_reg_w(X12, dv);
-        let br0 = asm.len();
-        asm.cbz_w(X12, 0);
-        // Dividendo = EAX inteiro (quirk do interpretador, nao AX).
-        let dvd = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
-        asm.udiv_w(X11, dvd, X12);
-        asm.cmp_imm_w(X11, 0x100);
-        let br1 = asm.len();
-        asm.b_cond(crate::aarch64::cond::CS, 0);
-        asm.mul_w(X13, X11, X12);
-        asm.sub_reg_w(X13, dvd, X13);
-        store_op(asm, &Operand::Reg8(0), X11, regalloc);
-        store_op(asm, &Operand::Reg8(2), X13, regalloc);
-        return (br0, Some(br1));
-    }
+    let mut branches = Vec::new();
     let dv = load_op_scratch(asm, src, X_VAL2, regalloc);
-    asm.mov_reg_w(X11, dv); // zero-estendido (size2 u16 / size4 u32)
-    let br0 = asm.len();
-    asm.cbz_w(X11, 0);
-    let lo = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
-    let hi = load_op_scratch(asm, &Operand::Reg32(2), X12, regalloc);
-    asm.lsl_imm_x(X12, hi, 32);
-    asm.orr_reg_x(X12, X12, lo);
-    asm.udiv_x(X10, X12, X11);
-    asm.mul_x(X13, X10, X11);
-    asm.sub_reg_x(X13, X12, X13);
-    store_op(asm, &Operand::Reg32(0), X10, regalloc);
-    store_op(asm, &Operand::Reg32(2), X13, regalloc);
-    (br0, None)
+    asm.mov_reg_w(X12, dv); // divisor zero-estendido
+    branches.push(asm.len());
+    asm.cbz_w(X12, 0);
+    match size {
+        1 => {
+            let ax = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            asm.ubfm_w(X10, ax, 0, 15); // dividendo AX
+            asm.udiv_w(X11, X10, X12);
+            asm.lsr_imm_w(X13, X11, 8);
+            branches.push(asm.len());
+            asm.cbnz_w(X13, 0);
+            asm.mul_w(X13, X11, X12);
+            asm.sub_reg_w(X13, X10, X13);
+            store_op(asm, &Operand::Reg8(0), X11, regalloc); // AL
+            store_op(asm, &Operand::Reg8(4), X13, regalloc); // AH
+        }
+        2 => {
+            let lo = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            asm.ubfm_w(X10, lo, 0, 15);
+            let hi = load_op_scratch(asm, &Operand::Reg32(2), X_VAL, regalloc);
+            asm.ubfm_w(X13, hi, 0, 15);
+            asm.lsl_imm_w(X13, X13, 16);
+            asm.orr_reg_w(X10, X10, X13); // dividendo DX:AX
+            asm.udiv_w(X11, X10, X12);
+            asm.lsr_imm_w(X13, X11, 16);
+            branches.push(asm.len());
+            asm.cbnz_w(X13, 0);
+            asm.mul_w(X13, X11, X12);
+            asm.sub_reg_w(X13, X10, X13);
+            store_op(asm, &Operand::Reg16(0), X11, regalloc); // AX
+            store_op(asm, &Operand::Reg16(2), X13, regalloc); // DX
+        }
+        _ => {
+            let hi = load_op_scratch(asm, &Operand::Reg32(2), X_VAL, regalloc);
+            asm.lsl_imm_x(X10, hi, 32);
+            let lo = load_op_scratch(asm, &Operand::Reg32(0), X_VAL, regalloc);
+            asm.orr_reg_x(X10, X10, lo); // dividendo EDX:EAX
+            asm.udiv_x(X11, X10, X12);
+            asm.lsr_imm_x(X13, X11, 32);
+            branches.push(asm.len());
+            asm.cbnz_w(X13, 0);
+            asm.mul_x(X13, X11, X12);
+            asm.sub_reg_x(X13, X10, X13);
+            store_op(asm, &Operand::Reg32(0), X11, regalloc);
+            store_op(asm, &Operand::Reg32(2), X13, regalloc);
+        }
+    }
+    branches
 }
 
 /// Escreve 4 constantes nos GPRs na ordem dos índices (eax, ecx, edx,
@@ -4803,9 +4868,9 @@ fn emit_insn(asm: &mut Asm, insn: &Insn, delta: u32, count_before: u32, regalloc
             store_gpr_consts(asm, [1, 0x4965_6e69, 0x6c65_746e, 0x756e_6547], regalloc);
             let b_0 = asm.len();
             asm.b(0);
-            // case1: eax=0x6F2, ebx=0, ecx=0, edx=0x6808010.
+            // case1: eax=0x6F2, ebx=0, ecx=1 (SSE3), edx=0x6808010.
             asm.patch_bcond(cbz1, asm.len());
-            store_gpr_consts(asm, [0x6F2, 0, 0x0680_8010, 0], regalloc);
+            store_gpr_consts(asm, [0x6F2, 1, 0x0680_8010, 0], regalloc);
             // done.
             asm.patch_branch(b_else, asm.len());
             asm.patch_branch(b_0, asm.len());

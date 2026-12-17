@@ -549,6 +549,32 @@ pub enum Sse {
     Prefetch,
     /// `clflush m8` (0F AE /7, mod != 3): no-op — não há modelo de cache.
     Clflush,
+    /// SSE3 horizontal/addsub (ACHADO-001): `haddps`/`haddpd`
+    /// (`F2`/`66 0F 7C`), `hsubps`/`hsubpd` (`F2`/`66 0F 7D`),
+    /// `addsubps`/`addsubpd` (`F2`/`66 0F D0`).
+    /// `op`: 0 = haddps, 1 = haddpd, 2 = hsubps, 3 = hsubpd,
+    /// 4 = addsubps, 5 = addsubpd.
+    HaddSub {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        op: u8,
+    },
+    /// SSE3 `movsldup` (`F3 0F 12`), `movshdup` (`F3 0F 16`) e
+    /// `movddup` (`F2 0F 12`) — ACHADO-001.
+    /// `kind`: 0 = movsldup ([s0,s0,s2,s2]), 1 = movshdup
+    /// ([s1,s1,s3,s3]), 2 = movddup (duplica o qword baixo; da
+    /// memória lê só m64).
+    MovDup {
+        dst: u8,
+        src: u8,
+        mem: Option<MemOperand>,
+        kind: u8,
+    },
+    /// `maskmovq` (`0F F7`, MMX) / `maskmovdqu` (`66 0F F7`, SSE2):
+    /// grava em `[EDI]` os bytes de `src` cuja máscara (`mask`) tem o
+    /// MSB setado. Só reg-reg (mod=3).
+    MaskMov { src: u8, mask: u8, mmx: bool },
     /// Instrução SSE não tratada.
     Other,
 }

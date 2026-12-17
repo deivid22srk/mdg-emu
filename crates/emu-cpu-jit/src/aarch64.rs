@@ -780,6 +780,17 @@ impl Asm {
         self.emit(0x3500_0000 | (imm19 << 5) | rt);
     }
 
+    /// `CBNZ Xt, #off` (64 bits; mesmo imm19 do `CBZ`/`B.cond`).
+    pub fn cbnz_x(&mut self, rt: u32, off_words: i32) {
+        let imm19 = (off_words as u32) & 0x7FFFF;
+        self.emit(0xB500_0000 | (imm19 << 5) | rt);
+    }
+
+    /// `EOR Xd, Xn, Xm` (64 bits, sem flags).
+    pub fn eor_reg_x(&mut self, rd: u32, rn: u32, rm: u32) {
+        self.emit(0xCA00_0000 | (rm << 16) | (rn << 5) | rd);
+    }
+
     /// `B #off` (off em instruções, relativo a esta instrução).
     pub fn b(&mut self, off_words: i32) {
         let imm26 = (off_words as u32) & 0x03FF_FFFF;
