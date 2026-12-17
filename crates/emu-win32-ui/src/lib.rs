@@ -2671,6 +2671,22 @@ fn auto_key_state(vk: u32) -> u32 {
             0
         };
     }
+    // Teclado real do host (teclado virtual `nativeKey` e a ponte do
+    // gamepad no modo KeyboardMouse): o estado de 256 B do `emu-input`
+    // é a mesma fonte do `GetDeviceState` do DirectInput. Antes deste
+    // ponto só o mouse tinha estado real aqui — jogos que leem teclado
+    // por Win32 (`GetKeyState`/`GetAsyncKeyState`, ex. Madagascar) não
+    // viam NADA do input virtual (rodada 2 do DirectInput).
+    {
+        let bytes = emu_input::keyboard_state_bytes();
+        for dik in 0u32..=255 {
+            if bytes[dik as usize] & 0x80 != 0
+                && emu_input::dik_to_vk(dik as u8) == Some(vk)
+            {
+                return 0x8000;
+            }
+        }
+    }
     if std::env::var("EMU_AUTOENTER").is_err() || vk != 0x0D {
         return 0;
     }

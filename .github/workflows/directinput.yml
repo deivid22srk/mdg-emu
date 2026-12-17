@@ -28,7 +28,8 @@ jobs:
           cargo test -q -p emu-input
           cargo test -q -p emu-core --test directinput --test dinput_buffered \
             --test directinput_state --test dinput_delivery \
-            --test dinput_mouse_edges --test dinput_action_map
+            --test dinput_mouse_edges --test dinput_action_map \
+            --test win32_keyboard_keystate
       - name: dinput_probe headless (A1-A7, A9)
         id: probe
         run: |
