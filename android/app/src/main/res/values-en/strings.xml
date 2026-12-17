@@ -567,4 +567,5 @@
     <string name="profiles_template_platformer">Template: 2D platformer</string>
     <string name="profiles_template_dpad">Template: D-pad + 2 buttons only</string>
     <string name="control_editor_mixed_profile">Mixed profile (gamepad + explicit keyboard/mouse)</string>
+    <string name="control_prop_right_axis">Right stick (axis 2)</string>
 </resources>
