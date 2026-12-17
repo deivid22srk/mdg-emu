@@ -633,7 +633,7 @@ unsafe extern "C" fn fpu_sync_lazy(array: *mut u32) -> *mut u32 {
     // array do despacho e `CHAIN_FPU` apontando para a FPU viva (ou nulo).
     unsafe {
         if !CHAIN_FPU.is_null() {
-            fpu_to_array(&*CHAIN_FPU, &mut *array.cast::<[u32; REGARRAY_LEN]>());
+            fpu_to_array(&*CHAIN_FPU, array);
         }
         *array.add(W_FPU_SYNCED) = 1;
         array
@@ -2828,12 +2828,21 @@ impl Jit {
         // Staging do sync lazy de XMM/MM (o prólogo do bloco SSE lê daqui;
         // o slot W_XMM_SYNCED fica 0 pelo zero seletivo em
         // `regs_to_array`).
+        // O array é `MaybeUninit` (ver `regs_to_array`): escrita e
+        // leitura são sempre por slot, via ponteiro — nunca um
+        // `assume_init` do array inteiro.
+        let regptr = regarray.as_mut_ptr().cast::<u32>();
+        // SAFETY: índices dentro de REGARRAY_LEN; os slots lidos foram
+        // escritos por `regs_to_array`, aqui ou pelo código gerado
+        // (auditoria em `regs_to_array`).
+        let slot = |i: usize| unsafe { regptr.add(i).read() };
+        let put = |i: usize, v: u32| unsafe { regptr.add(i).write(v) };
         let xmm_ptr = regs.xmm.as_ptr() as usize;
-        regarray[W_XMM_PTR_LO] = xmm_ptr as u32;
-        regarray[W_XMM_PTR_HI] = (xmm_ptr >> 32) as u32;
+        put(W_XMM_PTR_LO, xmm_ptr as u32);
+        put(W_XMM_PTR_HI, (xmm_ptr >> 32) as u32);
         let mm_ptr = regs.mm.as_ptr() as usize;
-        regarray[W_MM_PTR_LO] = mm_ptr as u32;
-        regarray[W_MM_PTR_HI] = (mm_ptr >> 32) as u32;
+        put(W_MM_PTR_LO, mm_ptr as u32);
+        put(W_MM_PTR_HI, (mm_ptr >> 32) as u32);
         // Estado da FPU — sync LAZY (perf4-lazyfpu): o `run_block` NÃO
         // copia mais a FPU em todo despacho com FPU (81% desperdiçado no
         // Antz 500M, 99,7% no Batman). O prólogo do primeiro bloco x87 da
@@ -2872,14 +2881,14 @@ impl Jit {
         // O array não é zerado por inteiro (`regs_to_array` só zera os
         // slots que precisam — ver lá), então grava aqui, a cada despacho.
         let resolver_addr = chain_resolve as *const () as usize;
-        regarray[W_RESOLVER] = resolver_addr as u32;
-        regarray[W_RESOLVER + 1] = (resolver_addr >> 32) as u32;
+        put(W_RESOLVER, resolver_addr as u32);
+        put(W_RESOLVER + 1, (resolver_addr >> 32) as u32);
         // Endereço do helper do sync lazy da FPU (slots 16..=17, 64 bits):
         // o prólogo do bloco x87 o lê daqui (`ldr x9, [x0, #64]` +
         // `blr x9`). Mesmo padrão do resolvedor, a cada despacho.
         let fpu_helper_addr = fpu_sync_lazy as *const () as usize;
-        regarray[W_FPU_HELPER] = fpu_helper_addr as u32;
-        regarray[W_FPU_HELPER + 1] = (fpu_helper_addr >> 32) as u32;
+        put(W_FPU_HELPER, fpu_helper_addr as u32);
+        put(W_FPU_HELPER + 1, (fpu_helper_addr >> 32) as u32);
         // `X1` = base da memória do guest; `X2` = ponteiro para o `fs_base`
         // (endereço da base de memória + `fs_base` do guest).
         let fs_ptr = unsafe { mem_base.add(regs.fs_base as usize) };
@@ -2911,13 +2920,13 @@ impl Jit {
                     JIT_ACTIVE = 0;
                     true
                 } else {
-                    f(regarray.as_mut_ptr(), mem_base, fs_ptr);
+                    f(regptr, mem_base, fs_ptr);
                     JIT_ACTIVE = 0;
                     false
                 }
             }
         } else {
-            unsafe { f(regarray.as_mut_ptr(), mem_base, fs_ptr) };
+            unsafe { f(regptr, mem_base, fs_ptr) };
             false
         };
         unsafe {
@@ -2926,7 +2935,7 @@ impl Jit {
         }
         // Sync lazy da FPU: o flag do slot 103 diz se o helper rodou
         // neste despacho (vale no caminho com fault e sem fault).
-        if regarray[W_FPU_SYNCED] != 0 {
+        if slot(W_FPU_SYNCED) != 0 {
             self.fpu_sync_calls.set(self.fpu_sync_calls.get() + 1);
         }
         if let Some(t) = prof_native_t0 {
@@ -2974,14 +2983,15 @@ impl Jit {
             // acumulada dos blocos anteriores, e o prefixo deste bloco vem
             // do valor empacotado. `covered` = soma dos dois. Sem cadeia o
             // slot 14 é 0 no fault, então o resultado é o mesmo de antes.
-            array_to_regs(&regarray, regs, regarray[W_CHAIN_X87] & 2 != 0);
-            if entry_has_x87 || regarray[W_CHAIN_X87] & 1 != 0 || self.chain_has_x87.get() {
+            // SAFETY: contrato de `array_to_regs` (slots escritos).
+            unsafe { array_to_regs(regptr, regs, slot(W_CHAIN_X87) & 2 != 0) };
+            if entry_has_x87 || slot(W_CHAIN_X87) & 1 != 0 || self.chain_has_x87.get() {
                 if let Some(f) = fpu.as_deref_mut() {
-                    array_to_fpu(&regarray, f);
+                    unsafe { array_to_fpu(regptr, f) };
                 }
             }
-            if sets_flags || regarray[10] != 0 {
-                regs.eflags = flags_to_x86(&regarray, regs.eflags);
+            if sets_flags || slot(10) != 0 {
+                regs.eflags = unsafe { flags_to_x86(regptr, regs.eflags) };
             }
             // A cadeia pode ter escrito memória (o flag do slot 20 é
             // gravado pelo epílogo/stub de cada bloco que escreve — cobre
@@ -2989,7 +2999,7 @@ impl Jit {
             // resolvedor). Só vale no caminho sem fault; com fault o
             // `try_run` devolve `bailout` e o verificador não compara.
             self.chain_wrote_mem
-                .set(writes_mem || regarray[W_CHAIN_WROTE_MEM] != 0);
+                .set(writes_mem || slot(W_CHAIN_WROTE_MEM) != 0);
             // (delta,count) pelo PC do fault no registro de sítios (o
             // slot 13 não é mais escrito — fallback defensivo p/ 0).
             let packed = {
@@ -3001,7 +3011,7 @@ impl Jit {
                 let pc = unsafe { FAULT_PC } as usize;
                 match self.fault_sites.binary_search_by(|(addr, _)| addr.cmp(&pc)) {
                     Ok(i) => self.fault_sites[i].1,
-                    Err(0) => regarray[13],
+                    Err(0) => slot(13),
                     Err(i) => self.fault_sites[i - 1].1,
                 }
             };
@@ -3039,21 +3049,22 @@ impl Jit {
         } else {
             None
         };
-        array_to_regs(&regarray, regs, regarray[W_CHAIN_X87] & 2 != 0);
+        // SAFETY: contrato de `array_to_regs` (slots escritos).
+            unsafe { array_to_regs(regptr, regs, slot(W_CHAIN_X87) & 2 != 0) };
         if let Some(t) = regs_t0 {
             let ns = t.elapsed().as_nanos() as u64 * 1024;
             self.prof_regs_sync_ns += ns;
             self.prof_regs_sync_exit_ns += ns;
         }
-        if regarray[W_CHAIN_X87] & 2 != 0 {
+        if slot(W_CHAIN_X87) & 2 != 0 {
             self.sse_touch_calls.set(self.sse_touch_calls.get() + 1);
         }
-        if entry_has_x87 || regarray[W_CHAIN_X87] & 1 != 0 || self.chain_has_x87.get() {
+        if entry_has_x87 || slot(W_CHAIN_X87) & 1 != 0 || self.chain_has_x87.get() {
             if !entry_has_x87 {
                 self.fpu_chain_x87.set(self.fpu_chain_x87.get() + 1);
             }
             if let Some(f) = fpu.as_deref_mut() {
-                array_to_fpu(&regarray, f);
+                unsafe { array_to_fpu(regptr, f) };
             }
         }
         // Converte as flags ARM (NZCV) para o formato x86 (EFLAGS).
@@ -3061,62 +3072,62 @@ impl Jit {
         // ALGUM bloco da cadeia mexeu em flags (o slot 10 só é escrito por
         // flag-setters e começa em 0). Sem isso, um bloco posterior que
         // mexesse em flags teria as flags perdidas.
-        if sets_flags || regarray[10] != 0 {
-            regs.eflags = flags_to_x86(&regarray, regs.eflags);
+        if sets_flags || slot(10) != 0 {
+            regs.eflags = unsafe { flags_to_x86(regptr, regs.eflags) };
         }
         // Flag de escrita da cadeia (slot 20, ver o comentário no caminho
         // de fault): o epílogo/stub de cada bloco que escreve grava 1.
         self.chain_wrote_mem
-            .set(writes_mem || regarray[W_CHAIN_WROTE_MEM] != 0);
+            .set(writes_mem || slot(W_CHAIN_WROTE_MEM) != 0);
         // Instruções x86 **executadas**: o código gerado grava a contagem no
         // slot 14 (`W_COUNT` em `block.rs`) — total no epílogo, parcial num
         // stub de `jcc` tomado (o caminho reto após o salto não executou).
         // `insn_count` (total traduzido) só serve de fallback defensivo.
-        let executed = regarray[14];
+        let executed = slot(14);
         *covered = if executed != 0 { executed } else { insn_count };
         // Contagem dinâmica de acessos (`EMU_MEMCNT`): o código gerado
         // somou o mix empacotado no slot 118 (u64, slots 118..=119) a
         // cada bloco/stub da cadeia; o array é zerado a cada despacho
         // (`regs_to_array`), então o valor é o total deste despacho.
         if self.memcnt {
-            let packed = regarray[W_MEMCNT] as u64 | ((regarray[W_MEMCNT + 1] as u64) << 32);
+            let packed = slot(W_MEMCNT) as u64 | ((slot(W_MEMCNT + 1) as u64) << 32);
             self.memcnt_counts[0] += packed & 0xFFFF;
             self.memcnt_counts[1] += (packed >> 16) & 0xFFFF;
             self.memcnt_counts[2] += (packed >> 32) & 0xFFFF;
             self.memcnt_counts[3] += (packed >> 48) & 0xFFFF;
             // Contadores absolutos (perf3 LABS): totais por tamanho,
             // faixas de `disp` e R4 — ver `block.rs` (`pack_mem_mix_abs*`).
-            let abs = regarray[W_MEMCNT_ABS] as u64
-                | ((regarray[W_MEMCNT_ABS + 1] as u64) << 32);
+            let abs = slot(W_MEMCNT_ABS) as u64
+                | ((slot(W_MEMCNT_ABS + 1) as u64) << 32);
             self.memcnt_abs_counts[0] += abs & 0xFFFF;
             self.memcnt_abs_counts[1] += (abs >> 16) & 0xFFFF;
             self.memcnt_abs_counts[2] += (abs >> 32) & 0xFFFF;
             self.memcnt_abs_counts[3] += (abs >> 48) & 0xFFFF;
-            let rng = regarray[W_MEMCNT_ABS_RNG] as u64
-                | ((regarray[W_MEMCNT_ABS_RNG + 1] as u64) << 32);
+            let rng = slot(W_MEMCNT_ABS_RNG) as u64
+                | ((slot(W_MEMCNT_ABS_RNG + 1) as u64) << 32);
             self.memcnt_rng_counts[0] += rng & 0xFFFF;
             self.memcnt_rng_counts[1] += (rng >> 16) & 0xFFFF;
             self.memcnt_rng_counts[2] += (rng >> 32) & 0xFFFF;
             self.memcnt_rng_counts[3] += (rng >> 48) & 0xFFFF;
-            self.memcnt_r4_count += regarray[W_MEMCNT_ABS_R4] as u64;
+            self.memcnt_r4_count += slot(W_MEMCNT_ABS_R4) as u64;
             // Contadores LNEG/LPOS_NO (perf4 LNEG): FOLD/FAR
             // loads/stores + movzx/movsx — ver `block.rs`
             // (`pack_mem_mix_lneg_fold`/`pack_mem_mix_lneg_far`/
             // `pack_mem_mix_zx`).
-            let lfold = regarray[W_MEMCNT_LNEG_FOLD] as u64
-                | ((regarray[W_MEMCNT_LNEG_FOLD + 1] as u64) << 32);
+            let lfold = slot(W_MEMCNT_LNEG_FOLD) as u64
+                | ((slot(W_MEMCNT_LNEG_FOLD + 1) as u64) << 32);
             self.memcnt_lneg_fold_counts[0] += lfold & 0xFFFF;
             self.memcnt_lneg_fold_counts[1] += (lfold >> 16) & 0xFFFF;
             self.memcnt_lneg_fold_counts[2] += (lfold >> 32) & 0xFFFF;
             self.memcnt_lneg_fold_counts[3] += (lfold >> 48) & 0xFFFF;
-            let lfar = regarray[W_MEMCNT_LNEG_FAR] as u64
-                | ((regarray[W_MEMCNT_LNEG_FAR + 1] as u64) << 32);
+            let lfar = slot(W_MEMCNT_LNEG_FAR) as u64
+                | ((slot(W_MEMCNT_LNEG_FAR + 1) as u64) << 32);
             self.memcnt_lneg_far_counts[0] += lfar & 0xFFFF;
             self.memcnt_lneg_far_counts[1] += (lfar >> 16) & 0xFFFF;
             self.memcnt_lneg_far_counts[2] += (lfar >> 32) & 0xFFFF;
             self.memcnt_lneg_far_counts[3] += (lfar >> 48) & 0xFFFF;
-            let zx = regarray[W_MEMCNT_ZX] as u64
-                | ((regarray[W_MEMCNT_ZX + 1] as u64) << 32);
+            let zx = slot(W_MEMCNT_ZX) as u64
+                | ((slot(W_MEMCNT_ZX + 1) as u64) << 32);
             self.memcnt_zx_counts[0] += zx & 0xFFFF;
             self.memcnt_zx_counts[1] += (zx >> 16) & 0xFFFF;
             self.memcnt_zx_counts[2] += (zx >> 32) & 0xFFFF;
@@ -3554,67 +3565,75 @@ impl Drop for Jit {
 ///   zerados aqui pelo mesmo motivo (os `[memcnt4]`/`[memcnt5]`/
 ///   `[memcnt6]` viriam errados).
 ///
-/// Como o array é `MaybeUninit`, um slot esquecido aqui leria o valor
+/// Como o array é `MaybeUninit<[u32; REGARRAY_LEN]>` de ponta a ponta
+/// (sem `assume_init`), um slot esquecido aqui leria o valor
 /// obsoleto do despacho anterior (o mesmo quadro de pilha é reutilizado)
 /// — é por isso que a lista acima é exaustiva e qualquer slot novo que
 /// o código gerado leia sem escrever antes PRECISA entrar nela (o
 /// `EMU_JIT_VERIFY` + os testes diferenciais são a rede de segurança).
-fn regs_to_array(regs: &Registers) -> [u32; REGARRAY_LEN] {
-    // SAFETY: `u32` não tem bit pattern inválido; cada slot é escrito
-    // abaixo ou coberto pela auditoria acima antes de qualquer leitura.
-    // O allow é deliberado (hot path de despacho; zerar 132 slots por
-    // despacho é custo medível no celular) — a auditoria de slots
-    // acima é o contrato, vigiado por EMU_JIT_VERIFY + diferenciais.
-    #[allow(clippy::uninit_assumed_init)]
-    let mut a: [u32; REGARRAY_LEN] = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
+fn regs_to_array(regs: &Registers) -> core::mem::MaybeUninit<[u32; REGARRAY_LEN]> {
+    // O array viaja como `MaybeUninit` até o fim do despacho: nenhum
+    // `assume_init` (que afirmaria os 132 slots inicializados — falso,
+    // e o rustc emite `invalid_value`/UB por isso). Cada leitura
+    // posterior é de um slot específico, escrito aqui, pelo
+    // `run_block`, pelo código gerado ou pelo helper de sync da FPU,
+    // conforme a auditoria acima; os slots nunca escritos nunca são
+    // lidos. Zerar os 132 slots por despacho é custo medível no
+    // celular, por isso o zero seletivo.
+    let mut a = core::mem::MaybeUninit::<[u32; REGARRAY_LEN]>::uninit();
+    let base = a.as_mut_ptr().cast::<u32>();
+    // SAFETY: `base` aponta para os REGARRAY_LEN slots do array acima;
+    // todos os índices escritos estão dentro dele (constantes W_* e
+    // literais auditados).
+    let put = |i: usize, v: u32| unsafe { base.add(i).write(v) };
     // Os 23 slots que precisam começar em 0 (o LLVM os empacota em
     // ~7 insns: STP p/ (13,14) e (45,46), STR p/ 10/20/47/98/103, STR XZR
     // p/ 118..=119 — mais os 6 dos contadores absolutos, perf3 LABS,
     // e os 6 dos contadores LNEG/LPOS_NO, perf4 LNEG,
     // que o epílogo/stub também lê antes de escrever).
-    a[W_KIND] = 0;
-    a[W_FAULT_INFO] = 0;
-    a[W_COUNT] = 0;
-    a[W_CHAIN_WROTE_MEM] = 0;
-    a[W_DYN_EXIT] = 0;
-    a[W_SAVED_MARK] = 0;
-    a[W_CHAIN_X87] = 0;
-    a[W_XMM_SYNCED] = 0;
-    a[W_FPU_SYNCED] = 0;
-    a[W_MEMCNT] = 0;
-    a[W_MEMCNT + 1] = 0;
-    a[W_MEMCNT_ABS] = 0;
-    a[W_MEMCNT_ABS + 1] = 0;
-    a[W_MEMCNT_ABS_RNG] = 0;
-    a[W_MEMCNT_ABS_RNG + 1] = 0;
-    a[W_MEMCNT_ABS_R4] = 0;
-    a[W_MEMCNT_ABS_R4 + 1] = 0;
-    a[W_MEMCNT_LNEG_FOLD] = 0;
-    a[W_MEMCNT_LNEG_FOLD + 1] = 0;
-    a[W_MEMCNT_LNEG_FAR] = 0;
-    a[W_MEMCNT_LNEG_FAR + 1] = 0;
-    a[W_MEMCNT_ZX] = 0;
-    a[W_MEMCNT_ZX + 1] = 0;
-    a[0] = regs.eax;
-    a[1] = regs.ecx;
-    a[2] = regs.edx;
-    a[3] = regs.ebx;
-    a[4] = regs.esp;
-    a[5] = regs.ebp;
-    a[6] = regs.esi;
-    a[7] = regs.edi;
-    a[8] = regs.eip;
-    a[9] = regs.eflags;
+    put(W_KIND, 0);
+    put(W_FAULT_INFO, 0);
+    put(W_COUNT, 0);
+    put(W_CHAIN_WROTE_MEM, 0);
+    put(W_DYN_EXIT, 0);
+    put(W_SAVED_MARK, 0);
+    put(W_CHAIN_X87, 0);
+    put(W_XMM_SYNCED, 0);
+    put(W_FPU_SYNCED, 0);
+    put(W_MEMCNT, 0);
+    put(W_MEMCNT + 1, 0);
+    put(W_MEMCNT_ABS, 0);
+    put(W_MEMCNT_ABS + 1, 0);
+    put(W_MEMCNT_ABS_RNG, 0);
+    put(W_MEMCNT_ABS_RNG + 1, 0);
+    put(W_MEMCNT_ABS_R4, 0);
+    put(W_MEMCNT_ABS_R4 + 1, 0);
+    put(W_MEMCNT_LNEG_FOLD, 0);
+    put(W_MEMCNT_LNEG_FOLD + 1, 0);
+    put(W_MEMCNT_LNEG_FAR, 0);
+    put(W_MEMCNT_LNEG_FAR + 1, 0);
+    put(W_MEMCNT_ZX, 0);
+    put(W_MEMCNT_ZX + 1, 0);
+    put(0, regs.eax);
+    put(1, regs.ecx);
+    put(2, regs.edx);
+    put(3, regs.ebx);
+    put(4, regs.esp);
+    put(5, regs.ebp);
+    put(6, regs.esi);
+    put(7, regs.edi);
+    put(8, regs.eip);
+    put(9, regs.eflags);
     // XMM/MMX: NÃO copiados aqui (sync lazy no prólogo do bloco SSE via
     // ponteiros de staging gravados pelo run_block). MXCSR segue sempre.
-    a[W_MXCSR] = regs.mxcsr;
+    put(W_MXCSR, regs.mxcsr);
     // Endereços libm das transcendentais x87 (constantes do processo;
     // 14 stores por despacho são desprezíveis). Ver `W_LIBM_*`.
     let libm = libm_addrs();
     for (i, addr) in libm.iter().enumerate() {
-        let base = W_LIBM_SIN + 2 * i;
-        a[base] = *addr as u32;
-        a[base + 1] = (*addr >> 32) as u32;
+        let slot = W_LIBM_SIN + 2 * i;
+        put(slot, *addr as u32);
+        put(slot + 1, (*addr >> 32) as u32);
     }
     a
 }
@@ -3638,17 +3657,23 @@ fn libm_addrs() -> [u64; 7] {
 }
 
 /// Devolve o array para os registradores x86.
-fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers, copy_xmm: bool) {
-    regs.eax = a[0];
-    regs.ecx = a[1];
-    regs.edx = a[2];
-    regs.ebx = a[3];
-    regs.esp = a[4];
-    regs.ebp = a[5];
-    regs.esi = a[6];
-    regs.edi = a[7];
-    regs.eip = a[8];
-    regs.eflags = a[9];
+/// # Safety
+/// `a` aponta para o array do despacho (`MaybeUninit`, ver
+/// `regs_to_array`); só slots escritos são lidos: 0..=9 sempre, e
+/// XMM/MM/MXCSR apenas com `copy_xmm` (o prólogo SSE os carregou).
+unsafe fn array_to_regs(a: *const u32, regs: &mut Registers, copy_xmm: bool) {
+    // SAFETY: ver contrato acima.
+    let a = |i: usize| unsafe { a.add(i).read() };
+    regs.eax = a(0);
+    regs.ecx = a(1);
+    regs.edx = a(2);
+    regs.ebx = a(3);
+    regs.esp = a(4);
+    regs.ebp = a(5);
+    regs.esi = a(6);
+    regs.edi = a(7);
+    regs.eip = a(8);
+    regs.eflags = a(9);
     // XMM/MMX/MXCSR: só copia de volta se algum bloco da cadeia executou
     // SSE (bit 1 do slot 47) — sem SSE os slots são idênticos aos de
     // entrada e pular a cópia é inócuo. A cópia de IDA continua sempre.
@@ -3657,11 +3682,11 @@ fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers, copy_xmm: bool) 
     }
     for i in 0..8usize {
         for j in 0..4usize {
-            regs.xmm[i][j] = a[W_XMM_REGS + 4 * i + j];
+            regs.xmm[i][j] = a(W_XMM_REGS + 4 * i + j);
         }
-        regs.mm[i] = (a[W_MM_REGS + 2 * i] as u64) | ((a[W_MM_REGS + 2 * i + 1] as u64) << 32);
+        regs.mm[i] = (a(W_MM_REGS + 2 * i) as u64) | ((a(W_MM_REGS + 2 * i + 1) as u64) << 32);
     }
-    regs.mxcsr = a[W_MXCSR];
+    regs.mxcsr = a(W_MXCSR);
 }
 
 /// Copia o estado da FPU (`Interpreter.fpu`) para os slots 22..=44 do array.
@@ -3675,25 +3700,29 @@ fn array_to_regs(a: &[u32; REGARRAY_LEN], regs: &mut Registers, copy_xmm: bool) 
 /// com offsets constantes). Um registrador vazio sempre vale 0.0 no
 /// interpretador (`pop`/`free` zeram), então o round-trip preserva o
 /// invariante.
-fn fpu_to_array(fpu: &emu_cpu::x87::Fpu, a: &mut [u32; REGARRAY_LEN]) {
+/// # Safety
+/// `a` aponta para o array do despacho; escreve só os slots 22..=44.
+unsafe fn fpu_to_array(fpu: &emu_cpu::x87::Fpu, a: *mut u32) {
+    // SAFETY: ver contrato acima.
+    let put = |i: usize, v: u32| unsafe { a.add(i).write(v) };
     let regs = fpu.regs_phys();
     let tags = fpu.tags_phys();
     let mut tagbits = 0u32;
     for p in 0..8usize {
         let bits = regs[p].to_bits();
-        a[W_FPU_REGS + 2 * p] = bits as u32;
-        a[W_FPU_REGS + 2 * p + 1] = (bits >> 32) as u32;
+        put(W_FPU_REGS + 2 * p, bits as u32);
+        put(W_FPU_REGS + 2 * p + 1, (bits >> 32) as u32);
         if tags[p] {
             tagbits |= 1 << p;
         }
     }
-    a[W_FPU_TOP] = fpu.top as u32;
-    a[W_FPU_TAGS] = tagbits;
-    a[W_FPU_CONTROL] = fpu.control as u32;
-    a[W_FPU_STATUS] = fpu.status as u32;
-    a[W_FPU_DATA_PTR] = fpu.data_ptr;
-    a[W_FPU_IP] = fpu.ip;
-    a[W_FPU_OPCODE] = fpu.opcode as u32;
+    put(W_FPU_TOP, fpu.top as u32);
+    put(W_FPU_TAGS, tagbits);
+    put(W_FPU_CONTROL, fpu.control as u32);
+    put(W_FPU_STATUS, fpu.status as u32);
+    put(W_FPU_DATA_PTR, fpu.data_ptr);
+    put(W_FPU_IP, fpu.ip);
+    put(W_FPU_OPCODE, fpu.opcode as u32);
 }
 
 /// Devolve os slots 22..=44 do array para o estado da FPU.
@@ -3702,22 +3731,28 @@ fn fpu_to_array(fpu: &emu_cpu::x87::Fpu, a: &mut [u32; REGARRAY_LEN]) {
 /// escrito via `set_st`/`free` com o índice lógico `i = (p - top) mod 8`
 /// (o `free` zera o valor, como no interpretador — um registrador vazio
 /// sempre vale 0.0).
-fn array_to_fpu(a: &[u32; REGARRAY_LEN], fpu: &mut emu_cpu::x87::Fpu) {
-    fpu.top = (a[W_FPU_TOP] & 7) as u8;
+/// # Safety
+/// `a` aponta para o array do despacho; os slots 22..=44 foram escritos
+/// pelo `fpu_to_array` (sync lazy) e/ou pelo código gerado x87 — só é
+/// chamado quando o despacho tocou x87.
+unsafe fn array_to_fpu(a: *const u32, fpu: &mut emu_cpu::x87::Fpu) {
+    // SAFETY: ver contrato acima.
+    let a = |i: usize| unsafe { a.add(i).read() };
+    fpu.top = (a(W_FPU_TOP) & 7) as u8;
     for p in 0..8usize {
         let i = (p + 8 - fpu.top as usize) & 7;
-        let bits = (a[W_FPU_REGS + 2 * p] as u64) | ((a[W_FPU_REGS + 2 * p + 1] as u64) << 32);
-        if (a[W_FPU_TAGS] >> p) & 1 != 0 {
+        let bits = (a(W_FPU_REGS + 2 * p) as u64) | ((a(W_FPU_REGS + 2 * p + 1) as u64) << 32);
+        if (a(W_FPU_TAGS) >> p) & 1 != 0 {
             fpu.free(i as u8);
         } else {
             fpu.set_st(i as u8, f64::from_bits(bits));
         }
     }
-    fpu.control = a[W_FPU_CONTROL] as u16;
-    fpu.status = a[W_FPU_STATUS] as u16;
-    fpu.data_ptr = a[W_FPU_DATA_PTR];
-    fpu.ip = a[W_FPU_IP];
-    fpu.opcode = a[W_FPU_OPCODE] as u16;
+    fpu.control = a(W_FPU_CONTROL) as u16;
+    fpu.status = a(W_FPU_STATUS) as u16;
+    fpu.data_ptr = a(W_FPU_DATA_PTR);
+    fpu.ip = a(W_FPU_IP);
+    fpu.opcode = a(W_FPU_OPCODE) as u16;
 }
 
 /// Calcula as flags x86 a partir do que o bloco devolveu, usando **as mesmas
@@ -3727,18 +3762,24 @@ fn array_to_fpu(a: &[u32; REGARRAY_LEN], fpu: &mut emu_cpu::x87::Fpu) {
 ///   4 inc, 5 dec.
 /// * `a[11]` = operando `a`; `a[12]` = operando `b`; `a[15]` = resultado cru.
 #[cfg(target_arch = "aarch64")]
-fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
+/// # Safety
+/// `a` aponta para o array do despacho; lê o slot 10 (zerado na
+/// entrada) e, quando ele é != 0, os metadados que o último
+/// flag-setter escreveu integralmente (auditoria em `regs_to_array`).
+unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
+    // SAFETY: ver contrato acima.
+    let a = |i: usize| unsafe { a.add(i).read() };
     use emu_api::cpu::EFlags;
     use emu_cpu::flags::{set_add_sub_flags, set_imul_flags, set_logic_flags, set_shift_flags};
     let mut f = old_flags;
-    let kind = a[10];
-    let aa = a[11];
-    let bb = a[12];
-    let r = a[15];
+    let kind = a(10);
+    let aa = a(11);
+    let bb = a(12);
+    let r = a(15);
     // Tamanho do operando do último flag-setter (slot 21, escrito junto
     // com o `W_KIND`); 0 ou outro valor = 4 (o comportamento antigo).
-    let size = match a[W_FLAG_SIZE] {
-        1 | 2 => a[W_FLAG_SIZE] as u8,
+    let size = match a(W_FLAG_SIZE) {
+        1 | 2 => a(W_FLAG_SIZE) as u8,
         _ => 4,
     };
     match kind {
@@ -3806,7 +3847,7 @@ fn flags_to_x86(a: &[u32; REGARRAY_LEN], old_flags: u32) -> u32 {
             };
             let sign: u64 = 1u64 << (size * 8 - 1);
             let a_m = aa as u64 & mask;
-            let b_full = (bb as u64 & mask) + (a[W_CF_IN] as u64 & 1);
+            let b_full = (bb as u64 & mask) + (a(W_CF_IN) as u64 & 1);
             let r_m = r as u64 & mask;
             let cf = if is_adc {
                 a_m + b_full > mask
