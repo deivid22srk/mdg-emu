@@ -2,8 +2,10 @@
 //!
 //! Subconjunto honesto: parser/validador de tokens D3D8 e tradução
 //! para SPIR-V de `mov/add/sub/mul/mad/dp3/dp4/min/max/slt/sge/rcp/
-//! rsq/exp/log/lit/dst/frc/abs` (VS) e `tex/texcoord/texkill/mov/add/
-//! mul/mad/cmp/cnd` + modificadores de fonte/destino (PS). Fora do
+//! rsq/exp/log/lit/dst/frc/abs/lrp/m4x4/m4x3/m3x4/m3x3/m3x2` (VS;
+//! `m*x*` exige a matriz em registradores `cN` consecutivos, como no
+//! D3D8) e `tex/texcoord/texkill/mov/add/mul/mad/cmp/cnd/lrp` +
+//! modificadores de fonte/destino (PS). Fora do
 //! subconjunto: `Err(Unsupported)` — o backend cai p/ FFP com log
 //! (nunca crasha o jogo). A execução GPU do par VS/PS traduzido ainda
 //! não está ligada ao pipeline (parcial declarado em
@@ -354,8 +356,8 @@ mod spv {
     pub const F_MUL: u32 = 133;
     pub const F_DIV: u32 = 136;
     pub const DOT: u32 = 148;
-    pub const F_ORD_LESS_THAN: u32 = 180;
-    pub const F_ORD_GREATER_THAN_EQUAL: u32 = 185;
+    pub const F_ORD_LESS_THAN: u32 = 184;
+    pub const F_ORD_GREATER_THAN_EQUAL: u32 = 190;
     pub const SELECT: u32 = 169;
     pub const KILL: u32 = 252;
     pub const RETURN: u32 = 253;
@@ -873,15 +875,19 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
                 ctx.bin(spv::F_ADD, m, src_values[2])
             }
             op::DP3 | op::DP4 => {
-                // Dot via componentes (vec4 completo; dp3 zera w das fontes).
-                let a = if ins.opcode == op::DP3 {
-                    ctx.shuffle(src_values[0], [0, 1, 2, 2])
+                // dp3 ignora w das duas fontes: mascara w=0 antes do
+                // dot vec4 (antes o w vazava p/ o resultado).
+                let (a, c) = if ins.opcode == op::DP3 {
+                    let mask = ctx.const_vec([1.0, 1.0, 1.0, 0.0]);
+                    (
+                        ctx.bin(spv::F_MUL, src_values[0], mask),
+                        ctx.bin(spv::F_MUL, src_values[1], mask),
+                    )
                 } else {
-                    src_values[0]
+                    (src_values[0], src_values[1])
                 };
-                let _ = a;
                 let id = ctx.b.id();
-                ctx.emit(spv::DOT, &[float_ty, id, src_values[0], src_values[1]]);
+                ctx.emit(spv::DOT, &[float_ty, id, a, c]);
                 let vid = ctx.b.id();
                 ctx.emit(spv::COMPOSITE_CONSTRUCT, &[vec4_ty, vid, id, id, id, id]);
                 vid
@@ -990,6 +996,57 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
                 ctx.emit(
                     spv::SELECT,
                     &[vec4_ty, id, cond, src_values[1], src_values[2]],
+                );
+                id
+            }
+            op::M4X4 | op::M4X3 | op::M3X4 | op::M3X3 | op::M3X2 => {
+                // m4x4 dest, src, cN: dest[i] = dot(src, c[N+i]) p/
+                // i em 0..linhas; m3x* usa só xyz (dp3), m*x3/m*x2
+                // escrevem 3/2 componentes (o resto fica 0 e a máscara
+                // do destino decide). A matriz vive em cN..cN+linhas-1
+                // (exigência do D3D8); fora disso, Unsupported nomeado.
+                let (rows, cols) = match ins.opcode {
+                    op::M4X4 => (4usize, 4usize),
+                    op::M4X3 => (3, 4),
+                    op::M3X4 => (4, 3),
+                    op::M3X3 => (3, 3),
+                    _ => (2, 3),
+                };
+                let mat_src = ins.srcs.get(1).ok_or(ShaderError::Truncated)?;
+                if mat_src.ty != reg::CONST || mat_src.swizzle != [0, 1, 2, 3] {
+                    return Err(ShaderError::Unsupported(
+                        "m4x4/m4x3/m3x4/m3x3/m3x2 com matriz fora de cN (swizzle != identidade)"
+                            .into(),
+                    ));
+                }
+                let mask = if cols == 3 {
+                    Some(ctx.const_vec([1.0, 1.0, 1.0, 0.0]))
+                } else {
+                    None
+                };
+                let src = match mask {
+                    Some(m) => ctx.bin(spv::F_MUL, src_values[0], m),
+                    None => src_values[0],
+                };
+                let mut comps = [zero; 4];
+                for (i, comp) in comps.iter_mut().enumerate().take(rows) {
+                    let row_values = consts
+                        .get(&(mat_src.num + i as u32))
+                        .copied()
+                        .unwrap_or([0.0; 4]);
+                    let row = ctx.const_vec(row_values);
+                    let row = match mask {
+                        Some(m) => ctx.bin(spv::F_MUL, row, m),
+                        None => row,
+                    };
+                    let id = ctx.b.id();
+                    ctx.emit(spv::DOT, &[float_ty, id, src, row]);
+                    *comp = id;
+                }
+                let id = ctx.b.id();
+                ctx.emit(
+                    spv::COMPOSITE_CONSTRUCT,
+                    &[vec4_ty, id, comps[0], comps[1], comps[2], comps[3]],
                 );
                 id
             }
@@ -1129,10 +1186,40 @@ pub fn validate_spirv(words: &[u32]) -> Result<()> {
     }
     let bound = words[3];
     let mut i = 5;
+    let mut in_function = false;
     while i < words.len() {
         let wc = (words[i] >> 16) as usize;
+        let opcode = words[i] & 0xffff;
         if wc == 0 || i + wc > words.len() {
             return Err(ShaderError::Unsupported("instrução SPIR-V truncada".into()));
+        }
+        // Tipos/constantes são de escopo de módulo: após o OpFunction
+        // o módulo é inválido (mesma regra do chain_fs, rodada 2).
+        if in_function
+            && matches!(
+                opcode,
+                spv::TYPE_VOID
+                    | spv::TYPE_BOOL
+                    | spv::TYPE_FLOAT
+                    | spv::TYPE_VECTOR
+                    | spv::TYPE_IMAGE
+                    | spv::TYPE_SAMPLER
+                    | spv::TYPE_SAMPLED_IMAGE
+                    | spv::TYPE_POINTER
+                    | spv::TYPE_FUNCTION
+                    | spv::CONSTANT
+                    | spv::CONSTANT_COMPOSITE
+            )
+        {
+            return Err(ShaderError::Unsupported(format!(
+                "declaração de módulo (opcode {opcode}) após OpFunction"
+            )));
+        }
+        if opcode == spv::FUNCTION {
+            in_function = true;
+        }
+        if opcode == spv::FUNCTION_END {
+            in_function = false;
         }
         i += wc;
     }
@@ -1233,6 +1320,61 @@ mod tests {
         let program = parse(&tokens).unwrap();
         let words = translate(&program, &[]).unwrap();
         validate_spirv(&words).unwrap();
+    }
+
+    #[test]
+    fn vs_m4x4_m3x3_lrp() {
+        // vs.1.1: m4x4 oPos, v0, c0 ; m3x3 r0.xyz, v1, c4 ;
+        // lrp oD0, c8, r0, c9 ; end
+        let tokens = [
+            0xfffe_0101,
+            op::M4X4,
+            dest(reg::RASTOUT, 0),
+            src(reg::INPUT, 0),
+            src(reg::CONST, 0),
+            op::M3X3,
+            dest(reg::TEMP, 0),
+            src(reg::INPUT, 1),
+            src(reg::CONST, 4),
+            op::LRP,
+            dest(reg::ATTROUT, 0),
+            src(reg::CONST, 8),
+            src(reg::TEMP, 0),
+            src(reg::CONST, 9),
+            0x0000_ffff,
+        ];
+        let program = parse(&tokens).unwrap();
+        let consts: Vec<(u32, [f32; 4])> = (0..10)
+            .map(|i| {
+                let mut v = [0.0; 4];
+                v[(i % 4) as usize] = 1.0;
+                (i, v)
+            })
+            .collect();
+        let words = translate(&program, &consts).unwrap();
+        validate_spirv(&words).unwrap();
+        // 4 dots do m4x4 + 3 do m3x3 (conta instruções, não operandos).
+        let mut dots = 0;
+        let mut i = 5;
+        while i < words.len() {
+            let wc = (words[i] >> 16) as usize;
+            if words[i] & 0xffff == spv::DOT {
+                dots += 1;
+            }
+            i += wc;
+        }
+        assert_eq!(dots, 7, "m4x4 (4) + m3x3 (3) dots");
+        // Matriz fora de cN é Unsupported nomeado, não silêncio.
+        let bad = [
+            0xfffe_0101,
+            op::M4X4,
+            dest(reg::RASTOUT, 0),
+            src(reg::INPUT, 0),
+            src(reg::TEMP, 0),
+            0x0000_ffff,
+        ];
+        let err = translate(&parse(&bad).unwrap(), &[]).unwrap_err();
+        assert!(format!("{err}").contains("m4x4"), "erro: {err}");
     }
 
     #[test]

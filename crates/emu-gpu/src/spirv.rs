@@ -95,6 +95,7 @@ mod storage {
     pub const UNIFORM: u32 = 2;
     pub const OUTPUT: u32 = 3;
     pub const PUSH_CONSTANT: u32 = 9;
+    pub const FUNCTION: u32 = 7;
 }
 
 /// Decorations.
@@ -466,6 +467,10 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     b.instr(op::CONSTANT, &[float, f1, 1.0f32.to_bits()]);
     let f05 = b.id();
     b.instr(op::CONSTANT, &[float, f05, 0.5f32.to_bits()]);
+    let f2 = b.id();
+    b.instr(op::CONSTANT, &[float, f2, 2.0f32.to_bits()]);
+    let f4 = b.id();
+    b.instr(op::CONSTANT, &[float, f4, 4.0f32.to_bits()]);
     let i0 = b.id();
     b.instr(op::CONSTANT, &[int, i0, 0]);
     let i1 = b.id();
@@ -1417,6 +1422,11 @@ struct ChainCtx {
     f0: u32,
     f1: u32,
     f05: u32,
+    /// 2.0/4.0 em escopo de módulo (MODULATE2X/4X, ADDSIGNED2X,
+    /// DOT3): `OpConstant` dentro da função é SPIR-V inválido — o
+    /// driver rejeita o pipeline (rodada 2 da Fase 3).
+    f2: u32,
+    f4: u32,
     zero4: u32,
     one4: u32,
     half4: u32,
@@ -1530,16 +1540,12 @@ impl ChainCtx {
             5 => {
                 // MODULATE2X
                 let m = self.mul(b, a1, a2);
-                let two = b.id();
-                b.instr(op::CONSTANT, &[self.float, two, 2.0f32.to_bits()]);
-                self.scale(b, m, two)
+                self.scale(b, m, self.f2)
             }
             6 => {
                 // MODULATE4X
                 let m = self.mul(b, a1, a2);
-                let four = b.id();
-                b.instr(op::CONSTANT, &[self.float, four, 4.0f32.to_bits()]);
-                self.scale(b, m, four)
+                self.scale(b, m, self.f4)
             }
             7 => self.add(b, a1, a2), // ADD
             8 => {
@@ -1551,9 +1557,7 @@ impl ChainCtx {
                 // ADDSIGNED2X: (a1 + a2 − 0.5) × 2
                 let s = self.add(b, a1, a2);
                 let d = self.sub(b, s, self.half4);
-                let two = b.id();
-                b.instr(op::CONSTANT, &[self.float, two, 2.0f32.to_bits()]);
-                self.scale(b, d, two)
+                self.scale(b, d, self.f2)
             }
             10 => self.sub(b, a1, a2), // SUBTRACT
             11 => {
@@ -1630,10 +1634,8 @@ impl ChainCtx {
                 b.instr(op::VECTOR_SHUFFLE, &[self.vec3, y3, y, y, 0, 1, 2]);
                 let d = b.id();
                 b.instr(op::DOT, &[self.float, d, x3, y3]);
-                let four = b.id();
-                b.instr(op::CONSTANT, &[self.float, four, 4.0f32.to_bits()]);
                 let s = b.id();
-                b.instr(op::F_MUL, &[self.float, s, d, four]);
+                b.instr(op::F_MUL, &[self.float, s, d, self.f4]);
                 let r = b.id();
                 b.instr(op::COMPOSITE_CONSTRUCT, &[self.vec4, r, s, s, s, s]);
                 r
@@ -1779,6 +1781,10 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
     b.instr(op::CONSTANT, &[float, f1, 1.0f32.to_bits()]);
     let f05 = b.id();
     b.instr(op::CONSTANT, &[float, f05, 0.5f32.to_bits()]);
+    let f2 = b.id();
+    b.instr(op::CONSTANT, &[float, f2, 2.0f32.to_bits()]);
+    let f4 = b.id();
+    b.instr(op::CONSTANT, &[float, f4, 4.0f32.to_bits()]);
     let zero4 = b.id();
     b.instr(op::CONSTANT_COMPOSITE, &[vec4, zero4, f0, f0, f0, f0]);
     let one4 = b.id();
@@ -1835,6 +1841,8 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
         f0,
         f1,
         f05,
+        f2,
+        f4,
         zero4,
         one4,
         half4,
@@ -2054,6 +2062,7 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
     let mut entry_interfaces: Vec<u32> = Vec::new();
     let mut i = 5;
     let mut saw_entry_point = false;
+    let mut in_function = false;
     while i < words.len() {
         let word = words[i];
         let wc = (word >> 16) as usize;
@@ -2084,6 +2093,47 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
         if opcode == op::VARIABLE && wc >= 4 {
             // OpVariable: [tipo, id, storage class, (inicializador)].
             vars.push((words[i + 2], words[i + 3]));
+            // Variável global depois do OpFunction também é inválida
+            // (só storage Function pode nascer dentro da função).
+            if in_function && words[i + 3] != storage::FUNCTION {
+                return Err(format!(
+                    "OpVariable global (storage {}) após OpFunction na palavra {i}",
+                    words[i + 3]
+                ));
+            }
+        }
+        // Declarações de escopo de módulo (tipos/constantes) depois do
+        // OpFunction são SPIR-V inválido — foi o defeito do chain_fs
+        // com MODULATE2X/4X/ADDSIGNED2X/DOT3 (rodada 2 da Fase 3): o
+        // `eval_op` emitia OpConstant dentro da função e o driver
+        // rejeitaria o pipeline fora do llvmpipe.
+        if in_function
+            && matches!(
+                opcode,
+                op::TYPE_VOID
+                    | op::TYPE_BOOL
+                    | op::TYPE_INT
+                    | op::TYPE_FLOAT
+                    | op::TYPE_VECTOR
+                    | op::TYPE_MATRIX
+                    | op::TYPE_IMAGE
+                    | op::TYPE_SAMPLED_IMAGE
+                    | op::TYPE_STRUCT
+                    | op::TYPE_POINTER
+                    | op::TYPE_FUNCTION
+                    | op::CONSTANT
+                    | op::CONSTANT_COMPOSITE
+            )
+        {
+            return Err(format!(
+                "declaração de módulo (opcode {opcode}) após OpFunction na palavra {i}"
+            ));
+        }
+        if opcode == op::FUNCTION {
+            in_function = true;
+        }
+        if opcode == op::FUNCTION_END {
+            in_function = false;
         }
         // Ids de resultado das instruções de definição ficam no operando 1
         // (tipos/constantes/variáveis/funções); todos devem estar abaixo
@@ -2306,6 +2356,107 @@ mod tests {
         // PointSize decorado no VS ex.
         let vs = passthrough_vs_ex(2, 0, false, true);
         assert!(vs.windows(3).any(|w| w[2] == built_in::POINT_SIZE));
+    }
+
+    #[test]
+    fn fs_cadeia_todas_as_ops_sem_constante_na_funcao() {
+        // Varredura rodada 2: toda D3DTOP (1..=26) como COLOROP e
+        // ALPHAOP, com args variados (incl. ARG0/TEMP/TFACTOR/
+        // specular/complement/alpha-replicate) — nenhum módulo pode
+        // ter OpConstant/OpType após o OpFunction (validate_module
+        // rejeita; MODULATE2X/4X, ADDSIGNED2X e DOT3 emitiam).
+        for color_op in 1..=26u8 {
+            for alpha_op in [1u8, 4, 5, 6, 9, 24, 25, 26] {
+                let spec = FsSpec {
+                    stages: vec![
+                        FsStage {
+                            dim: 1,
+                            color_op,
+                            color_arg1: 2,
+                            color_arg2: 0,
+                            color_arg0: 3,
+                            alpha_op,
+                            alpha_arg1: 2,
+                            alpha_arg2: 1,
+                            alpha_arg0: 4,
+                            result_arg: 5,
+                        },
+                        FsStage {
+                            dim: 1,
+                            color_op: 26,
+                            color_arg1: 2 | 0x10,
+                            color_arg2: 5,
+                            color_arg0: 0 | 0x20,
+                            alpha_op: 25,
+                            alpha_arg1: 1,
+                            alpha_arg2: 3,
+                            alpha_arg0: 2,
+                            result_arg: 1,
+                        },
+                    ],
+                    atest_func: 7,
+                    atest_ref: 128,
+                    tfactor: 0x80ff_8040,
+                    point_sprite: false,
+                    specular: true,
+                    extra_uvs: 1,
+                    uv0_dim: 2,
+                };
+                validate_module(&chain_fs(&spec))
+                    .unwrap_or_else(|e| panic!("color_op={color_op} alpha_op={alpha_op}: {e}"));
+            }
+        }
+        // Dims 3D/cube + point sprite + sem specular.
+        for dim in [0u32, 1, 2, 3] {
+            let spec = FsSpec {
+                stages: vec![FsStage {
+                    dim,
+                    color_op: 24,
+                    color_arg1: 2,
+                    color_arg2: 0,
+                    color_arg0: 1,
+                    alpha_op: 6,
+                    alpha_arg1: 2,
+                    alpha_arg2: 1,
+                    alpha_arg0: 1,
+                    result_arg: 1,
+                }],
+                atest_func: 0,
+                atest_ref: 0,
+                tfactor: 0,
+                point_sprite: dim == 1,
+                specular: false,
+                extra_uvs: 0,
+                uv0_dim: if dim >= 2 { 3 } else { 2 },
+            };
+            validate_module(&chain_fs(&spec)).unwrap();
+        }
+    }
+
+    #[test]
+    fn validate_module_rejeita_constante_na_funcao() {
+        // Módulo mínimo com OpConstant depois do OpFunction (o defeito
+        // original do chain_fs) tem de ser rejeitado estruturalmente.
+        let mut words = diffuse_fs();
+        // Insere uma OpConstant (wc=4) logo antes do OpReturn final:
+        // acha o OpFunction e injeta depois do OpLabel seguinte.
+        let mut i = 5;
+        let mut inject_at = None;
+        while i < words.len() {
+            let wc = (words[i] >> 16) as usize;
+            let opcode = (words[i] & 0xffff) as u16;
+            if opcode == op::LABEL {
+                inject_at = Some(i + wc);
+                break;
+            }
+            i += wc;
+        }
+        let at = inject_at.expect("diffuse_fs tem label");
+        // float id: qualquer id < bound serve p/ a checagem estrutural.
+        let bad: [u32; 4] = [(4 << 16) | op::CONSTANT as u32, 2, 3, 0];
+        words.splice(at..at, bad);
+        let err = validate_module(&words).expect_err("OpConstant na função deve ser rejeitado");
+        assert!(err.contains("após OpFunction"), "erro inesperado: {err}");
     }
 
     #[test]
