@@ -1331,9 +1331,9 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeStop(_env: JNIEnv, _th
 /// segurada ao pausar não fica presa durante/sem o pause, e um release
 /// que chegue depois (com o portão de controles fechado no Kotlin) não
 /// precisa atravessar um estado já limpo.
-/// Logcat direto do Rust: tag `emu-di`, nível INFO. Sem isso nada do
-/// emulador aparece no `adb logcat` — o teste do usuário no aparelho
-/// não produzia evidência nenhuma (rodada 3).
+// Logcat direto do Rust: tag `emu-di`, nível INFO. Sem isso nada do
+// emulador aparece no `adb logcat` — o teste do usuário no aparelho
+// não produzia evidência nenhuma (rodada 3).
 #[link(name = "log")]
 extern "C" {
     fn __android_log_print(
@@ -1750,7 +1750,6 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeAxis(
     y: jfloat,
 ) {
     emu_input::set_axis(stick as u32, x, y);
-    use std::sync::atomic::Ordering;
     static LAST_AXIS: std::sync::Mutex<(i32, f32, f32)> =
         std::sync::Mutex::new((0, 0.0, 0.0));
     let q = (stick, (x * 100.0) as i32 as f32 / 100.0, (y * 100.0) as i32 as f32 / 100.0);

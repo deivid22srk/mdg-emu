@@ -51,9 +51,14 @@ import kotlin.math.roundToInt
  *   camada de cima cuida) — o visual é idêntico.
  */
 
-/** Base do elemento antes da escala (54dp gamepad / 48dp teclado). */
+/** Base do elemento antes da escala (gamepad/mouse × teclado) — os
+ * MESMOS tokens do overlay ([ControlKeyMetrics]), sem literais novos. */
 fun elementBaseDp(element: ControlElement): Dp =
-    if (element.bindings.any { it.target == BindingTarget.KEYBOARD }) 48.dp else 54.dp
+    if (element.bindings.any { it.target == BindingTarget.KEYBOARD }) {
+        com.mdgemu.ui.components.ControlKeyMetrics.keyboardKeySize
+    } else {
+        com.mdgemu.ui.components.ControlKeyMetrics.gamepadExtraSize
+    }
 
 /** Tamanho do elemento no renderer (quadrado da base × escala). */
 fun elementSizeDp(element: ControlElement): Dp =
