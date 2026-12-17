@@ -616,6 +616,16 @@ pub const KIND_BSF: u32 = 32;
 /// Contagem efetiva 0 não escreve meta (flags preservadas).
 pub const KIND_ROL: u32 = 33;
 pub const KIND_ROR: u32 = 34;
+/// `rol`/`ror` por CL (rodada 2): a contagem efetiva pode ser 0 em
+/// runtime e aí as flags são as ANTERIORES (o emissor nem escreve a
+/// meta). Kind distinto p/ o tradutor NÃO materializar `jcc` do
+/// `W_RES` (que seria o do setter anterior — ex.: `bt; rol cl,0; je`
+/// decidia pelo CF do `bt` como se fosse o resultado do rol) e p/ o
+/// resolvedor recusar o bloco como alvo de cadeia (preserva flags
+/// quando n=0, como `bt`/`bsf`). No `flags_to_x86` valem como
+/// `KIND_ROL`/`KIND_ROR` (só são gravados quando n != 0).
+pub const KIND_ROL_CL: u32 = 35;
+pub const KIND_ROR_CL: u32 = 36;
 
 /// Registrador temporário que guarda o endereço efetivo calculado.
 const X_EA: u32 = X5;
@@ -1610,7 +1620,18 @@ pub fn translate(
         if matches!(insn, Insn::Sahf | Insn::Lahf | Insn::Pushf(_)) {
             entry_eflags = true;
         }
-        if sets_flags_insn(&insn) {
+        // `rol/ror` imediato com contagem efetiva 0 é no-op de flags
+        // (o emissor não escreve meta): não trocar
+        // `last_flag_kind`/`eflags_live`/`first_flag_kind`, senão um
+        // `jcc` seguinte materializaria o `W_RES` obsoleto do setter
+        // anterior como se fosse o resultado do rol (rodada 2).
+        let rol_ror_imm0 = matches!(
+            &insn,
+            Insn::Rol { count: ShiftCount::Imm(v), .. }
+                | Insn::Ror { count: ShiftCount::Imm(v), .. }
+                if (*v as u32) & 31 == 0
+        );
+        if sets_flags_insn(&insn) && !rol_ror_imm0 {
             sets_flags = true;
             // O NZCV passou a ser a fonte das flags: o slot 9 (EFLAGS de
             // entrada) está obsoleto para os `jcc` seguintes deste bloco.
@@ -3119,8 +3140,20 @@ fn flag_kind(insn: &Insn) -> u32 {
         Insn::Popf(_) => KIND_POPF,
         Insn::BitTest { .. } => KIND_BT,
         Insn::BitScan { .. } => KIND_BSF,
-        Insn::Rol { .. } => KIND_ROL,
-        Insn::Ror { .. } => KIND_ROR,
+        Insn::Rol { count, .. } => {
+            if matches!(count, ShiftCount::Cl) {
+                KIND_ROL_CL
+            } else {
+                KIND_ROL
+            }
+        }
+        Insn::Ror { count, .. } => {
+            if matches!(count, ShiftCount::Cl) {
+                KIND_ROR_CL
+            } else {
+                KIND_ROR
+            }
+        }
         _ => 0,
     }
 }
@@ -5032,7 +5065,7 @@ fn emit_insn(
                         let skip = asm.len();
                         asm.cbz_w(X12, 0);
                         asm.str_w(X_VAL, X0, W_RES * 4);
-                        asm.mov_imm_w(X10, if is_rol { KIND_ROL } else { KIND_ROR });
+                        asm.mov_imm_w(X10, if is_rol { KIND_ROL_CL } else { KIND_ROR_CL });
                         asm.str_w(X10, X0, W_KIND * 4);
                         store_flag_size(asm, 4);
                         asm.patch_bcond(skip, asm.len());

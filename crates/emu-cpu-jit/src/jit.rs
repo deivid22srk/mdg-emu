@@ -10,7 +10,8 @@ use crate::block::translate;
 use crate::block::{
     KIND_ADC, KIND_ADC16, KIND_ADC8, KIND_ADD, KIND_ADD16, KIND_ADD8, KIND_BSF, KIND_BT,
     KIND_COMIS, KIND_DEC, KIND_DEC16, KIND_DEC8, KIND_FCOMI, KIND_IMUL, KIND_INC, KIND_INC16,
-    KIND_INC8, KIND_LOGIC, KIND_LOGIC16, KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_ROL, KIND_ROR,
+    KIND_INC8, KIND_LOGIC, KIND_LOGIC16, KIND_LOGIC8, KIND_MUL, KIND_POPF, KIND_ROL, KIND_ROL_CL,
+    KIND_ROR, KIND_ROR_CL,
     KIND_SAHF, KIND_SBB, KIND_SBB16, KIND_SBB8, KIND_SHIFT_SAR, KIND_SHIFT_SHL, KIND_SHIFT_SHR,
     KIND_SUB, KIND_SUB16, KIND_SUB8,
 };
@@ -257,6 +258,13 @@ pub struct Jit {
     /// Evicções parciais executadas e blocos evictados nelas.
     evictions: u64,
     evicted_blocks: u64,
+    /// Contadores incrementais de blocos vivos/mortos (rodada 2 da
+    /// Fase 4): mantidos em compile/discard/evict/invalidate p/ o
+    /// despacho e `eviction_stats` serem O(1) — antes `dead_count()`
+    /// varria `blocks` (até 400k) a CADA despacho. Invariante:
+    /// `live_blocks + dead_blocks == blocks.len()`.
+    live_blocks: usize,
+    dead_blocks: usize,
     /// Despachos cujo bloco de entrada é regalloc.
     dispatch_regalloc: core::cell::Cell<u64>,
     /// Split amostrado (x1024, só com EMU_PROF) do regsync: entrada
@@ -956,6 +964,11 @@ unsafe fn chain_resolve_inner(
             || c.first_flag_kind == KIND_FCOMI
             || c.first_flag_kind == KIND_BT
             || c.first_flag_kind == KIND_BSF
+            // `rol/ror` por CL preserva as flags quando n=0 (rodada 2):
+            // como primeiro setter, o fim da cadeia reconstruiria do
+            // slot 9 de entrada (obsoleto) — recusa como bt/bsf.
+            || c.first_flag_kind == KIND_ROL_CL
+            || c.first_flag_kind == KIND_ROR_CL
         {
             jit.resolve_refuse_flagkind
                 .set(jit.resolve_refuse_flagkind.get() + 1);
@@ -2129,6 +2142,8 @@ impl Jit {
             compiled_since_reset: 0,
             evictions: 0,
             evicted_blocks: 0,
+            live_blocks: 0,
+            dead_blocks: 0,
             dispatch_regalloc: core::cell::Cell::new(0),
             prof_regs_sync_entry_ns: 0,
             prof_regs_sync_exit_ns: 0,
@@ -2466,12 +2481,18 @@ impl Jit {
     /// Evicção incremental (Fase 4): (evicções parciais, blocos
     /// evictados, blocos vivos, blocos mortos retidos).
     pub fn eviction_stats(&self) -> (u64, u64, usize, usize) {
-        let dead = self.blocks.iter().filter(|b| b.dead).count();
+        // O(1): contadores incrementais (ver campo). O assert só em
+        // debug pega dessincronia sem custo no caminho quente.
+        debug_assert_eq!(self.live_blocks + self.dead_blocks, self.blocks.len());
+        debug_assert_eq!(
+            self.dead_blocks,
+            self.blocks.iter().filter(|b| b.dead).count()
+        );
         (
             self.evictions,
             self.evicted_blocks,
-            self.blocks.len() - dead,
-            dead,
+            self.live_blocks,
+            self.dead_blocks,
         )
     }
 
@@ -2641,6 +2662,8 @@ impl Jit {
         self.blockhist_next = 0;
         self.compiled_since_reset = 0;
         self.blocks.clear();
+        self.live_blocks = 0;
+        self.dead_blocks = 0;
     }
 
     /// Tenta executar o bloco em `eip`. Devolve `true` se executou (e o número
@@ -2725,7 +2748,7 @@ impl Jit {
         // entre blocos, antes de executar: nenhum ponteiro em uso.
         if self.compiled_since_reset >= 2 * self.max_blocks as u64 {
             self.invalidate();
-        } else if self.blocks.len() - self.dead_count() >= self.max_blocks {
+        } else if self.live_blocks >= self.max_blocks {
             self.evict_oldest_half();
         }
         // Acerto no cache: mesmo `eip` → executa sem re-traduzir.
@@ -2788,7 +2811,11 @@ impl Jit {
                 // Poda (ACHADO-013): marca morto e remove sítios/faixas
                 // de fault do bloco descartado (antes vazavam p/ sempre
                 // e o lookup de fault podia cair num sítio velho).
-                self.blocks[cached as usize].dead = true;
+                if !self.blocks[cached as usize].dead {
+                    self.blocks[cached as usize].dead = true;
+                    self.live_blocks -= 1;
+                    self.dead_blocks += 1;
+                }
                 self.prune_fault_ranges(&[(dptr as usize, dptr as usize + dlen as usize)]);
             }
         }
@@ -3416,10 +3443,6 @@ impl Jit {
         exec
     }
 
-    fn dead_count(&self) -> usize {
-        self.blocks.iter().filter(|b| b.dead).count()
-    }
-
     /// Remove sítios/faixas de fault dentro das faixas mortas
     /// (ordenadas, sem sobreposição) — poda do ACHADO-013.
     fn prune_fault_ranges(&mut self, ranges: &[(usize, usize)]) {
@@ -3455,7 +3478,7 @@ impl Jit {
     /// apontam p/ evictados morrem juntas.
     #[cfg(target_arch = "aarch64")]
     fn evict_oldest_half(&mut self) {
-        let live = self.blocks.len() - self.dead_count();
+        let live = self.live_blocks;
         if live == 0 {
             return;
         }
@@ -3470,6 +3493,8 @@ impl Jit {
                 continue;
             }
             self.blocks[i].dead = true;
+            self.live_blocks -= 1;
+            self.dead_blocks += 1;
             evicted += 1;
             let b = &self.blocks[i];
             ranges.push((b.ptr as usize, b.ptr as usize + b.code_len as usize));
@@ -3748,6 +3773,7 @@ impl Jit {
             chain_links: chain_links.to_vec(),
             blockhist_slot,
         });
+        self.live_blocks += 1;
         Ok(self.blocks.len() - 1)
     }
 }
@@ -4263,10 +4289,16 @@ unsafe fn flags_to_x86(a: *const u32, old_flags: u32) -> u32 {
             // bsf/bsr: só ZF muda (W_RES = 64 ou 0).
             f = (f & !EFlags::ZF.bits()) | (r() & EFlags::ZF.bits());
         }
-        KIND_ROL | KIND_ROR => {
+        KIND_ROL | KIND_ROR | KIND_ROL_CL | KIND_ROR_CL => {
             // rol/ror: lógica do resultado + CF (OF=0 via lógica).
+            // Os kinds _CL só são gravados quando n != 0 (n=0 preserva
+            // a meta anterior), então a reconstrução é a mesma.
             set_logic_flags(&mut f, r(), 4);
-            let cf = if kind == KIND_ROL { r() & 1 } else { r() >> 31 };
+            let cf = if kind == KIND_ROL || kind == KIND_ROL_CL {
+                r() & 1
+            } else {
+                r() >> 31
+            };
             f = (f & !EFlags::CF.bits()) | cf;
         }
         _ => {}

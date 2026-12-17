@@ -55,9 +55,24 @@ fn compare(code: &[u8], n: usize, mut regs: Registers) {
         let mut covered = 0u32;
         let mut bo = false;
         let base = arena.base() as *mut u8;
+        // Fatia só o código restante (rodada 2): passar o buffer de
+        // 128 B inteiro fazia o tradutor seguir pelos zeros
+        // (`add [eax],al`) além do fim do teste — 8/11 segfault sob
+        // QEMU. Mesmo padrão do differential.rs.
+        let off = (regs.eip - 0x1000) as usize;
+        assert!(off < code.len(), "eip fora do código: {:#x}", regs.eip);
         // SAFETY: base é a memória do guest; JIT habilitado.
-        let ran = unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, page_epoch) }
-            .unwrap();
+        let ran = unsafe {
+            jit.try_run(
+                &mut regs,
+                base,
+                &buf[..code.len() - off],
+                &mut covered,
+                &mut bo,
+                page_epoch,
+            )
+        }
+        .unwrap();
         assert!(ran, "JIT recusou o bloco em {:#x}", regs.eip);
         assert!(covered > 0);
         steps += 1;
@@ -226,13 +241,11 @@ fn smc_store_do_jit_bumpa_epoca() {
     let (eptr, elen) = arena.write_epoch_table();
     #[cfg(target_arch = "aarch64")]
     jit.set_epoch_table(eptr, elen);
-    let mut buf = [0u8; 128];
-    arena.read(0x1000, &mut buf).unwrap();
     let (mut covered, mut bo) = (0u32, false);
     let base = arena.base() as *mut u8;
     let epoch = arena.page_write_epoch(0x1000);
     // SAFETY: base é a memória do guest; JIT habilitado.
-    let ran = unsafe { jit.try_run(&mut regs, base, &buf, &mut covered, &mut bo, epoch) }.unwrap();
+    let ran = unsafe { jit.try_run(&mut regs, base, &code, &mut covered, &mut bo, epoch) }.unwrap();
     assert!(ran);
     assert_eq!(regs.eax, 0x1122_3344);
     assert!(
@@ -267,12 +280,14 @@ fn bloco_cruzando_pagina_revalida_segunda() {
         let (mut covered, mut bo) = (0u32, false);
         let base = arena.base() as *mut u8;
         let epoch = arena.page_write_epoch(regs.eip);
-        // SAFETY: base é a memória do guest; JIT habilitado.
-        unsafe { jit.try_run(regs, base, &buf, &mut covered, &mut bo, epoch) }.unwrap()
+        // SAFETY: base é a memória do guest; JIT habilitado. Fatia
+        // exata do código (5 B), sem os zeros do buffer (rodada 2).
+        unsafe { jit.try_run(regs, base, &buf[..5], &mut covered, &mut bo, epoch) }.unwrap()
     };
     assert!(run(&mut jit, &arena, &mut regs));
     assert_eq!(regs.eax, 7);
-    // Patch só na 2ª página: mov eax,9 (byte do imediato em 0x2000).
+    // Patch só na 2ª página: o byte em 0x2000 é o 2º do imediato
+    // (B8 07 | 00 00 00), então mov eax,7 vira mov eax,0x907.
     arena.write(0x2000, &[0x09]).unwrap();
     regs.eip = 0x1FFE;
     assert!(
@@ -280,5 +295,95 @@ fn bloco_cruzando_pagina_revalida_segunda() {
         "patch na 2ª página deve invalidar o bloco"
     );
     assert!(run(&mut jit, &arena, &mut regs));
-    assert_eq!(regs.eax, 9, "bloco retraduzido com o byte novo");
+    assert_eq!(regs.eax, 0x907, "bloco retraduzido com o byte novo");
+}
+
+#[test]
+fn diferencial_bt_rol_cl0_je() {
+    // bt eax,ecx ; rol ebx,cl ; je +7 ; mov edx,1 ; jmp +5 ; mov edx,2
+    // Com cl=0 o rol preserva as flags: o `je` decide pelo ZF de
+    // entrada (o bt só mexe no CF). Regressão da rodada 2: o
+    // tradutor trocava last_flag_kind p/ KIND_ROL e o jcc
+    // materializava o W_RES obsoleto (o CF do bt) como resultado.
+    let code = [
+        0x0Fu8, 0xA3, 0xC8, // bt eax,ecx
+        0xD3, 0xC3, // rol ebx,cl
+        0x74, 0x07, // je +7
+        0xBA, 0x01, 0x00, 0x00, 0x00, // mov edx,1
+        0xEB, 0x05, // jmp +5
+        0xBA, 0x02, 0x00, 0x00, 0x00, // mov edx,2
+    ];
+    // ZF=1 de entrada, CF=1 do bt (W_RES=1): je tomado -> edx=2.
+    compare(
+        &code,
+        4,
+        Registers {
+            eax: 1,
+            ebx: 0x1234_5678,
+            ecx: 0,
+            eflags: 0x40, // ZF
+            ..Registers::default()
+        },
+    );
+    // ZF=0, CF=0 do bt (W_RES=0): je não tomado -> edx=1.
+    compare(
+        &code,
+        5,
+        Registers {
+            eax: 0,
+            ebx: 0x1234_5678,
+            ecx: 0,
+            eflags: 0,
+            ..Registers::default()
+        },
+    );
+    // cl=1: rol de verdade (0x8000_0000 -> 1, ZF=0): je não tomado.
+    compare(
+        &code,
+        5,
+        Registers {
+            eax: 2,
+            ebx: 0x8000_0000,
+            ecx: 1,
+            eflags: 0x40,
+            ..Registers::default()
+        },
+    );
+}
+
+#[test]
+fn diferencial_bt_ror_cl0_je_e_rol_imm0_je() {
+    // bt eax,ecx ; ror ebx,cl ; je +7 ; mov edx,1 ; jmp +5 ; mov edx,2
+    let code = [
+        0x0Fu8, 0xA3, 0xC8, 0xD3, 0xCB, 0x74, 0x07, 0xBA, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x05,
+        0xBA, 0x02, 0x00, 0x00, 0x00,
+    ];
+    compare(
+        &code,
+        4,
+        Registers {
+            eax: 1,
+            ebx: 0x1234_5678,
+            ecx: 0,
+            eflags: 0x40,
+            ..Registers::default()
+        },
+    );
+    // bt eax,ecx ; rol ebx,0 ; je +7 ; mov edx,1 ; jmp +5 ; mov edx,2
+    // (imediato 0: mesmo no-op de flags, conhecido em tradução).
+    let code = [
+        0x0Fu8, 0xA3, 0xC8, 0xC1, 0xC3, 0x00, 0x74, 0x07, 0xBA, 0x01, 0x00, 0x00, 0x00, 0xEB,
+        0x05, 0xBA, 0x02, 0x00, 0x00, 0x00,
+    ];
+    compare(
+        &code,
+        4,
+        Registers {
+            eax: 1,
+            ebx: 0x1234_5678,
+            ecx: 0,
+            eflags: 0x40,
+            ..Registers::default()
+        },
+    );
 }
