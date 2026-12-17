@@ -478,6 +478,16 @@ pub fn key(dik: u8) -> bool {
     KEYS.lock().unwrap()[dik as usize]
 }
 
+/// Catálogo canônico de bindings (E-14/E-18): tabela DIK↔VK↔set1
+/// gerada por `scripts/gen_binding_catalog.py` a partir de
+/// `bindings-catalog.json` (fonte única espelhada no Kotlin). Não
+/// editar à mão — regenerar.
+mod dik_tables;
+use dik_tables::lookup_dik;
+/// Tabela gerada (dik, vk, scan set1, ext, label) — pública para o teste
+/// de paridade (`tests/bindings_catalog.rs`, E-18).
+pub use dik_tables::DIK_TABLE;
+
 /// DIK (scancode DirectInput) → VK (`winuser.h`). É a tradução que o
 /// HLE do user32 usa para `GetKeyState`/`GetAsyncKeyState` e para as
 /// mensagens `WM_KEYDOWN`/`WM_KEYUP` — jogos que leem teclado por Win32
@@ -486,88 +496,15 @@ pub fn key(dik: u8) -> bool {
 /// do DirectInput: teclado virtual (`nativeKey`) e ponte do gamepad no
 /// modo KeyboardMouse alimentam os dois caminhos com UM estado.
 pub fn dik_to_vk(dik: u8) -> Option<u32> {
-    Some(match dik {
-        // Letras: DIK_A=0x1E…DIK_L=0x26, DIK_Z=0x2C…DIK_M=0x32,
-        // DIK_Q=0x10…DIK_P=0x19 → VK 'A'..'Z' (0x41..0x5A).
-        0x10 => b'Q' as u32, 0x11 => b'W' as u32, 0x12 => b'E' as u32, 0x13 => b'R' as u32, 0x14 => b'T' as u32,
-        0x15 => b'Y' as u32, 0x16 => b'U' as u32, 0x17 => b'I' as u32, 0x18 => b'O' as u32, 0x19 => b'P' as u32,
-        0x1E => b'A' as u32, 0x1F => b'S' as u32, 0x20 => b'D' as u32, 0x21 => b'F' as u32, 0x22 => b'G' as u32,
-        0x23 => b'H' as u32, 0x24 => b'J' as u32, 0x25 => b'K' as u32, 0x26 => b'L' as u32,
-        0x2C => b'Z' as u32, 0x2D => b'X' as u32, 0x2E => b'C' as u32, 0x2F => b'V' as u32, 0x30 => b'B' as u32,
-        0x31 => b'N' as u32, 0x32 => b'M' as u32,
-        // Números da linha superior: DIK_1..DIK_0 → '1'..'0'.
-        0x02 => b'1' as u32, 0x03 => b'2' as u32, 0x04 => b'3' as u32, 0x05 => b'4' as u32, 0x06 => b'5' as u32,
-        0x07 => b'6' as u32, 0x08 => b'7' as u32, 0x09 => b'8' as u32, 0x0A => b'9' as u32, 0x0B => b'0' as u32,
-        // Controle de texto/navegação.
-        0x01 => 0x1B, // DIK_ESCAPE → VK_ESCAPE
-        0x0E => 0x08, // DIK_BACK → VK_BACK
-        0x0F => 0x09, // DIK_TAB → VK_TAB
-        0x1C => 0x0D, // DIK_RETURN → VK_RETURN
-        0x39 => 0x20, // DIK_SPACE → VK_SPACE
-        0x2A => 0xA0, // DIK_LSHIFT → VK_LSHIFT
-        0x36 => 0xA1, // DIK_RSHIFT → VK_RSHIFT
-        0x1D => 0xA2, // DIK_LCONTROL → VK_LCONTROL
-        0x9D => 0xA3, // DIK_RCONTROL → VK_RCONTROL
-        0x38 => 0xA4, // DIK_LMENU → VK_LMENU
-        0xB8 => 0xA5, // DIK_RMENU → VK_RMENU
-        // Setas (DIK reais — os códigos que a ponte do D-pad e o
-        // analógico escrevem no estado).
-        0xC8 => 0x26, // DIK_UP → VK_UP
-        0xD0 => 0x28, // DIK_DOWN → VK_DOWN
-        0xCB => 0x25, // DIK_LEFT → VK_LEFT
-        0xCD => 0x27, // DIK_RIGHT → VK_RIGHT
-        // Cluster de edição (set-2 → set-1: estes DIK NÃO são set 1).
-        0xC7 => 0x24, // DIK_HOME → VK_HOME
-        0xC9 => 0x21, // DIK_PRIOR → VK_PRIOR
-        0xD1 => 0x22, // DIK_NEXT → VK_NEXT
-        0xCF => 0x23, // DIK_END → VK_END
-        0xD2 => 0x2D, // DIK_INSERT → VK_INSERT
-        0xD3 => 0x2E, // DIK_DELETE → VK_DELETE
-        // Numpad que duplica navegação (mesma convenção do
-        // `dik_to_vk_char` do emu-core, que já usava estes códigos).
-        0x48 => 0x26, // DIK_NUMPAD8 → VK_UP
-        0x50 => 0x28, // DIK_NUMPAD2 → VK_DOWN
-        0x4B => 0x25, // DIK_NUMPAD4 → VK_LEFT
-        0x4D => 0x27, // DIK_NUMPAD6 → VK_RIGHT
-        // Pontuação comum de digitação de nome.
-        0x0C => 0xBD, // DIK_MINUS → VK_OEM_MINUS
-        0x0D => 0xBB, // DIK_EQUALS → VK_OEM_PLUS
-        0x33 => 0xBC, // DIK_COMMA → VK_OEM_COMMA
-        0x34 => 0xBE, // DIK_PERIOD → VK_OEM_PERIOD
-        0x35 => 0xBF, // DIK_SLASH → VK_OEM_2
-        0x27 => 0xBA, // DIK_SEMICOLON → VK_OEM_1
-        0x28 => 0xDE, // DIK_APOSTROPHE → VK_OEM_7
-        0x1A => 0xDB, // DIK_LBRACKET → VK_OEM_4
-        0x1B => 0xDD, // DIK_RBRACKET → VK_OEM_6
-        0x29 => 0xC0, // DIK_GRAVE → VK_OEM_3
-        0x2B => 0xDC, // DIK_BACKSLASH → VK_OEM_5
-        _ => return None,
-    })
+    lookup_dik(dik).map(|(vk, _, _)| vk as u32)
 }
 
 /// DIK → (scancode set 1, tecla estendida) para o `lParam` das
-/// mensagens de teclado. No cluster principal o DIK É o scancode set 1
-/// (`DIK_W`=0x11 = 0x11 real). Nas setas e no cluster de edição o DIK é
-/// set 2 — o par set 1 real vai marcado com o bit de extensão (0xE0
-/// prefixo no hardware; nas mensagens, bit 24 do `lParam`).
+/// mensagens de teclado. Vem da tabela gerada (`dik_tables.rs`); DIK
+/// fora da tabela devolve (dik, false) — comportamento anterior
+/// preservado para o cluster principal.
 pub fn dik_set1_scancode(dik: u8) -> (u8, bool) {
-    match dik {
-        0xC8 => (0x48, true),  // seta ↑
-        0xD0 => (0x50, true),  // seta ↓
-        0xCB => (0x4B, true),  // seta ←
-        0xCD => (0x4D, true),  // seta →
-        0xC7 => (0x47, true),  // Home
-        0xC9 => (0x49, true),  // PgUp
-        0xD1 => (0x51, true),  // PgDn
-        0xCF => (0x4F, true),  // End
-        0xD2 => (0x52, true),  // Insert
-        0xD3 => (0x53, true),  // Delete
-        0x9D => (0x1D, true),  // Ctrl direito
-        0xB8 => (0x38, true),  // Alt direito
-        0xB5 => (0x35, true),  // / do numpad
-        0x9C => (0x1C, true),  // Enter do numpad
-        _ => (dik, false),
-    }
+    lookup_dik(dik).map_or((dik, false), |(_, scan, ext)| (scan, ext))
 }
 
 /// Estado do teclado no formato do DirectInput: 256 bytes, um por DIK,
@@ -988,7 +925,7 @@ mod tests {
         assert_eq!(dik_to_vk(0x01), Some(0x1B)); // ESC
         assert_eq!(dik_to_vk(0x2A), Some(0xA0)); // LSHIFT
         assert_eq!(dik_to_vk(0x00), None);       // sem VK para DIK 0
-        assert_eq!(dik_to_vk(0x53), None);       // DIK sem mapeamento
+        assert_eq!(dik_to_vk(0x85), None);       // DIK sem mapeamento (0x53 virou DIK_DECIMAL → VK_DECIMAL no catálogo v2)
         // Scancodes set 1 para o lParam das mensagens.
         assert_eq!(dik_set1_scancode(0x11), (0x11, false));
         assert_eq!(dik_set1_scancode(0xC8), (0x48, true));

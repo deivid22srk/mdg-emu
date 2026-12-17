@@ -44,6 +44,10 @@ object EmuInput {
     const val TRIGGER_L = 15
     const val TRIGGER_R = 16
 
+    // Botão Guide (catálogo gamepad v2; BUTTON_COUNT=32 no Rust — IDs
+    // genéricos até 31 são válidos via nativeInput, ver catálogo).
+    const val GUIDE = 17
+
     // Analógicos (par de eixos de nativeAxis)
     const val STICK_LEFT = 0
     const val STICK_RIGHT = 1
