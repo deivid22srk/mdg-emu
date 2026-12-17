@@ -67,11 +67,22 @@ pub struct FindEntry {
 struct OpenFile {
     handle: u32,
     file: OpenFileData,
+    /// Como reabrir no load de savestate (ACHADO-045): caminho do host
+    /// + gravável, ou caminho dentro do ISO. Sem isto o handle aberto
+    /// não sobrevivia a um save/load (a tabela não guardava o caminho).
+    reopen: Reopen,
     /// Referências vivas: 1 do handle do guest + 1 por file mapping
     /// e por view aberta sobre ele. `CloseHandle(file)` com mapping
     /// vivo NÃO fecha o arquivo (semântica do Windows: o mapping
     /// mantém o arquivo aberto até a última view sair).
     refs: u32,
+}
+
+/// Receita de reabertura de um arquivo aberto (savestate).
+#[derive(Debug, Clone)]
+enum Reopen {
+    Host { path: PathBuf, writable: bool },
+    Iso { path: String },
 }
 
 struct FindState {
@@ -142,6 +153,25 @@ impl FileTable {
             basename_index: None,
             attr_overrides: HashMap::new(),
             iso_attr_overrides: HashMap::new(),
+        }
+    }
+
+    /// Cópia rasa p/ savestate: mesma raiz/ISO/write_root/cwd, sem
+    /// arquivos abertos — o load restaura nela e só troca a tabela
+    /// viva se tudo reabrir (transacional).
+    pub fn clone_shallow(&self) -> Self {
+        Self {
+            game_root: self.game_root.clone(),
+            iso: self.iso.clone(),
+            iso_exe_dir: self.iso_exe_dir.clone(),
+            write_root: self.write_root.clone(),
+            cwd: self.cwd.clone(),
+            files: Vec::new(),
+            finds: Vec::new(),
+            next_handle: self.next_handle,
+            basename_index: None,
+            attr_overrides: self.attr_overrides.clone(),
+            iso_attr_overrides: self.iso_attr_overrides.clone(),
         }
     }
 
@@ -430,6 +460,10 @@ impl FileTable {
                         self.files.push(OpenFile {
                             handle,
                             file: OpenFileData::Host(file),
+                            reopen: Reopen::Host {
+                                path: path.clone(),
+                                writable: write || create,
+                            },
                             refs: 1,
                         });
                         handle
@@ -452,6 +486,9 @@ impl FileTable {
                         self.files.push(OpenFile {
                             handle,
                             file: OpenFileData::Iso(Cursor::new(bytes)),
+                            reopen: Reopen::Iso {
+                                path: iso_path.clone(),
+                            },
                             refs: 1,
                         });
                         handle
@@ -506,6 +543,10 @@ impl FileTable {
                 self.files.push(OpenFile {
                     handle,
                     file: OpenFileData::Host(file),
+                    reopen: Reopen::Host {
+                        path: path.clone(),
+                        writable: true,
+                    },
                     refs: 1,
                 });
                 handle
@@ -536,6 +577,10 @@ impl FileTable {
                 self.files.push(OpenFile {
                     handle,
                     file: OpenFileData::Host(file),
+                    reopen: Reopen::Host {
+                        path: path.clone(),
+                        writable: true,
+                    },
                     refs: 1,
                 });
                 handle
@@ -1775,5 +1820,253 @@ mod tests {
         assert!(table.find_next(fh2).is_none());
         let _ = std::fs::remove_file(&iso_path);
         let _ = std::fs::remove_dir_all(&work);
+    }
+}
+
+/// Savestate (ACHADO-045): cwd, próximo handle, arquivos abertos
+/// (handle, receita de reabertura, posição, refs), enumerações
+/// `FindFirst/Next` em curso e overrides de atributos. A raiz do jogo
+/// / ISO / write_root NÃO entram: são do host da sessão atual (o load
+/// acontece no mesmo jogo montado; gravar caminho absoluto do host
+/// quebraria o arquivo ao trocar de aparelho/pasta).
+impl emu_api::snapshot::Snapshot for FileTable {
+    fn snapshot_version(&self) -> u32 {
+        1
+    }
+
+    fn save(
+        &self,
+        w: &mut dyn emu_api::snapshot::SnapshotWriter,
+    ) -> emu_api::EmuResult<()> {
+        fn put_str(
+            w: &mut dyn emu_api::snapshot::SnapshotWriter,
+            s: &str,
+        ) -> emu_api::EmuResult<()> {
+            w.write_u32(s.len() as u32)?;
+            w.write_bytes(s.as_bytes())
+        }
+        put_str(w, &self.cwd)?;
+        w.write_u32(self.next_handle)?;
+        w.write_u32(self.files.len() as u32)?;
+        for f in &self.files {
+            w.write_u32(f.handle)?;
+            w.write_u32(f.refs)?;
+            let pos = match &f.file {
+                OpenFileData::Host(file) => {
+                    let mut rf = file;
+                    rf.stream_position().unwrap_or(0)
+                }
+                OpenFileData::Iso(cursor) => cursor.position(),
+            };
+            w.write_u64(pos)?;
+            match &f.reopen {
+                Reopen::Host { path, writable } => {
+                    w.write_u8(0)?;
+                    w.write_u8(*writable as u8)?;
+                    put_str(w, &path.to_string_lossy())?;
+                }
+                Reopen::Iso { path } => {
+                    w.write_u8(1)?;
+                    w.write_u8(0)?;
+                    put_str(w, path)?;
+                }
+            }
+        }
+        w.write_u32(self.finds.len() as u32)?;
+        for find in &self.finds {
+            w.write_u32(find.handle)?;
+            w.write_u32(find.index as u32)?;
+            w.write_u32(find.entries.len() as u32)?;
+            for e in &find.entries {
+                put_str(w, &e.name)?;
+                w.write_u32(e.attributes)?;
+                w.write_u32(e.size)?;
+                w.write_u32(e.creation_lo)?;
+                w.write_u32(e.creation_hi)?;
+            }
+        }
+        w.write_u32(self.attr_overrides.len() as u32)?;
+        // Ordenado p/ arquivo determinístico (round-trip idempotente).
+        let mut attrs: Vec<(&PathBuf, &u32)> = self.attr_overrides.iter().collect();
+        attrs.sort();
+        for (path, v) in attrs {
+            put_str(w, &path.to_string_lossy())?;
+            w.write_u32(*v)?;
+        }
+        w.write_u32(self.iso_attr_overrides.len() as u32)?;
+        let mut iso_attrs: Vec<(&String, &u32)> =
+            self.iso_attr_overrides.iter().collect();
+        iso_attrs.sort();
+        for (path, v) in iso_attrs {
+            put_str(w, path)?;
+            w.write_u32(*v)?;
+        }
+        Ok(())
+    }
+
+    fn load(
+        &mut self,
+        r: &mut dyn emu_api::snapshot::SnapshotReader,
+    ) -> emu_api::EmuResult<()> {
+        fn get_str(
+            r: &mut dyn emu_api::snapshot::SnapshotReader,
+        ) -> emu_api::EmuResult<String> {
+            let n = r.read_u32()?;
+            if n > 1 << 20 {
+                return Err(emu_api::EmuError::Io(
+                    "savestate: string do VFS absurda".into(),
+                ));
+            }
+            let bytes = r.read_bytes(n as usize)?;
+            String::from_utf8(bytes).map_err(|_| {
+                emu_api::EmuError::Io("savestate: string do VFS não-UTF8".into())
+            })
+        }
+        fn count(
+            r: &mut dyn emu_api::snapshot::SnapshotReader,
+            max: u32,
+            what: &str,
+        ) -> emu_api::EmuResult<usize> {
+            let n = r.read_u32()?;
+            if n > max {
+                return Err(emu_api::EmuError::Io(format!(
+                    "savestate: contagem absurda de {what}: {n}"
+                )));
+            }
+            Ok(n as usize)
+        }
+        let cwd = get_str(r)?;
+        let next_handle = r.read_u32()?;
+        let n_files = count(r, 65536, "arquivos abertos")?;
+        struct Spec {
+            handle: u32,
+            refs: u32,
+            pos: u64,
+            reopen: Reopen,
+        }
+        let mut specs = Vec::with_capacity(n_files);
+        for _ in 0..n_files {
+            let handle = r.read_u32()?;
+            let refs = r.read_u32()?;
+            let pos = r.read_u64()?;
+            let kind = r.read_u8()?;
+            let writable = r.read_u8()? != 0;
+            let path = get_str(r)?;
+            let reopen = match kind {
+                0 => Reopen::Host {
+                    path: PathBuf::from(path),
+                    writable,
+                },
+                1 => Reopen::Iso { path },
+                k => {
+                    return Err(emu_api::EmuError::Io(format!(
+                        "savestate: tipo de arquivo inválido: {k}"
+                    )))
+                }
+            };
+            specs.push(Spec {
+                handle,
+                refs,
+                pos,
+                reopen,
+            });
+        }
+        let n_finds = count(r, 65536, "finds")?;
+        let mut finds = Vec::with_capacity(n_finds);
+        for _ in 0..n_finds {
+            let handle = r.read_u32()?;
+            let index = r.read_u32()? as usize;
+            let n_entries = count(r, 1 << 20, "entradas de find")?;
+            let mut entries = Vec::with_capacity(n_entries);
+            for _ in 0..n_entries {
+                entries.push(FindEntry {
+                    name: get_str(r)?,
+                    attributes: r.read_u32()?,
+                    size: r.read_u32()?,
+                    creation_lo: r.read_u32()?,
+                    creation_hi: r.read_u32()?,
+                });
+            }
+            finds.push(FindState {
+                handle,
+                entries,
+                index,
+            });
+        }
+        let n_attrs = count(r, 65536, "attr overrides")?;
+        let mut attr_overrides = HashMap::new();
+        for _ in 0..n_attrs {
+            let path = get_str(r)?;
+            let v = r.read_u32()?;
+            attr_overrides.insert(PathBuf::from(path), v);
+        }
+        let n_iso_attrs = count(r, 65536, "iso attr overrides")?;
+        let mut iso_attr_overrides = HashMap::new();
+        for _ in 0..n_iso_attrs {
+            let path = get_str(r)?;
+            let v = r.read_u32()?;
+            iso_attr_overrides.insert(path, v);
+        }
+
+        // Reabre tudo numa tabela temporária: se um arquivo sumiu do
+        // disco/ISO, o load falha inteiro sem tocar na tabela viva.
+        let mut files = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let mut data = match &spec.reopen {
+                Reopen::Host { path, writable } => {
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.read(true);
+                    if *writable {
+                        opts.write(true);
+                    }
+                    let file = opts.open(path).map_err(|e| {
+                        emu_api::EmuError::Io(format!(
+                            "savestate: não reabri {}: {e}",
+                            path.display()
+                        ))
+                    })?;
+                    OpenFileData::Host(file)
+                }
+                Reopen::Iso { path } => {
+                    let bytes = self
+                        .iso
+                        .as_ref()
+                        .and_then(|iso| iso.read_file(path))
+                        .ok_or_else(|| {
+                            emu_api::EmuError::Io(format!(
+                                "savestate: arquivo do ISO sumiu: {path}"
+                            ))
+                        })?;
+                    OpenFileData::Iso(Cursor::new(bytes))
+                }
+            };
+            match &mut data {
+                OpenFileData::Host(file) => {
+                    file.seek(SeekFrom::Start(spec.pos)).map_err(|e| {
+                        emu_api::EmuError::Io(format!(
+                            "savestate: seek do VFS falhou: {e}"
+                        ))
+                    })?;
+                }
+                OpenFileData::Iso(cursor) => {
+                    cursor.set_position(spec.pos);
+                }
+            }
+            files.push(OpenFile {
+                handle: spec.handle,
+                file: data,
+                reopen: spec.reopen,
+                refs: spec.refs.max(1),
+            });
+        }
+
+        self.cwd = cwd;
+        self.next_handle = next_handle;
+        self.files = files;
+        self.finds = finds;
+        self.attr_overrides = attr_overrides;
+        self.iso_attr_overrides = iso_attr_overrides;
+        self.basename_index = None;
+        Ok(())
     }
 }

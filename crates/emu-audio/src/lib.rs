@@ -1180,3 +1180,89 @@ mod tests {
         assert!(!install_from_env());
     }
 }
+
+/// Savestate (ACHADO-045): linha do tempo do mixer global (formato,
+/// posição absoluta e amostras ainda não drenadas). As posições são
+/// no relógio virtual do guest, que o load restaura junto — o áudio
+/// pendente toca no instante certo, sem salto nem repetição.
+impl emu_api::snapshot::Snapshot for Mixer {
+    fn snapshot_version(&self) -> u32 {
+        1
+    }
+
+    fn save(
+        &self,
+        w: &mut dyn emu_api::snapshot::SnapshotWriter,
+    ) -> emu_api::EmuResult<()> {
+        w.write_u8(self.started as u8)?;
+        w.write_u32(self.rate)?;
+        w.write_u16(self.channels)?;
+        w.write_u64(self.start_frame)?;
+        w.write_u32(self.timeline.len() as u32)?;
+        for s in &self.timeline {
+            w.write_u16(*s as u16)?;
+        }
+        Ok(())
+    }
+
+    fn load(
+        &mut self,
+        r: &mut dyn emu_api::snapshot::SnapshotReader,
+    ) -> emu_api::EmuResult<()> {
+        let started = r.read_u8()? != 0;
+        let rate = r.read_u32()?;
+        let channels = r.read_u16()?;
+        let start_frame = r.read_u64()?;
+        let n = r.read_u32()?;
+        // Teto: ~2 s a 48 kHz estéreo são 192k amostras; 16M é folga
+        // larga p/ qualquer linha do tempo real sem aceitar absurdo.
+        if n > 16 * 1024 * 1024 {
+            return Err(emu_api::EmuError::Io(format!(
+                "savestate: timeline do mixer absurda: {n}"
+            )));
+        }
+        let mut timeline = VecDeque::with_capacity(n as usize);
+        for _ in 0..n {
+            timeline.push_back(r.read_u16()? as i16);
+        }
+        *self = Mixer {
+            rate,
+            channels,
+            timeline,
+            start_frame,
+            started,
+        };
+        Ok(())
+    }
+}
+
+/// Grava o mixer global (ver `impl Snapshot for Mixer`).
+pub fn mixer_snapshot_save(
+    w: &mut dyn emu_api::snapshot::SnapshotWriter,
+) -> emu_api::EmuResult<()> {
+    use emu_api::snapshot::Snapshot;
+    GLOBAL_MIXER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .save(w)
+}
+
+/// Restaura o mixer global. Decodifica num mixer temporário primeiro:
+/// payload inválido não apaga o áudio pendente vivo.
+pub fn mixer_snapshot_load(
+    r: &mut dyn emu_api::snapshot::SnapshotReader,
+) -> emu_api::EmuResult<()> {
+    use emu_api::snapshot::Snapshot;
+    let mut tmp = Mixer::new();
+    tmp.load(r)?;
+    *GLOBAL_MIXER.lock().unwrap_or_else(|e| e.into_inner()) = tmp;
+    Ok(())
+}
+
+/// Limpa o mixer global (pressão de memória / troca de sessão).
+pub fn mixer_clear() {
+    GLOBAL_MIXER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}

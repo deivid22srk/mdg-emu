@@ -348,6 +348,26 @@ pub trait GpuBackend {
     /// convertem P8→RGBA na CPU devem reconverter as texturas P8 já
     /// enviadas. Default: ignora (texturas P8 ficam no placeholder).
     fn set_palette(&mut self, _palette: [u32; 256]) {}
+
+    /// Recria a cadeia de apresentação sobre um novo `ANativeWindow*`
+    /// (Android, ACHADO-046): destrói swapchain+`VkSurface` órfãos e
+    /// cria novos sobre `window`. Default: backend sem superfície
+    /// (headless/nulo) não tem o que recriar.
+    fn recreate_surface(&mut self, _window: usize) -> EmuResult<()> {
+        Ok(())
+    }
+
+    /// A superfície morreu (`surfaceDestroyed`): destrói
+    /// swapchain+`VkSurface` e passa a apresentar offscreen até uma
+    /// nova superfície chegar via `recreate_surface`. Default: nada.
+    fn detach_surface(&mut self) -> EmuResult<()> {
+        Ok(())
+    }
+
+    /// Pressão de memória (`onTrimMemory`, ACHADO-046): solta caches
+    /// reconstruíveis (snapshots de VB etc.). `level` é o do Android.
+    /// Default: nada a soltar.
+    fn trim_memory(&mut self, _level: i32) {}
 }
 
 /// Chave de cache de pipeline: hash do estado de FFP/shaders.

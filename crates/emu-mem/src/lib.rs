@@ -478,3 +478,172 @@ mod tests {
         assert_eq!(out3, [9, 9, 9]);
     }
 }
+
+/// Savestate (ACHADO-045): páginas mapeadas esparsas — nunca a arena
+/// de 4 GB inteira. Por página: índice, permissões, época de escrita
+/// (o JIT valida blocos por ela; restaurá-la evita invalidação em
+/// massa e mantém a semântica SMC) e conteúdo, com elisão de página
+/// zerada. Página mapeada sem READ (só EXEC/WRITE) grava só o mapa:
+/// o conteúdo não é legível pelo host — na prática as páginas de
+/// código são R-X e entram com conteúdo.
+impl emu_api::snapshot::Snapshot for GuestArena {
+    fn snapshot_version(&self) -> u32 {
+        1
+    }
+
+    fn save(
+        &self,
+        w: &mut dyn emu_api::snapshot::SnapshotWriter,
+    ) -> EmuResult<()> {
+        let mapped: Vec<(u32, u8)> = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p & 0x80 != 0)
+            .map(|(i, p)| (i as u32, *p & 0x07))
+            .collect();
+        w.write_u32(mapped.len() as u32)?;
+        for (idx, perm) in mapped {
+            w.write_u32(idx)?;
+            w.write_u8(perm)?;
+            w.write_u32(self.write_epoch[idx as usize])?;
+            if perm & (perms::READ as u8) == 0 {
+                w.write_u8(2)?; // sem conteúdo legível
+                continue;
+            }
+            // SAFETY: página mapeada e legível (bit READ).
+            let page = unsafe {
+                std::slice::from_raw_parts(self.base.add(idx as usize * 4096), 4096)
+            };
+            if page.iter().all(|b| *b == 0) {
+                w.write_u8(0)?; // zerada (elisão)
+            } else {
+                w.write_u8(1)?;
+                w.write_bytes(page)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load(
+        &mut self,
+        r: &mut dyn emu_api::snapshot::SnapshotReader,
+    ) -> EmuResult<()> {
+        // Decodifica e valida tudo antes de tocar na arena viva.
+        let count = r.read_u32()?;
+        if count as usize > self.pages.len() {
+            return Err(EmuError::Io(format!(
+                "savestate: páginas demais: {count}"
+            )));
+        }
+        struct Page {
+            idx: u32,
+            perm: u8,
+            epoch: u32,
+            content: Option<Vec<u8>>,
+        }
+        let mut pages = Vec::with_capacity(count as usize);
+        let mut prev: Option<u32> = None;
+        for _ in 0..count {
+            let idx = r.read_u32()?;
+            let perm = r.read_u8()?;
+            let epoch = r.read_u32()?;
+            let kind = r.read_u8()?;
+            if idx as usize >= self.pages.len() || perm > 0x07 || perm == 0 {
+                return Err(EmuError::Io(format!(
+                    "savestate: página inválida idx={idx} perm={perm}"
+                )));
+            }
+            if prev.is_some_and(|p| idx <= p) {
+                return Err(EmuError::Io(
+                    "savestate: páginas fora de ordem/duplicadas".into(),
+                ));
+            }
+            prev = Some(idx);
+            let content = match kind {
+                0 => Some(vec![0u8; 4096]),
+                1 => Some(r.read_bytes(4096)?),
+                2 => None,
+                k => {
+                    return Err(EmuError::Io(format!(
+                        "savestate: tipo de página inválido: {k}"
+                    )))
+                }
+            };
+            pages.push(Page {
+                idx,
+                perm,
+                epoch,
+                content,
+            });
+        }
+
+        // Desmapeia tudo o que está mapeado hoje (coalescido em faixas
+        // contíguas p/ não fazer um mprotect por página).
+        let mut i = 0usize;
+        while i < self.pages.len() {
+            if self.pages[i] & 0x80 == 0 {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < self.pages.len() && self.pages[i] & 0x80 != 0 {
+                i += 1;
+            }
+            // SAFETY: faixa dentro da reserva de 4 GB.
+            unsafe {
+                libc::mprotect(
+                    self.base.add(start * 4096) as *mut libc::c_void,
+                    (i - start) * 4096,
+                    libc::PROT_NONE,
+                );
+            }
+        }
+        for p in &mut self.pages {
+            *p = 0;
+        }
+        for e in &mut self.write_epoch {
+            *e = 0;
+        }
+
+        // Mapeia as páginas do snapshot (coalescendo faixas contíguas
+        // de mesma permissão), escreve o conteúdo e restaura épocas.
+        let mut j = 0usize;
+        while j < pages.len() {
+            let start = pages[j].idx;
+            let perm = pages[j].perm;
+            let mut n = 1usize;
+            while j + n < pages.len()
+                && pages[j + n].idx == start + n as u32
+                && pages[j + n].perm == perm
+            {
+                n += 1;
+            }
+            // Mapeia RW primeiro (conteúdo pode ir p/ página R-X), e
+            // só depois aplica a permissão final da faixa.
+            self.map_region(
+                start * 4096,
+                n * 4096,
+                perms::READ | perms::WRITE,
+            )?;
+            for page in &pages[j..j + n] {
+                if let Some(content) = &page.content {
+                    // SAFETY: faixa recém-mapeada RW acima.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            content.as_ptr(),
+                            self.base.add(page.idx as usize * 4096),
+                            4096,
+                        );
+                    }
+                }
+                self.write_epoch[page.idx as usize] = page.epoch;
+            }
+            if perm as u32 != perms::READ | perms::WRITE {
+                self.map_region(start * 4096, n * 4096, perm as u32)?;
+            }
+            j += n;
+        }
+        Ok(())
+    }
+}

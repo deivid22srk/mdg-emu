@@ -112,3 +112,41 @@ impl ComRegistry {
             .unwrap_or(0)
     }
 }
+
+/// Intern de strings do savestate: `kind`/`methods` são `&'static str`
+/// (tabelas do código); no load eles vêm do arquivo como `String`.
+/// Vazamos uma cópia por string DISTINTA já vista no processo (mapa
+/// global) — o conjunto é fechado (nomes de tipos/métodos COM), então
+/// loads repetidos não vazam de novo.
+pub fn intern(s: &str) -> &'static str {
+    static INTERNED: std::sync::LazyLock<
+        std::sync::Mutex<HashMap<String, &'static str>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+    let mut map = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = map.get(s) {
+        return v;
+    }
+    let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
+    map.insert(s.to_string(), leaked);
+    leaked
+}
+
+impl ComRegistry {
+    /// Próximo id a alocar (savestate: ids não podem reusar).
+    pub fn next_id(&self) -> u32 {
+        self.next_id
+    }
+
+    /// Restaura o registro inteiro de uma vez (savestate), rebuildando
+    /// os índices `this`/`id`.
+    pub fn restore(&mut self, objects: Vec<ComObject>, next_id: u32) {
+        self.by_this_idx.clear();
+        self.by_id_idx.clear();
+        for (pos, obj) in objects.iter().enumerate() {
+            self.by_this_idx.insert(obj.this, pos);
+            self.by_id_idx.insert(obj.id, pos);
+        }
+        self.objects = objects;
+        self.next_id = next_id.max(1);
+    }
+}

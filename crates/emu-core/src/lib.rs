@@ -53,6 +53,7 @@ pub mod d3dx_image;
 pub mod ddraw;
 pub mod directshow;
 pub mod imalloc;
+pub mod savestate;
 
 /// Contadores de diagnóstico do `mmioOpenA` (despejados como `[mmio]` sob
 /// `EMU_PROF`): aberturas que acharam o arquivo (`hit`) vs sínteses de WAV

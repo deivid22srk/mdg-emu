@@ -112,3 +112,85 @@ pub trait CpuBackend {
     /// Nome do backend ("interp", "jit-aarch64").
     fn name(&self) -> &'static str;
 }
+
+/// Savestate (ACHADO-045): registradores completos (GPR/EIP/EFLAGS,
+/// segmentos+bases, XMM/MXCSR, MMX). O x87 vive no `Fpu` (emu-cpu).
+impl crate::snapshot::Snapshot for Registers {
+    fn snapshot_version(&self) -> u32 {
+        1
+    }
+
+    fn save(&self, w: &mut dyn crate::snapshot::SnapshotWriter) -> EmuResult<()> {
+        for v in [
+            self.eax, self.ecx, self.edx, self.ebx, self.esp, self.ebp, self.esi, self.edi,
+            self.eip, self.eflags,
+        ] {
+            w.write_u32(v)?;
+        }
+        for v in [self.cs, self.ds, self.es, self.fs, self.gs, self.ss] {
+            w.write_u16(v)?;
+        }
+        w.write_u32(self.fs_base)?;
+        w.write_u32(self.gs_base)?;
+        for xmm in &self.xmm {
+            for v in xmm {
+                w.write_u32(*v)?;
+            }
+        }
+        w.write_u32(self.mxcsr)?;
+        for v in &self.mm {
+            w.write_u64(*v)?;
+        }
+        Ok(())
+    }
+
+    fn load(&mut self, r: &mut dyn crate::snapshot::SnapshotReader) -> EmuResult<()> {
+        // Lê tudo antes de tocar em `self` (payload truncado não deixa
+        // registradores pela metade).
+        let mut gpr = [0u32; 10];
+        for v in &mut gpr {
+            *v = r.read_u32()?;
+        }
+        let mut seg = [0u16; 6];
+        for v in &mut seg {
+            *v = r.read_u16()?;
+        }
+        let fs_base = r.read_u32()?;
+        let gs_base = r.read_u32()?;
+        let mut xmm = [[0u32; 4]; 8];
+        for reg in &mut xmm {
+            for v in reg {
+                *v = r.read_u32()?;
+            }
+        }
+        let mxcsr = r.read_u32()?;
+        let mut mm = [0u64; 8];
+        for v in &mut mm {
+            *v = r.read_u64()?;
+        }
+        *self = Registers {
+            eax: gpr[0],
+            ecx: gpr[1],
+            edx: gpr[2],
+            ebx: gpr[3],
+            esp: gpr[4],
+            ebp: gpr[5],
+            esi: gpr[6],
+            edi: gpr[7],
+            eip: gpr[8],
+            eflags: gpr[9],
+            cs: seg[0],
+            ds: seg[1],
+            es: seg[2],
+            fs: seg[3],
+            gs: seg[4],
+            ss: seg[5],
+            fs_base,
+            gs_base,
+            xmm,
+            mxcsr,
+            mm,
+        };
+        Ok(())
+    }
+}

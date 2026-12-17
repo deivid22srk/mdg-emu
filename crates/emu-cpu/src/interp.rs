@@ -224,6 +224,12 @@ impl Interpreter {
         Self::default()
     }
 
+    /// Reancora o TSC (`rdtsc`) no instante atual (savestate/resume:
+    /// o tempo de parede entre save e load não entra no contador).
+    pub fn reset_tsc(&mut self) {
+        self.tsc_start = std::time::Instant::now();
+    }
+
     /// Lista de registradores de 8 bits (ordem de codificação com mod/rm).
     fn reg8_get(regs: &Registers, idx: u8) -> u32 {
         match idx {

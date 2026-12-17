@@ -12404,3 +12404,841 @@ mod tests {
         assert!(sink.frames_pushed() >= 8);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Savestate (ACHADO-045): estado global D3D8/DirectInput + re-upload GPU.
+//
+// `DEV_STATE`/`DI_*` são globais do processo (não cabem no `Machine`),
+// chaveados por id de device / `this` do objeto COM. O save filtra só
+// as entradas dos objetos DESTA máquina; o load substitui essas
+// entradas (e remove as que a máquina tinha e o arquivo não tem, p/
+// não vazar estado da trajetória anterior p/ a restaurada).
+// ---------------------------------------------------------------------------
+
+use emu_api::snapshot::{SnapshotReader, SnapshotWriter};
+use emu_state::{
+    read_bool, read_count, read_f32, read_i32, read_vec, write_bool, write_count, write_f32,
+    write_i32, write_vec,
+};
+
+fn dev_key(m: &Machine, device: Address) -> u32 {
+    let id = m.com_data(device, 13);
+    if id != 0 {
+        id
+    } else {
+        device
+    }
+}
+
+fn device_keys(m: &Machine) -> Vec<u32> {
+    m.com
+        .objects
+        .iter()
+        .filter(|o| o.kind == "IDirect3DDevice8")
+        .map(|o| dev_key(m, o.this))
+        .collect()
+}
+
+fn di_device_addrs(m: &Machine) -> Vec<Address> {
+    m.com
+        .objects
+        .iter()
+        .filter(|o| o.kind == "IDirectInputDevice8")
+        .map(|o| o.this)
+        .collect()
+}
+
+fn write_map_u32_u32(
+    w: &mut dyn SnapshotWriter,
+    map: &HashMap<u32, u32>,
+) -> EmuResult<()> {
+    let mut v: Vec<(&u32, &u32)> = map.iter().collect();
+    v.sort();
+    write_count(w, v.len())?;
+    for (k, val) in v {
+        w.write_u32(*k)?;
+        w.write_u32(*val)?;
+    }
+    Ok(())
+}
+
+fn read_map_u32_u32(r: &mut dyn SnapshotReader) -> EmuResult<HashMap<u32, u32>> {
+    let n = read_count(r, 1 << 20, "mapa u32")?;
+    let mut map = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let k = r.read_u32()?;
+        let v = r.read_u32()?;
+        map.insert(k, v);
+    }
+    Ok(map)
+}
+
+fn write_state_block(w: &mut dyn SnapshotWriter, b: &StateBlock) -> EmuResult<()> {
+    write_map_u32_u32(w, &b.render_states)?;
+    let mut tss: Vec<(&(u32, u32), &u32)> = b.tss.iter().collect();
+    tss.sort();
+    write_count(w, tss.len())?;
+    for ((stage, ty), v) in tss {
+        w.write_u32(*stage)?;
+        w.write_u32(*ty)?;
+        w.write_u32(*v)?;
+    }
+    write_map_u32_u32(w, &b.textures)?;
+    write_bool(w, b.material.is_some())?;
+    for v in b.material.unwrap_or([0; 17]) {
+        w.write_u32(v)?;
+    }
+    let mut lights: Vec<(&u32, &([u32; 26], bool))> = b.lights.iter().collect();
+    lights.sort_by_key(|(k, _)| **k);
+    write_count(w, lights.len())?;
+    for (idx, (light, enabled)) in lights {
+        w.write_u32(*idx)?;
+        for v in light {
+            w.write_u32(*v)?;
+        }
+        write_bool(w, *enabled)?;
+    }
+    let mut planes: Vec<(&u32, &[f32; 4])> = b.clip_planes.iter().collect();
+    planes.sort_by_key(|(k, _)| **k);
+    write_count(w, planes.len())?;
+    for (idx, plane) in planes {
+        w.write_u32(*idx)?;
+        for v in plane {
+            write_f32(w, *v)?;
+        }
+    }
+    w.write_u32(b.vs_handle)?;
+    w.write_u32(b.ps_handle)?;
+    for map in [&b.vs_constants, &b.ps_constants] {
+        let mut v: Vec<(&u32, &[f32; 4])> = map.iter().collect();
+        v.sort_by_key(|(k, _)| **k);
+        write_count(w, v.len())?;
+        for (reg, c) in v {
+            w.write_u32(*reg)?;
+            for x in c {
+                write_f32(w, *x)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_state_block(r: &mut dyn SnapshotReader) -> EmuResult<StateBlock> {
+    let render_states = read_map_u32_u32(r)?;
+    let n = read_count(r, 1 << 20, "tss")?;
+    let mut tss = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let stage = r.read_u32()?;
+        let ty = r.read_u32()?;
+        let v = r.read_u32()?;
+        tss.insert((stage, ty), v);
+    }
+    let textures = read_map_u32_u32(r)?;
+    let has_material = read_bool(r)?;
+    let mut material = [0u32; 17];
+    for v in &mut material {
+        *v = r.read_u32()?;
+    }
+    let n = read_count(r, 4096, "luzes")?;
+    let mut lights = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let idx = r.read_u32()?;
+        let mut light = [0u32; 26];
+        for v in &mut light {
+            *v = r.read_u32()?;
+        }
+        let enabled = read_bool(r)?;
+        lights.insert(idx, (light, enabled));
+    }
+    let n = read_count(r, 4096, "clip planes")?;
+    let mut clip_planes = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let idx = r.read_u32()?;
+        let mut plane = [0f32; 4];
+        for v in &mut plane {
+            *v = read_f32(r)?;
+        }
+        clip_planes.insert(idx, plane);
+    }
+    let vs_handle = r.read_u32()?;
+    let ps_handle = r.read_u32()?;
+    let mut consts = [HashMap::new(), HashMap::new()];
+    for map in &mut consts {
+        let n = read_count(r, 65536, "constantes de shader")?;
+        for _ in 0..n {
+            let reg = r.read_u32()?;
+            let mut c = [0f32; 4];
+            for x in &mut c {
+                *x = read_f32(r)?;
+            }
+            map.insert(reg, c);
+        }
+    }
+    let [vs_constants, ps_constants] = consts;
+    Ok(StateBlock {
+        render_states,
+        tss,
+        textures,
+        material: has_material.then_some(material),
+        lights,
+        clip_planes,
+        vs_handle,
+        ps_handle,
+        vs_constants,
+        ps_constants,
+    })
+}
+
+fn write_dev_state(w: &mut dyn SnapshotWriter, s: &DevState) -> EmuResult<()> {
+    // A parte "corrente" é um StateBlock + extras (paleta/gamma/
+    // shaders criados/blocos finalizados/gravação em curso).
+    let current = StateBlock {
+        render_states: s.render_states.clone(),
+        tss: s.tss.clone(),
+        textures: HashMap::new(),
+        material: s.material_set.then_some(s.material),
+        lights: s.lights.clone(),
+        clip_planes: s.clip_planes.clone(),
+        vs_handle: 0,
+        ps_handle: 0,
+        vs_constants: s.vs_constants.clone(),
+        ps_constants: s.ps_constants.clone(),
+    };
+    write_state_block(w, &current)?;
+    for v in &s.palette {
+        w.write_u32(*v)?;
+    }
+    for v in &s.gamma {
+        w.write_u16(*v)?;
+    }
+    write_bool(w, s.gamma_set)?;
+    let mut vs: Vec<(&u32, &VsShader)> = s.vs_shaders.iter().collect();
+    vs.sort_by_key(|(k, _)| **k);
+    write_count(w, vs.len())?;
+    for (handle, sh) in vs {
+        w.write_u32(*handle)?;
+        write_count(w, sh.decl.len())?;
+        for t in &sh.decl {
+            w.write_u32(*t)?;
+        }
+        write_count(w, sh.func.len())?;
+        for t in &sh.func {
+            w.write_u32(*t)?;
+        }
+        w.write_u32(sh.fvf)?;
+    }
+    let mut ps: Vec<(&u32, &Vec<u32>)> = s.ps_shaders.iter().collect();
+    ps.sort_by_key(|(k, _)| **k);
+    write_count(w, ps.len())?;
+    for (handle, func) in ps {
+        w.write_u32(*handle)?;
+        write_count(w, func.len())?;
+        for t in func {
+            w.write_u32(*t)?;
+        }
+    }
+    w.write_u32(s.next_shader_handle)?;
+    let mut blocks: Vec<(&u32, &StateBlock)> = s.state_blocks.iter().collect();
+    blocks.sort_by_key(|(k, _)| **k);
+    write_count(w, blocks.len())?;
+    for (token, block) in blocks {
+        w.write_u32(*token)?;
+        write_state_block(w, block)?;
+    }
+    write_bool(w, s.recording.is_some())?;
+    if let Some(block) = &s.recording {
+        write_state_block(w, block)?;
+    }
+    Ok(())
+}
+
+fn read_dev_state(r: &mut dyn SnapshotReader) -> EmuResult<DevState> {
+    let current = read_state_block(r)?;
+    let mut palette = [0u32; 256];
+    for v in &mut palette {
+        *v = r.read_u32()?;
+    }
+    let mut gamma = [0u16; 768];
+    for v in &mut gamma {
+        *v = r.read_u16()?;
+    }
+    let gamma_set = read_bool(r)?;
+    let n = read_count(r, 65536, "vertex shaders")?;
+    let mut vs_shaders = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let handle = r.read_u32()?;
+        let nd = read_count(r, 1 << 20, "decl de VS")?;
+        let mut decl = Vec::with_capacity(nd);
+        for _ in 0..nd {
+            decl.push(r.read_u32()?);
+        }
+        let nf = read_count(r, 1 << 20, "func de VS")?;
+        let mut func = Vec::with_capacity(nf);
+        for _ in 0..nf {
+            func.push(r.read_u32()?);
+        }
+        let fvf = r.read_u32()?;
+        vs_shaders.insert(handle, VsShader { decl, func, fvf });
+    }
+    let n = read_count(r, 65536, "pixel shaders")?;
+    let mut ps_shaders = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let handle = r.read_u32()?;
+        let nf = read_count(r, 1 << 20, "func de PS")?;
+        let mut func = Vec::with_capacity(nf);
+        for _ in 0..nf {
+            func.push(r.read_u32()?);
+        }
+        ps_shaders.insert(handle, func);
+    }
+    let next_shader_handle = r.read_u32()?;
+    let n = read_count(r, 65536, "state blocks")?;
+    let mut state_blocks = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let token = r.read_u32()?;
+        state_blocks.insert(token, read_state_block(r)?);
+    }
+    let recording = if read_bool(r)? {
+        Some(read_state_block(r)?)
+    } else {
+        None
+    };
+    Ok(DevState {
+        render_states: current.render_states,
+        tss: current.tss,
+        material: current.material.unwrap_or([0; 17]),
+        material_set: current.material.is_some(),
+        lights: current.lights,
+        clip_planes: current.clip_planes,
+        palette,
+        gamma,
+        gamma_set,
+        vs_constants: current.vs_constants,
+        ps_constants: current.ps_constants,
+        vs_shaders,
+        ps_shaders,
+        next_shader_handle,
+        state_blocks,
+        recording,
+    })
+}
+
+/// Grava `DEV_STATE` (devices desta máquina) + estado DirectInput
+/// global dos dispositivos desta máquina.
+pub(crate) fn snapshot_globals_save(
+    m: &Machine,
+    w: &mut dyn SnapshotWriter,
+) -> EmuResult<()> {
+    let keys = device_keys(m);
+    w.write_u64(NEXT_DEV_ID.load(std::sync::atomic::Ordering::Relaxed) as u64)?;
+    w.write_u64(TEX_MEM_USED.load(std::sync::atomic::Ordering::Relaxed))?;
+    {
+        let map = DEV_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let present: Vec<u32> = keys
+            .iter()
+            .copied()
+            .filter(|k| map.contains_key(k))
+            .collect();
+        write_count(w, present.len())?;
+        for k in present {
+            w.write_u32(k)?;
+            write_dev_state(w, &map[&k])?;
+        }
+    }
+    let addrs = di_device_addrs(m);
+    {
+        let acquired = ACQUIRED_DEVS.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<Address> = addrs
+            .iter()
+            .copied()
+            .filter(|a| acquired.contains(a))
+            .collect();
+        write_count(w, mine.len())?;
+        for a in mine {
+            w.write_u32(a)?;
+        }
+    }
+    {
+        let props = DI_PROPS_DWORD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut mine: Vec<(&(Address, u32, u32), &u32)> = props
+            .iter()
+            .filter(|((this, _, _), _)| addrs.contains(this))
+            .collect();
+        mine.sort();
+        write_count(w, mine.len())?;
+        for ((this, id, obj), v) in mine {
+            w.write_u32(*this)?;
+            w.write_u32(*id)?;
+            w.write_u32(*obj)?;
+            w.write_u32(*v)?;
+        }
+    }
+    {
+        let props = DI_PROPS_RANGE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut mine: Vec<(&(Address, u32, u32), &(i32, i32))> = props
+            .iter()
+            .filter(|((this, _, _), _)| addrs.contains(this))
+            .collect();
+        mine.sort();
+        write_count(w, mine.len())?;
+        for ((this, id, obj), (lo, hi)) in mine {
+            w.write_u32(*this)?;
+            w.write_u32(*id)?;
+            w.write_u32(*obj)?;
+            write_i32(w, *lo)?;
+            write_i32(w, *hi)?;
+        }
+    }
+    w.write_u32(DI_EVENT_SEQUENCE.load(std::sync::atomic::Ordering::Relaxed))?;
+    {
+        let buffers = DI_BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<Address> = addrs
+            .iter()
+            .copied()
+            .filter(|a| buffers.contains_key(a))
+            .collect();
+        write_count(w, mine.len())?;
+        for a in mine {
+            let st = &buffers[&a];
+            w.write_u32(a)?;
+            write_bool(w, st.overflowed)?;
+            write_vec(w, &st.last)?;
+            write_count(w, st.queue.len())?;
+            for e in &st.queue {
+                w.write_u32(e.ofs)?;
+                w.write_u32(e.data)?;
+                w.write_u32(e.timestamp)?;
+                w.write_u32(e.sequence)?;
+            }
+        }
+    }
+    {
+        let formats = DI_DATA_FORMATS.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<Address> = addrs
+            .iter()
+            .copied()
+            .filter(|a| formats.contains_key(a))
+            .collect();
+        write_count(w, mine.len())?;
+        for a in mine {
+            let (size, objects) = &formats[&a];
+            w.write_u32(a)?;
+            w.write_u32(*size)?;
+            write_count(w, objects.len())?;
+            for (ofs, is_button, is_rel) in objects {
+                w.write_u32(*ofs)?;
+                write_bool(w, *is_button)?;
+                write_bool(w, *is_rel)?;
+            }
+        }
+    }
+    {
+        let remap = DI_ACTION_REMAP.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<Address> = addrs
+            .iter()
+            .copied()
+            .filter(|a| remap.contains_key(a))
+            .collect();
+        write_count(w, mine.len())?;
+        for a in mine {
+            let objects = &remap[&a];
+            w.write_u32(a)?;
+            write_count(w, objects.len())?;
+            for (event_ofs, live_ofs, is_button, is_rel) in objects {
+                w.write_u32(*event_ofs)?;
+                w.write_u32(*live_ofs)?;
+                write_bool(w, *is_button)?;
+                write_bool(w, *is_rel)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Estado global decodificado (aplicado só depois que o componente
+/// inteiro validou — ver `savestate.rs`).
+pub(crate) struct GlobalsSnapshot {
+    next_dev_id: u64,
+    tex_mem_used: u64,
+    dev_states: Vec<(u32, DevState)>,
+    acquired: Vec<Address>,
+    props_dword: Vec<((Address, u32, u32), u32)>,
+    props_range: Vec<((Address, u32, u32), (i32, i32))>,
+    event_sequence: u32,
+    buffers: Vec<(Address, DiBufferState)>,
+    formats: Vec<(Address, (u32, Vec<(u32, bool, bool)>))>,
+    remap: Vec<(Address, Vec<(u32, u32, bool, bool)>)>,
+}
+
+pub(crate) fn snapshot_globals_decode(
+    r: &mut dyn SnapshotReader,
+) -> EmuResult<GlobalsSnapshot> {
+    let next_dev_id = r.read_u64()?;
+    let tex_mem_used = r.read_u64()?;
+    let n = read_count(r, 4096, "dev states")?;
+    let mut dev_states = Vec::with_capacity(n);
+    for _ in 0..n {
+        let k = r.read_u32()?;
+        dev_states.push((k, read_dev_state(r)?));
+    }
+    let n = read_count(r, 4096, "dispositivos adquiridos")?;
+    let mut acquired = Vec::with_capacity(n);
+    for _ in 0..n {
+        acquired.push(r.read_u32()?);
+    }
+    let n = read_count(r, 1 << 20, "props DI dword")?;
+    let mut props_dword = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let id = r.read_u32()?;
+        let obj = r.read_u32()?;
+        let v = r.read_u32()?;
+        props_dword.push(((this, id, obj), v));
+    }
+    let n = read_count(r, 1 << 20, "props DI range")?;
+    let mut props_range = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let id = r.read_u32()?;
+        let obj = r.read_u32()?;
+        let lo = read_i32(r)?;
+        let hi = read_i32(r)?;
+        props_range.push(((this, id, obj), (lo, hi)));
+    }
+    let event_sequence = r.read_u32()?;
+    let n = read_count(r, 4096, "buffers DI")?;
+    let mut buffers = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let overflowed = read_bool(r)?;
+        let last = read_vec(r)?;
+        let nq = read_count(r, 1 << 20, "eventos DI")?;
+        let mut queue = std::collections::VecDeque::with_capacity(nq);
+        for _ in 0..nq {
+            queue.push_back(DiBufferedEvent {
+                ofs: r.read_u32()?,
+                data: r.read_u32()?,
+                timestamp: r.read_u32()?,
+                sequence: r.read_u32()?,
+            });
+        }
+        buffers.push((
+            this,
+            DiBufferState {
+                queue,
+                last,
+                overflowed,
+            },
+        ));
+    }
+    let n = read_count(r, 4096, "formatos DI")?;
+    let mut formats = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let size = r.read_u32()?;
+        let no = read_count(r, 65536, "objetos de formato DI")?;
+        let mut objects = Vec::with_capacity(no);
+        for _ in 0..no {
+            objects.push((r.read_u32()?, read_bool(r)?, read_bool(r)?));
+        }
+        formats.push((this, (size, objects)));
+    }
+    let n = read_count(r, 4096, "remap DI")?;
+    let mut remap = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let no = read_count(r, 65536, "objetos de remap DI")?;
+        let mut objects = Vec::with_capacity(no);
+        for _ in 0..no {
+            objects.push((
+                r.read_u32()?,
+                r.read_u32()?,
+                read_bool(r)?,
+                read_bool(r)?,
+            ));
+        }
+        remap.push((this, objects));
+    }
+    Ok(GlobalsSnapshot {
+        next_dev_id,
+        tex_mem_used,
+        dev_states,
+        acquired,
+        props_dword,
+        props_range,
+        event_sequence,
+        buffers,
+        formats,
+        remap,
+    })
+}
+
+/// Aplica o estado global decodificado. `old` é a máquina ANTES do
+/// load (p/ remover as entradas dela que o arquivo não traz).
+pub(crate) fn snapshot_globals_apply(old: &Machine, snap: GlobalsSnapshot) {
+    use std::sync::atomic::Ordering::Relaxed;
+    // NEXT_DEV_ID/TEX_MEM_USED são contadores do processo: nunca
+    // voltam (ids de device de outra máquina não podem colidir).
+    NEXT_DEV_ID.fetch_max(snap.next_dev_id as u32, Relaxed);
+    TEX_MEM_USED.store(snap.tex_mem_used, Relaxed);
+    DI_EVENT_SEQUENCE.fetch_max(snap.event_sequence, Relaxed);
+    let old_keys = device_keys(old);
+    let old_addrs = di_device_addrs(old);
+    {
+        let mut map = DEV_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        for k in &old_keys {
+            map.remove(k);
+        }
+        for (k, state) in snap.dev_states {
+            map.insert(k, state);
+        }
+    }
+    {
+        let mut acquired = ACQUIRED_DEVS.lock().unwrap_or_else(|e| e.into_inner());
+        for a in &old_addrs {
+            acquired.remove(a);
+        }
+        for a in snap.acquired {
+            acquired.insert(a);
+        }
+    }
+    {
+        let mut props = DI_PROPS_DWORD.lock().unwrap_or_else(|e| e.into_inner());
+        props.retain(|(this, _, _), _| !old_addrs.contains(this));
+        for (k, v) in snap.props_dword {
+            props.insert(k, v);
+        }
+    }
+    {
+        let mut props = DI_PROPS_RANGE.lock().unwrap_or_else(|e| e.into_inner());
+        props.retain(|(this, _, _), _| !old_addrs.contains(this));
+        for (k, v) in snap.props_range {
+            props.insert(k, v);
+        }
+    }
+    {
+        let mut buffers = DI_BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
+        for a in &old_addrs {
+            buffers.remove(a);
+        }
+        for (a, st) in snap.buffers {
+            buffers.insert(a, st);
+        }
+    }
+    {
+        let mut formats = DI_DATA_FORMATS.lock().unwrap_or_else(|e| e.into_inner());
+        for a in &old_addrs {
+            formats.remove(a);
+        }
+        for (a, f) in snap.formats {
+            formats.insert(a, f);
+        }
+    }
+    {
+        let mut remap = DI_ACTION_REMAP.lock().unwrap_or_else(|e| e.into_inner());
+        for a in &old_addrs {
+            remap.remove(a);
+        }
+        for (a, objects) in snap.remap {
+            remap.insert(a, objects);
+        }
+    }
+}
+
+/// Re-upload GPU pós-load (ACHADO-045): os `GpuResource` gravados nos
+/// slots COM são do backend da sessão do save. Recria cada textura/
+/// VB/IB no backend atual (destruindo o id antigo, que pode ser de
+/// outro recurso neste backend) e re-envia o conteúdo a partir dos
+/// buffers do guest (pixels/vértices vivem na memória restaurada).
+/// Sem GPU, zera os flags `has_gpu` — o caminho só-contadores segue.
+pub(crate) fn restore_gpu_resources(m: &mut Machine) {
+    // Anéis UP: recursos temporários do backend antigo; recriados sob
+    // demanda no próximo draw UP.
+    m.up_vb_ring = [(None, 0); 4];
+    m.up_ib_ring = [(None, 0); 2];
+    m.up_vb_next = 0;
+    m.up_ib_next = 0;
+    if m.gpu.is_none() {
+        for obj in &mut m.com.objects {
+            match obj.kind {
+                "IDirect3DTexture8" | "IDirect3DCubeTexture8"
+                | "IDirect3DVolumeTexture8" => {
+                    if obj.data.len() > 5 {
+                        obj.data[4] = 0;
+                        obj.data[5] = 0;
+                    }
+                }
+                "IDirect3DVertexBuffer8" | "IDirect3DIndexBuffer8" => {
+                    if obj.data.len() > 4 {
+                        obj.data[3] = 0;
+                        obj.data[4] = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+    // Paleta P8 corrente (do DEV_STATE restaurado).
+    for key in device_keys(m) {
+        let palette = {
+            let map = DEV_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&key).map(|s| s.palette)
+        };
+        if let (Some(palette), Some(gpu)) = (palette, m.gpu.as_mut()) {
+            gpu.set_palette(palette);
+        }
+    }
+    let thises: Vec<Address> = m.com.objects.iter().map(|o| o.this).collect();
+    for this in thises {
+        let Some(obj) = m.com.by_this(this).cloned() else {
+            continue;
+        };
+        match obj.kind {
+            "IDirect3DTexture8" | "IDirect3DCubeTexture8"
+            | "IDirect3DVolumeTexture8" => {
+                if obj.data.len() < 15 {
+                    continue;
+                }
+                let (w, h, levels, fmt) =
+                    (obj.data[0], obj.data[1], obj.data[2], obj.data[3]);
+                let (old_gpu, had_gpu) = (obj.data[4], obj.data[5]);
+                if had_gpu != 0 {
+                    if let Some(gpu) = m.gpu.as_mut() {
+                        let _ = gpu.destroy(GpuResource(old_gpu));
+                    }
+                }
+                let faces = if obj.kind == "IDirect3DCubeTexture8" {
+                    6
+                } else {
+                    1
+                };
+                let depth = if obj.kind == "IDirect3DVolumeTexture8" {
+                    obj.data[9].max(1)
+                } else {
+                    1
+                };
+                let created = d3d_fmt_to_texture_format(fmt).and_then(|tf| {
+                    m.gpu.as_mut().and_then(|g| {
+                        g.create_texture(TextureDesc {
+                            format: tf,
+                            extent: Extent2D {
+                                width: w,
+                                height: h,
+                            },
+                            levels,
+                            usage: TextureUsage::Sampled,
+                            faces,
+                            depth,
+                        })
+                        .ok()
+                    })
+                });
+                match created {
+                    Some(res) => {
+                        m.com_set_data(this, 4, res.0);
+                        m.com_set_data(this, 5, 1);
+                        // Re-envia todos os níveis/faces do buffer guest.
+                        for face in 0..faces {
+                            for level in 0..levels.max(1) {
+                                if obj.kind == "IDirect3DCubeTexture8" {
+                                    let bpp = d3d_fmt_bpp(fmt).max(1);
+                                    let chain =
+                                        mip_chain_bytes(w, h, bpp, levels);
+                                    let src = obj.data[6]
+                                        .wrapping_add(chain.wrapping_mul(face))
+                                        .wrapping_add(mip_offset_bytes(
+                                            w, h, bpp, level,
+                                        ));
+                                    let (mw, _) = mip_dims(w, h, level);
+                                    submit_texture_upload_from(
+                                        m,
+                                        this,
+                                        level,
+                                        src,
+                                        mw.saturating_mul(bpp),
+                                        None,
+                                        face,
+                                    );
+                                } else if obj.kind
+                                    == "IDirect3DVolumeTexture8"
+                                {
+                                    let bpp = d3d_fmt_bpp(fmt).max(1);
+                                    let base = obj.data[6].wrapping_add(
+                                        mip_offset_bytes_3d(
+                                            w, h, depth, bpp, level,
+                                        ),
+                                    );
+                                    let (mw, mh) = mip_dims(w, h, level);
+                                    let md = mip_depth(depth, level);
+                                    submit_texture_upload_box(
+                                        m,
+                                        this,
+                                        level,
+                                        base,
+                                        mw.saturating_mul(bpp),
+                                        Some((0, 0, 0, mw, mh, md)),
+                                    );
+                                } else {
+                                    submit_texture_upload(m, this, level, None);
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        m.com_set_data(this, 4, 0);
+                        m.com_set_data(this, 5, 0);
+                    }
+                }
+            }
+            "IDirect3DVertexBuffer8" | "IDirect3DIndexBuffer8" => {
+                if obj.data.len() < 5 {
+                    continue;
+                }
+                let (addr, len) = (obj.data[0], obj.data[1]);
+                let (old_gpu, had_gpu) = (obj.data[3], obj.data[4]);
+                if had_gpu != 0 {
+                    if let Some(gpu) = m.gpu.as_mut() {
+                        let _ = gpu.destroy(GpuResource(old_gpu));
+                    }
+                }
+                let usage = if obj.kind == "IDirect3DVertexBuffer8" {
+                    BufferUsage::Vertex
+                } else {
+                    BufferUsage::Index
+                };
+                let created = m.gpu.as_mut().and_then(|g| {
+                    g.create_buffer(BufferDesc {
+                        size: len.max(4) as u64,
+                        usage,
+                        dynamic: false,
+                    })
+                    .ok()
+                });
+                match created {
+                    Some(res) => {
+                        m.com_set_data(this, 3, res.0);
+                        m.com_set_data(this, 4, 1);
+                        if addr != 0 && len > 0 {
+                            if let Ok(bytes) = m.mem.slice(addr, len as usize) {
+                                let bytes = bytes.to_vec();
+                                if let Some(gpu) = m.gpu.as_mut() {
+                                    let _ =
+                                        gpu.update_buffer_ref(res, 0, &bytes);
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        m.com_set_data(this, 3, 0);
+                        m.com_set_data(this, 4, 0);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(gpu) = m.gpu.as_mut() {
+        let _ = gpu.flush();
+    }
+}
