@@ -233,6 +233,17 @@ pub trait HleContext {
     /// Registra um objeto nomeado.
     fn register_named_object(&mut self, name: &str);
 
+    /// Handle do objeto de sincronização nomeado nesta máquina
+    /// (`CreateMutexA`/`OpenEventA` por nome). O estado é por
+    /// `Machine` — um mapa global vazaria handles de uma execução
+    /// para outra no mesmo processo (relaunch no Android, testes).
+    fn named_sync_handle(&self, _name: &str) -> Option<u32> {
+        None
+    }
+
+    /// Registra `name -> handle` nesta máquina.
+    fn register_named_sync(&mut self, _name: &str, _handle: u32) {}
+
     /// Bloqueia a thread atual à espera de um handle.
     fn block_current_thread(&mut self, handle: u32);
 
@@ -390,9 +401,19 @@ pub trait HleContext {
         _timeout_ms: u32,
         _alertable: bool,
         _msg_wake_mask: Option<u32>,
+        _msg_input_available: bool,
     ) -> u32 {
         0xFFFF_FFFF // WAIT_FAILED
     }
+
+    /// Marca o wait bloqueado da thread corrente como "interno" do
+    /// handler: ao acordar, o escalonador NÃO sobrescreve `eax` com o
+    /// resultado do wait — o retorno do handler é o valor final. É o
+    /// caso do `GetOverlappedResult(bWait=TRUE)`, que espera o evento
+    /// do OVERLAPPED mas devolve TRUE/FALSE próprio: sem isto o wake
+    /// gravava `WAIT_OBJECT_0` (0) por cima do `Ok(1)` e a função
+    /// parecia falhar justamente no sucesso.
+    fn wait_preserve_return(&mut self) {}
 
     /// Aquisição com distinção de abandono: 0 = adquirido,
     /// 1 = adquirido abandonado (mutex cujo dono morreu),
@@ -456,6 +477,10 @@ pub trait HleContext {
 
     /// `InitializeCriticalSection` no endereço guest `addr`.
     fn cs_init(&mut self, _addr: u32) {}
+    /// `InitializeCriticalSectionAndSpinCount`/`Ex`: idem, com spin.
+    fn cs_init_spin(&mut self, addr: u32, _spin: u32) {
+        self.cs_init(addr);
+    }
     /// `EnterCriticalSection`: adquire ou bloqueia a thread corrente.
     fn cs_enter(&mut self, _addr: u32) {}
     /// `TryEnterCriticalSection`: `true` se adquiriu sem bloquear.
@@ -492,6 +517,13 @@ pub trait HleContext {
     /// Mensagens pendentes na fila da thread corrente (p/ MsgWait).
     fn msg_queue_len(&self) -> usize {
         0
+    }
+
+    /// `PostThreadMessageA(idThread, msg, w, l)`: posta mensagem de
+    /// thread (hwnd NULL) na fila da thread com esse TID. `false` se
+    /// o TID não existe (ou a thread já terminou).
+    fn post_msg_to_thread(&mut self, _tid: u32, _msg: u32, _wparam: u32, _lparam: u32) -> bool {
+        false
     }
 
     /// `GetMessage` com fila vazia: bloqueia a thread corrente até
@@ -546,13 +578,16 @@ pub trait HleContext {
     }
 
     /// `CreateFileMappingA` com tamanho (0 = tamanho do arquivo;
-    /// handle -1 = mapping anônimo de `size` bytes).
-    fn file_mapping_create_ex(&mut self, handle: u32, _size: u64) -> u32 {
+    /// handle -1 = mapping anônimo de `size` bytes) e `flProtect`
+    /// (PAGE_READONLY/PAGE_READWRITE/...: view só-leitura não propaga
+    /// escrita para o arquivo).
+    fn file_mapping_create_ex(&mut self, handle: u32, _size: u64, _protect: u32) -> u32 {
         self.file_mapping_create(handle)
     }
 
-    /// `MapViewOfFile` com offset/tamanho 64 bits.
-    fn file_mapping_view_ex(&mut self, mapping: u32, offset: u64, len: u64) -> u32 {
+    /// `MapViewOfFile` com offset/tamanho 64 bits e `dwDesiredAccess`
+    /// (FILE_MAP_READ/WRITE/COPY).
+    fn file_mapping_view_ex(&mut self, mapping: u32, offset: u64, len: u64, _access: u32) -> u32 {
         self.file_mapping_view(mapping, offset as u32, len as u32)
     }
 

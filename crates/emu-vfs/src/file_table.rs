@@ -67,6 +67,11 @@ pub struct FindEntry {
 struct OpenFile {
     handle: u32,
     file: OpenFileData,
+    /// Referências vivas: 1 do handle do guest + 1 por file mapping
+    /// e por view aberta sobre ele. `CloseHandle(file)` com mapping
+    /// vivo NÃO fecha o arquivo (semântica do Windows: o mapping
+    /// mantém o arquivo aberto até a última view sair).
+    refs: u32,
 }
 
 struct FindState {
@@ -425,6 +430,7 @@ impl FileTable {
                         self.files.push(OpenFile {
                             handle,
                             file: OpenFileData::Host(file),
+                            refs: 1,
                         });
                         handle
                     }
@@ -446,6 +452,7 @@ impl FileTable {
                         self.files.push(OpenFile {
                             handle,
                             file: OpenFileData::Iso(Cursor::new(bytes)),
+                            refs: 1,
                         });
                         handle
                     }
@@ -499,6 +506,7 @@ impl FileTable {
                 self.files.push(OpenFile {
                     handle,
                     file: OpenFileData::Host(file),
+                    refs: 1,
                 });
                 handle
             }
@@ -528,6 +536,7 @@ impl FileTable {
                 self.files.push(OpenFile {
                     handle,
                     file: OpenFileData::Host(file),
+                    refs: 1,
                 });
                 handle
             }
@@ -966,14 +975,34 @@ impl FileTable {
         }
     }
 
-    /// Fecha um handle.
+    /// Fecha um handle (solta uma referência; o arquivo só fecha de
+    /// verdade quando a última referência — mapping/view — sai).
     pub fn close(&mut self, handle: u32) -> bool {
-        if let Some(pos) = self.files.iter().position(|f| f.handle == handle) {
-            self.files.remove(pos);
-            true
-        } else {
-            false
+        self.release(handle)
+    }
+
+    /// Retém o arquivo aberto (file mapping/view): `CloseHandle` do
+    /// guest depois disto não o fecha. `false` se o handle não existe.
+    pub fn retain(&mut self, handle: u32) -> bool {
+        match self.files.iter_mut().find(|f| f.handle == handle) {
+            Some(f) => {
+                f.refs += 1;
+                true
+            }
+            None => false,
         }
+    }
+
+    /// Solta uma referência retida; remove a entrada na última.
+    pub fn release(&mut self, handle: u32) -> bool {
+        let Some(pos) = self.files.iter().position(|f| f.handle == handle) else {
+            return false;
+        };
+        self.files[pos].refs = self.files[pos].refs.saturating_sub(1);
+        if self.files[pos].refs == 0 {
+            self.files.remove(pos);
+        }
+        true
     }
 
     /// Atributos de um caminho (`GetFileAttributesA`). Um override de

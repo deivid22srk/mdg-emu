@@ -2903,6 +2903,12 @@ fn dispatch_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let message = ctx.memory_read_u32(msg + 4)?;
     let wparam = ctx.memory_read_u32(msg + 8)?;
     let lparam = ctx.memory_read_u32(msg + 12)?;
+    // WM_TIMER de SetTimer com TIMERPROC: lParam é o proc e o
+    // DispatchMessage o chama na thread dona (semântica real).
+    if message == 0x0113 && lparam != 0 {
+        let time = ctx.tick_count();
+        return ctx.call_guest(lparam, &[hwnd, message, wparam, time]);
+    }
     let r = ctx.call_wndproc(hwnd, message, wparam, lparam)?;
     Ok(r)
 }
@@ -3248,11 +3254,26 @@ fn translate_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 }
 
 fn post_quit_message(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // PostQuitMessage(nExitCode): enfileira WM_QUIT; o GetMessage devolve
-    // 0 quando o retira, encerrando o loop. Antes era no-op (nunca postava).
+    // PostQuitMessage(nExitCode): WM_QUIT (hwnd NULL) na fila da
+    // thread CHAMADORA; o GetMessage dela devolve 0 ao retirá-lo.
     let code = ctx.arg32(0)?;
-    ctx.post_msg(ctx.main_hwnd(), 0x0012, code, 0); // WM_QUIT
+    ctx.post_msg(0, 0x0012, code, 0); // WM_QUIT
     Ok(0)
+}
+
+fn post_thread_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // PostThreadMessageA(idThread, Msg, wParam, lParam): mensagem
+    // de thread (hwnd NULL) na fila do TID alvo.
+    let tid = ctx.arg32(0)?;
+    let msg = ctx.arg32(1)?;
+    let wparam = ctx.arg32(2)?;
+    let lparam = ctx.arg32(3)?;
+    if ctx.post_msg_to_thread(tid, msg, wparam, lparam) {
+        Ok(1)
+    } else {
+        ctx.set_last_error(1444); // ERROR_INVALID_THREAD_ID
+        Ok(0)
+    }
 }
 
 fn post_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
@@ -3263,7 +3284,9 @@ fn post_message_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let msg = ctx.arg32(1)?;
     let wparam = ctx.arg32(2)?;
     let lparam = ctx.arg32(3)?;
-    let hwnd = if hwnd != 0 { hwnd } else { ctx.main_hwnd() };
+    // hwnd NULL = mensagem de thread: fila da chamadora (o roteamento
+    // no Machine trata hwnd 0 assim); HWND_BROADCAST vai p/ principal.
+    let hwnd = if hwnd == 0xFFFF { ctx.main_hwnd() } else { hwnd };
     ctx.post_msg(hwnd, msg, wparam, lparam);
     Ok(1)
 }
@@ -3450,7 +3473,7 @@ pub fn module() -> HleModule {
             f("GetSysColorBrush", 1, get_sys_color_brush),
             f("WaitForInputIdle", 2, wait_for_input_idle),
             f("MsgWaitForMultipleObjects", 5, msg_wait_for_multiple_objects),
-            f("MsgWaitForMultipleObjectsEx", 6, msg_wait_for_multiple_objects_ex),
+            f("MsgWaitForMultipleObjectsEx", 5, msg_wait_for_multiple_objects_ex),
             f("ExitWindowsEx", 2, exit_windows_ex),
             f("CharNextA", 1, char_next_a),
             f("CharPrevA", 2, char_prev_a),
@@ -3484,6 +3507,8 @@ pub fn module() -> HleModule {
             f("TranslateMessage", 1, translate_message),
             f("PostQuitMessage", 1, post_quit_message),
             f("PostMessageA", 4, post_message_a),
+            f("PostThreadMessageA", 4, post_thread_message_a),
+            f("PostThreadMessageW", 4, post_thread_message_a),
             f("SendMessageA", 4, send_message_a),
             f("GetMessageW", 4, get_message_a),
             f("PeekMessageW", 5, peek_message_a),
@@ -4113,15 +4138,16 @@ fn wait_for_input_idle(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // WaitForInputIdle(hProcess, dwMilliseconds): sem processo filho.
     Ok(0) // WAIT_OBJECT_0
 }
-fn msg_wait_impl(ctx: &mut dyn HleContext, alertable: bool) -> EmuResult<u32> {
-    // MsgWaitForMultipleObjects(nCount, pHandles, fWaitAll, timeout,
-    // dwWakeMask): mensagem pronta devolve WAIT_OBJECT_0+n SEM
-    // consumir; objetos como no WaitForMultipleObjects.
-    let n = ctx.arg32(0)?;
-    let ptr = ctx.arg32(1)?;
-    let wait_all = ctx.arg32(2)? != 0;
-    let timeout = ctx.arg32(3)?;
-    let mask = ctx.arg32(4)?;
+fn msg_wait_impl(
+    ctx: &mut dyn HleContext,
+    n: u32,
+    ptr: u32,
+    wait_all: bool,
+    timeout: u32,
+    mask: u32,
+    alertable: bool,
+    input_available: bool,
+) -> EmuResult<u32> {
     if n > 63 || (n > 0 && ptr == 0) {
         ctx.set_last_error(87);
         return Ok(0xFFFF_FFFF);
@@ -4134,17 +4160,43 @@ fn msg_wait_impl(ctx: &mut dyn HleContext, alertable: bool) -> EmuResult<u32> {
         ctx.set_last_error(6);
         return Ok(0xFFFF_FFFF);
     }
-    Ok(ctx.wait_for_objects(&handles, wait_all, timeout, alertable, Some(mask)))
+    Ok(ctx.wait_for_objects(
+        &handles,
+        wait_all,
+        timeout,
+        alertable,
+        Some(mask),
+        input_available,
+    ))
 }
 
 fn msg_wait_for_multiple_objects(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    msg_wait_impl(ctx, false)
+    // MsgWaitForMultipleObjects(nCount, pHandles, fWaitAll, timeout,
+    // dwWakeMask): input já enfileirado acorda (equivale a
+    // MWMO_INPUTAVAILABLE); fWaitAll exige objetos E input.
+    let (n, ptr) = (ctx.arg32(0)?, ctx.arg32(1)?);
+    let wait_all = ctx.arg32(2)? != 0;
+    let (timeout, mask) = (ctx.arg32(3)?, ctx.arg32(4)?);
+    msg_wait_impl(ctx, n, ptr, wait_all, timeout, mask, false, true)
 }
 
 fn msg_wait_for_multiple_objects_ex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
-    // MsgWaitForMultipleObjectsEx(..., dwFlags): MWMO_ALERTABLE=2.
-    let flags = ctx.arg32(5)?;
-    msg_wait_impl(ctx, flags & 2 != 0)
+    // MsgWaitForMultipleObjectsEx(nCount, pHandles, timeout,
+    // dwWakeMask, dwFlags) — 5 args, SEM fWaitAll: wait-all é o
+    // flag MWMO_WAITALL=1, MWMO_ALERTABLE=2, MWMO_INPUTAVAILABLE=4
+    // (sem ele, input já enfileirado NÃO acorda; só input novo).
+    let (n, ptr) = (ctx.arg32(0)?, ctx.arg32(1)?);
+    let (timeout, mask, flags) = (ctx.arg32(2)?, ctx.arg32(3)?, ctx.arg32(4)?);
+    msg_wait_impl(
+        ctx,
+        n,
+        ptr,
+        flags & 1 != 0,
+        timeout,
+        mask,
+        flags & 2 != 0,
+        flags & 4 != 0,
+    )
 }
 fn exit_windows_ex(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // ExitWindowsEx: não desliga nada; TRUE (o chamador segue).

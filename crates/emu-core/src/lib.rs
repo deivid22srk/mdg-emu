@@ -3112,6 +3112,15 @@ pub struct Machine {
     pub anon_mappings: std::collections::HashMap<u32, Vec<u8>>,
     /// Tamanho declarado de cada mapping (0 = tamanho do arquivo).
     pub mapping_sizes: std::collections::HashMap<u32, u64>,
+    /// `flProtect` de cada mapping (PAGE_READONLY não propaga escrita).
+    pub mapping_protect: std::collections::HashMap<u32, u32>,
+    /// Mappings já fechados via `CloseHandle` cujo backing anônimo
+    /// ainda vive para as views abertas (MapView novo falha).
+    pub closed_mappings: std::collections::HashSet<u32>,
+    /// Handles de arquivo já fechados pelo guest mas retidos no VFS
+    /// por um mapping/view vivo: o arquivo continua existindo para a
+    /// view, mas o guest não pode mais usar o handle.
+    pub closed_file_handles: std::collections::HashSet<u32>,
     /// Arquivos abertos via CreateFile: (handle, caminho normalizado,
     /// access, share) — p/ ERROR_SHARING_VIOLATION (ACHADO-036).
     pub open_file_shares: Vec<(u32, String, u32, u32)>,
@@ -3124,6 +3133,13 @@ pub struct Machine {
     /// Chaves que existem (mesmo sem valores) — `RegOpenKey` de chave
     /// ausente falha com ERROR_FILE_NOT_FOUND (ACHADO-037).
     pub registry_keys: std::collections::HashSet<String>,
+    /// Caixa de exibição das chaves: caminho minúsculo -> caminho
+    /// como criado (o registro é case-insensitive na busca, mas
+    /// `RegEnumKeyExA` devolve a caixa original).
+    pub registry_key_case: std::collections::HashMap<String, String>,
+    /// Caixa de exibição dos valores: `chave\\valor` minúsculo ->
+    /// nome do valor como criado (`RegEnumValueA`).
+    pub registry_value_case: std::collections::HashMap<String, String>,
     /// Arquivo de persistência do registro (None = volátil; definido
     /// por `EMU_REGISTRY_FILE` ou `set_registry_path` no JNI).
     pub registry_path: Option<std::path::PathBuf>,
@@ -3146,6 +3162,10 @@ pub struct Machine {
     loading_modules: std::collections::HashSet<String>,
     /// Nomes de objetos de sincronização criados (mutex/evento).
     pub named_objects: Vec<String>,
+    /// Objetos de sincronização nomeados DESTA máquina: nome
+    /// minúsculo -> handle (antes era um mapa global no handler,
+    /// que vazava handles entre execuções no mesmo processo).
+    pub named_sync: std::collections::HashMap<String, u32>,
     /// Objetos de sincronização com estado (semáforo/evento/mutex).
     pub sync_objects: Vec<SyncObject>,
     /// Próxima base de pilha de thread (região 0x0100_0000).
@@ -3508,6 +3528,17 @@ pub struct ThreadCtx {
     pub wait_alertable: bool,
     /// Wait corrente também acorda por mensagem (MsgWait, máscara QS_*)?
     pub wait_msg_mask: Option<u32>,
+    /// MsgWaitEx com `MWMO_INPUTAVAILABLE`: input já enfileirado
+    /// acorda. Sem a flag, só input NOVO (postado depois do início
+    /// do wait) acorda — ver `wait_msg_snapshot`.
+    pub wait_msg_input_available: bool,
+    /// Foto da fila no início de um MsgWaitEx sem
+    /// `MWMO_INPUTAVAILABLE`: mensagem que já estava lá não acorda;
+    /// só uma que não casa com a foto (input novo) satisfaz.
+    pub wait_msg_snapshot: Vec<(u32, u32, u32, u32)>,
+    /// Wait interno de handler (`GetOverlappedResult`): o wake não
+    /// sobrescreve `eax` — o retorno do handler é o valor final.
+    pub wait_preserve_eax: bool,
     /// `GetMessage` bloqueado: (msg_ptr, hwnd, min, max) p/ preencher
     /// a struct ao acordar.
     pub pending_get_msg: Option<(u32, u32, u32, u32)>,
@@ -3524,6 +3555,8 @@ pub struct CsState {
     pub owner: Option<u32>,
     /// Contagem de recursão da dona.
     pub recursion: u32,
+    /// Spin count (`InitializeCriticalSectionAndSpinCount`).
+    pub spin_count: u32,
 }
 
 /// Timer de user32 (`SetTimer`): posta `WM_TIMER` na fila da dona.
@@ -3548,6 +3581,9 @@ pub struct FileView {
     pub file_handle: u32,
     pub offset: u64,
     pub len: u32,
+    /// A view propaga escrita ao backing? `false` p/ `FILE_MAP_READ`,
+    /// `FILE_MAP_COPY` e mapping `PAGE_READONLY`/`PAGE_WRITECOPY`.
+    pub writable: bool,
 }
 
 impl ThreadCtx {
@@ -3575,6 +3611,9 @@ impl ThreadCtx {
             wait_all: false,
             wait_alertable: false,
             wait_msg_mask: None,
+            wait_msg_input_available: false,
+            wait_msg_snapshot: Vec::new(),
+            wait_preserve_eax: false,
             pending_get_msg: None,
             cs_wait: None,
             stack_size: 0,
@@ -4077,11 +4116,16 @@ impl Machine {
             file_views: Vec::new(),
             anon_mappings: std::collections::HashMap::new(),
             mapping_sizes: std::collections::HashMap::new(),
+            mapping_protect: std::collections::HashMap::new(),
+            closed_mappings: std::collections::HashSet::new(),
+            closed_file_handles: std::collections::HashSet::new(),
             open_file_shares: Vec::new(),
-            next_mapping: 0x4000,
+            next_mapping: 0x6000_0000, // faixa própria: não colide com handles de arquivo
             registry: seed_registry(),
             registry_handles: Vec::new(),
             registry_keys: std::collections::HashSet::new(),
+            registry_key_case: std::collections::HashMap::new(),
+            registry_value_case: std::collections::HashMap::new(),
             registry_path: std::env::var("EMU_REGISTRY_FILE")
                 .ok()
                 .filter(|v| !v.is_empty())
@@ -4094,6 +4138,7 @@ impl Machine {
             guest_modules: Vec::new(),
             loading_modules: std::collections::HashSet::new(),
             named_objects: Vec::new(),
+            named_sync: std::collections::HashMap::new(),
             sync_objects: Vec::new(),
             thread_stack_cursor: 0x0100_0000,
             thread_teb_cursor: 0x7F00_0000,
@@ -4960,6 +5005,9 @@ impl Machine {
         t.wait_all = false;
         t.wait_alertable = false;
         t.wait_msg_mask = None;
+        t.wait_msg_input_available = false;
+        t.wait_msg_snapshot.clear();
+        t.wait_preserve_eax = false;
         t.wait_deadline_micros = 0;
         t.cs_wait = None;
         t.pending_get_msg = None;
@@ -4971,12 +5019,143 @@ impl Machine {
         if idx >= self.threads.len() {
             return;
         }
+        // Wait interno de handler (`GetOverlappedResult` bWait): o
+        // retorno do handler já é o valor final em eax — o resultado
+        // do wait (WAIT_OBJECT_0=0) NÃO pode sobrescrevê-lo, senão a
+        // função devolve FALSE justamente no sucesso.
+        let preserve = self.threads[idx].wait_preserve_eax;
         Self::clear_wait(&mut self.threads[idx]);
+        if preserve {
+            return;
+        }
         self.threads[idx].regs.eax = result;
         if idx == self.cur_thread {
             // O contexto vivo é o dela: sem isto o save_cur_ctx do
             // próximo switch sobrescreveria o resultado com o preset.
             self.regs.eax = result;
+        }
+    }
+
+    /// Adianta o relógio virtual até `deadline` (modo determinístico,
+    /// ninguém pronta): o tempo ocioso não dilata — a âncora do
+    /// anti-espiral acompanha para o teto não prender o wake.
+    fn advance_clock_to(&mut self, deadline: u64) {
+        self.clock_micros = self
+            .clock_micros
+            .max(deadline.saturating_add(self.antispiral_lag_micros));
+        if let Some(anchor) = self.antispiral_anchor_micros {
+            let cap = self.antispiral_cap_micros();
+            if cap > 0 && deadline > anchor.saturating_add(cap) {
+                self.antispiral_anchor_micros = Some(deadline.saturating_sub(cap));
+            }
+        }
+    }
+
+    /// Ninguém pronta, mas há `SetTimer` pendente e uma thread
+    /// bloqueada esperando mensagem: o WM_TIMER é o próximo evento —
+    /// adianta o relógio até o deadline do timer (determinístico) ou
+    /// dorme o host (parede, teto de 250 ms) e dispara. Devolve
+    /// `true` se alguma thread ficou pronta. Sem isto o MsgWait/
+    /// GetMessage infinito caía no anti-deadlock (WAIT_FAILED) mesmo
+    /// com um timer a caminho.
+    fn fire_user_timer_to_wake(&mut self) -> bool {
+        if self.user_timers.is_empty() {
+            return false;
+        }
+        let msg_waiter = self.threads.iter().any(|t| {
+            t.state == 1
+                && (t.pending_get_msg.is_some()
+                    || t.wait_msg_mask
+                        .map(|mask| Self::msg_matches_qs(0x0113, mask))
+                        .unwrap_or(false))
+        });
+        if !msg_waiter {
+            return false;
+        }
+        let Some(deadline) = self
+            .user_timers
+            .iter()
+            .map(|t| t.next_deadline_micros)
+            .min()
+        else {
+            return false;
+        };
+        let now = self.now_micros();
+        if deadline > now {
+            if self.wallclock {
+                std::thread::sleep(std::time::Duration::from_micros(
+                    (deadline - now).min(250_000),
+                ));
+                if self.now_micros() < deadline {
+                    return false; // teto de espera; anti-deadlock decide
+                }
+            } else {
+                self.advance_clock_to(deadline);
+            }
+        }
+        self.fire_user_timers();
+        self.threads
+            .iter()
+            .any(|t| t.state == 0 && t.suspend_count == 0)
+    }
+
+    /// Escape do deadlock de CriticalSection SEM quebrar a exclusão:
+    /// a thread corrente está bloqueada numa CS cuja dona não pode
+    /// rodar (bloqueada/suspensa). Em vez de deixar a waiter entrar
+    /// sem possuir (dois donos de fato), acorda/troca para a DONA —
+    /// ela roda, dá Leave e a posse passa à waiter pelo caminho
+    /// normal. Dona inexistente/morta: a posse transfere à waiter.
+    /// Devolve `true` se tratou (o chamador não anti-deadlocka).
+    fn cs_deadlock_escape(&mut self, cur: usize) -> bool {
+        let Some(addr) = self.threads.get(cur).and_then(|t| t.cs_wait) else {
+            return false;
+        };
+        let owner_tid = self
+            .critical_sections
+            .get(&addr)
+            .and_then(|cs| cs.owner);
+        let Some(owner_tid) = owner_tid else {
+            // CS livre mas waiter bloqueada: transfere a posse.
+            self.cs_wake_next(addr);
+            return self.threads[cur].state == 0;
+        };
+        let owner_idx = self.threads.iter().position(|t| t.tid == owner_tid);
+        match owner_idx {
+            Some(idx) if idx != cur && self.threads[idx].state == 1 => {
+                // Dona bloqueada noutro wait: o escape honesto cai
+                // nela (WAIT_FAILED no wait dela), não na waiter.
+                self.anti_deadlock_wakes += 1;
+                if self.threads[idx].pending_get_msg.is_some()
+                    || self.threads[idx].cs_wait.is_some()
+                    || self.threads[idx].wait_handle == Self::SLEEP_WAIT_HANDLE
+                {
+                    self.anti_deadlock_wake(idx);
+                } else {
+                    self.last_error = 6;
+                    self.wake_thread_with(idx, 0xFFFF_FFFF);
+                }
+                if self.threads[idx].state == 0 {
+                    self.switch_to(idx);
+                    return true;
+                }
+                false
+            }
+            Some(idx) if idx != cur && self.threads[idx].state == 0 => {
+                // Dona suspensa (pronta mas suspend_count > 0, senão
+                // o pick_next_ready a teria escolhido): roda ela
+                // mesmo suspensa até o Leave — exclusão preservada.
+                self.switch_to(idx);
+                true
+            }
+            _ => {
+                // Dona morta/inexistente sem liberar: transfere.
+                if let Some(cs) = self.critical_sections.get_mut(&addr) {
+                    cs.owner = None;
+                    cs.recursion = 0;
+                }
+                self.cs_wake_next(addr);
+                self.threads[cur].state == 0
+            }
         }
     }
 
@@ -5027,11 +5206,30 @@ impl Machine {
                     break;
                 }
                 let now = self.now_micros();
-                let earliest = self
+                let wait_deadline = self
                     .threads
                     .iter()
                     .filter(|t| t.state == 1 && t.wait_deadline_micros > now)
                     .map(|t| t.wait_deadline_micros)
+                    .min();
+                // WM_TIMER pendente com waiter de mensagem também é
+                // próximo evento (senão o timeout do MsgWait venceria
+                // antes do timer que o acordaria).
+                let timer_deadline = if self.threads.iter().any(|t| {
+                    t.state == 1
+                        && (t.pending_get_msg.is_some() || t.wait_msg_mask.is_some())
+                }) {
+                    self.user_timers
+                        .iter()
+                        .map(|t| t.next_deadline_micros)
+                        .filter(|&d| d > now)
+                        .min()
+                } else {
+                    None
+                };
+                let earliest = [wait_deadline, timer_deadline]
+                    .into_iter()
+                    .flatten()
                     .min();
                 let Some(deadline) = earliest else { break };
                 let budget_left =
@@ -5043,6 +5241,9 @@ impl Machine {
                     (deadline - now).min(budget_left),
                 ));
                 self.expire_due_deadlines();
+                if !self.user_timers.is_empty() {
+                    self.fire_user_timers();
+                }
             }
         }
         // Salva o contexto da thread atual — só quando ele pode ser lido:
@@ -5080,11 +5281,19 @@ impl Machine {
         self.thread_yield = false;
         let n = self.threads.len();
         if n <= 1 {
-            // Thread única bloqueada: ninguém pode satisfazer o wait.
-            // Anti-deadlock honesto (ACHADO-033): acorda com
+            // Thread única bloqueada: ninguém pode satisfazer o wait —
+            // exceto um WM_TIMER pendente (adianta o relógio e dispara)
+            // ou uma CS de dona morta (posse transfere). Fora isso,
+            // anti-deadlock honesto (ACHADO-033): acorda com
             // WAIT_FAILED (não o WAIT_OBJECT_0 falso de antes), exceto
             // Sleep/GetMessage/CS, que têm retorno próprio.
             if n == 1 && self.threads[0].state == 1 {
+                if self.fire_user_timer_to_wake() {
+                    return;
+                }
+                if self.cs_deadlock_escape(0) {
+                    return;
+                }
                 self.anti_deadlock_wake(0);
             }
             return;
@@ -5115,19 +5324,7 @@ impl Machine {
                 .map(|t| t.wait_deadline_micros)
                 .min()
             {
-                // Tempo ocioso de verdade (ninguém pronta) não dilata:
-                // a deadline é o único progresso possível, então a
-                // âncora acompanha p/ o teto não prender o wake.
-                self.clock_micros = self
-                    .clock_micros
-                    .max(deadline.saturating_add(self.antispiral_lag_micros));
-                if let Some(anchor) = self.antispiral_anchor_micros {
-                    let cap = self.antispiral_cap_micros();
-                    if cap > 0 && deadline > anchor.saturating_add(cap) {
-                        self.antispiral_anchor_micros =
-                            Some(deadline.saturating_sub(cap));
-                    }
-                }
+                self.advance_clock_to(deadline);
                 self.expire_due_deadlines();
                 if let Some(idx) = self.pick_next_ready() {
                     if idx != self.cur_thread {
@@ -5137,10 +5334,47 @@ impl Machine {
                 }
             }
         }
+        // WM_TIMER pendente é o próximo evento: dispara antes de
+        // declarar deadlock (MsgWait/GetMessage infinito + SetTimer).
+        if self.fire_user_timer_to_wake() {
+            if let Some(idx) = self.pick_next_ready() {
+                if idx != self.cur_thread {
+                    self.switch_to(idx);
+                }
+            }
+            return;
+        }
+        let cur = self.cur_thread;
+        // CS cuja dona não roda: acorda a dona, não a waiter
+        // (exclusão preservada).
+        if self.threads[cur].state == 1 && self.cs_deadlock_escape(cur) {
+            return;
+        }
+        // Atual morta (ExitThread/TerminateThread em si mesma) com as
+        // outras bloqueadas/suspensas: nunca executar a morta. Acorda
+        // uma bloqueada (anti-deadlock nela) ou roda uma suspensa;
+        // se todas morreram, o processo encerra.
+        if self.threads[cur].state == 2 {
+            if let Some(idx) = self.threads.iter().position(|t| t.state == 1) {
+                if self.cs_deadlock_escape(idx) {
+                    return;
+                }
+                self.anti_deadlock_wake(idx);
+                self.switch_to(idx);
+                return;
+            }
+            if let Some(idx) = self.threads.iter().position(|t| t.state == 0) {
+                self.switch_to(idx);
+                return;
+            }
+            if self.exit_code.is_none() {
+                self.exit_code = Some(self.threads[cur].exit_code.unwrap_or(0));
+            }
+            return;
+        }
         // A atual está bloqueada e ninguém a pode satisfazer agora:
         // anti-deadlock (ACHADO-033) — acorda com WAIT_FAILED +
         // telemetria, nunca com um WAIT_OBJECT_0 residual falso.
-        let cur = self.cur_thread;
         self.anti_deadlock_wake(cur);
     }
 
@@ -5178,9 +5412,24 @@ impl Machine {
             return;
         }
         let sleep_wait = self.threads[idx].wait_handle == Self::SLEEP_WAIT_HANDLE;
-        let cs_wait = self.threads[idx].cs_wait.is_some();
-        if sleep_wait || cs_wait {
+        if sleep_wait {
             Self::clear_wait(&mut self.threads[idx]);
+            return;
+        }
+        if let Some(addr) = self.threads[idx].cs_wait {
+            // Último recurso da CS: a waiter ASSUME a posse (o Leave
+            // dela fecha a recursão e a exclusão segue íntegra daqui
+            // em diante) — entrar sem possuir deixava dois donos.
+            let tid = self.threads[idx].tid;
+            let cs = self.critical_sections.entry(addr).or_insert(CsState {
+                owner: None,
+                recursion: 0,
+                spin_count: 0,
+            });
+            cs.owner = Some(tid);
+            cs.recursion = 1;
+            Self::clear_wait(&mut self.threads[idx]);
+            self.cs_sync_guest(addr);
             return;
         }
         self.last_error = 6; // ERROR_INVALID_HANDLE (wait insatisfazível)
@@ -5216,10 +5465,9 @@ impl Machine {
                 // isto o wait com timeout devolveria o preset mesmo
                 // tendo esperado o tempo todo (vale nos dois modos;
                 // o preset agora é WAIT_FAILED, não mais 0).
+                // wake_thread_with grava nos regs vivos se ela é a
+                // corrente (e respeita wait_preserve_eax).
                 self.wake_thread_with(i, 0x102); // WAIT_TIMEOUT
-                if i == self.cur_thread && self.threads.len() <= 1 {
-                    self.regs.eax = 0x102;
-                }
             }
         }
     }
@@ -7884,7 +8132,35 @@ impl Machine {
                 self.registry_add_key(&k[..pos]);
             }
         }
-        self.registry_add_key("software");
+        self.registry_add_key("Software");
+        // Caixa de exibição da seed (a busca segue case-insensitive).
+        for (lower, display) in [
+            ("software", "Software"),
+            ("software\\activision", "Software\\Activision"),
+            (
+                "software\\activision\\madagascar",
+                "Software\\Activision\\Madagascar",
+            ),
+            (
+                "software\\activision\\madagascar\\settings",
+                "Software\\Activision\\Madagascar\\Settings",
+            ),
+            (
+                "software\\empire interactive",
+                "Software\\Empire Interactive",
+            ),
+            (
+                "software\\empire interactive\\antz extreme racing",
+                "Software\\Empire Interactive\\antz extreme racing",
+            ),
+        ] {
+            self.registry_key_case
+                .insert(lower.to_string(), display.to_string());
+        }
+        self.registry_value_case.insert(
+            "software\\empire interactive\\antz extreme racing\\cdroot".to_string(),
+            "CDroot".to_string(),
+        );
         if let Some(path) = self.registry_path.clone() {
             self.registry_load(&path);
         }
@@ -7897,18 +8173,40 @@ impl Machine {
         self.registry_path = Some(path);
     }
 
+    /// Registra a chave (e prefixos) preservando a caixa de exibição
+    /// da primeira criação; a busca é sempre pelo caminho minúsculo.
     fn registry_add_key(&mut self, path: &str) {
-        let path = path.trim_matches('\\').to_ascii_lowercase();
+        let path = path.trim_matches('\\');
         if path.is_empty() {
             return;
         }
-        let mut cur = String::new();
+        let mut lower = String::new();
+        let mut display = String::new();
         for part in path.split('\\') {
-            if !cur.is_empty() {
-                cur.push('\\');
+            if part.is_empty() {
+                continue;
             }
-            cur.push_str(part);
-            self.registry_keys.insert(cur.clone());
+            if !lower.is_empty() {
+                lower.push('\\');
+                display.push('\\');
+            }
+            lower.push_str(&part.to_ascii_lowercase());
+            display.push_str(part);
+            self.registry_keys.insert(lower.clone());
+            self.registry_key_case
+                .entry(lower.clone())
+                .or_insert_with(|| display.clone());
+        }
+    }
+
+    /// Chave interna de um valor: `caminho\\valor` minúsculo
+    /// (caminho vazio = raiz; nome vazio = valor padrão).
+    fn registry_value_key(path: &str, name: &str) -> String {
+        let name = name.to_ascii_lowercase();
+        if path.is_empty() {
+            format!("\\{name}")
+        } else {
+            format!("{path}\\{name}")
         }
     }
 
@@ -7933,8 +8231,10 @@ impl Machine {
         for line in text.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
             match parts.as_slice() {
+                // K leva o caminho com caixa de exibição (arquivos
+                // antigos levavam minúsculo: caixa = minúsculo).
                 ["K", key] => self.registry_add_key(key),
-                ["V", key, ty, hex] => {
+                ["V", key, ty, hex] | ["V", key, ty, hex, _] => {
                     let ty: u32 = ty.parse().unwrap_or(1);
                     let bytes: Vec<u8> = (0..hex.len())
                         .step_by(2)
@@ -7943,6 +8243,13 @@ impl Machine {
                     let key = key.to_ascii_lowercase();
                     if let Some(pos) = key.rfind('\\') {
                         self.registry_add_key(&key[..pos]);
+                    }
+                    if let Some(display) = parts.get(4) {
+                        if !display.is_empty() {
+                            self.registry_value_case
+                                .entry(key.clone())
+                                .or_insert_with(|| display.to_string());
+                        }
                     }
                     self.registry.insert(key, (ty, bytes));
                 }
@@ -7959,13 +8266,19 @@ impl Machine {
         let mut keys: Vec<&String> = self.registry_keys.iter().collect();
         keys.sort();
         for k in keys {
-            out.push_str(&format!("K\t{k}\n"));
+            let display = self.registry_key_case.get(k).unwrap_or(k);
+            out.push_str(&format!("K\t{display}\n"));
         }
         let mut vals: Vec<(&String, &(u32, Vec<u8>))> = self.registry.iter().collect();
         vals.sort_by(|a, b| a.0.cmp(b.0));
         for (k, (ty, bytes)) in vals {
             let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            out.push_str(&format!("V\t{k}\t{ty}\t{hex}\n"));
+            let display = self
+                .registry_value_case
+                .get(k)
+                .map(|d| d.as_str())
+                .unwrap_or("");
+            out.push_str(&format!("V\t{k}\t{ty}\t{hex}\t{display}\n"));
         }
         // Escrita atômica simples: tmp + rename no mesmo diretório.
         let tmp = path.with_extension("dat.tmp");
@@ -7977,19 +8290,22 @@ impl Machine {
     /// Abre uma chave: com `create=false`, chave ausente devolve 0
     /// (o handler traduz para ERROR_FILE_NOT_FOUND — ACHADO-037).
     pub fn registry_open_impl(&mut self, path: &str, create: bool) -> u32 {
-        let path = path.trim_matches('\\').to_ascii_lowercase();
+        let lower = path.trim_matches('\\').to_ascii_lowercase();
         if create {
-            self.registry_add_key(&path);
+            self.registry_add_key(path);
             self.registry_save();
-        } else if !self.registry_key_exists(&path) {
+        } else if !self.registry_key_exists(&lower) {
             return 0;
+        } else {
+            // Registra a caixa se ainda não houver (primeira vence).
+            self.registry_add_key(path);
         }
-        if let Some((h, _)) = self.registry_handles.iter().find(|(_, p)| *p == path) {
-            return *h;
-        }
+        // Handle NOVO por abertura: fechar um não invalida o outro
+        // (antes o mesmo handle era devolvido e um RegCloseKey
+        // quebrava todos os detentores).
         let h = self.next_reg_handle;
         self.next_reg_handle += 4;
-        self.registry_handles.push((h, path));
+        self.registry_handles.push((h, lower));
         h
     }
 
@@ -8274,31 +8590,94 @@ impl Machine {
         }
     }
 
+    /// Input que satisfaz um MsgWait está na fila? Com
+    /// `input_available` (MsgWait comum ou `MWMO_INPUTAVAILABLE`),
+    /// qualquer mensagem da máscara serve. Sem a flag, só input
+    /// NOVO: mensagem que não casa com a foto tirada no início do
+    /// wait (input já enfileirado não acorda o MsgWaitEx).
+    fn msg_input_ready(
+        mask: u32,
+        input_available: bool,
+        snapshot: &[(u32, u32, u32, u32)],
+        queue: &std::collections::VecDeque<(u32, u32, u32, u32)>,
+    ) -> bool {
+        if input_available {
+            return queue
+                .iter()
+                .any(|&(_, msg, _, _)| Self::msg_matches_qs(msg, mask));
+        }
+        let mut old: Vec<(u32, u32, u32, u32)> = snapshot.to_vec();
+        for &m in queue.iter() {
+            if let Some(pos) = old.iter().position(|&o| o == m) {
+                old.remove(pos);
+            } else if Self::msg_matches_qs(m.1, mask) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Avalia um wait (sem bloquear): `Some(resultado)` se satisfeito
     /// (já adquirindo), `None` se deve bloquear/timeout.
+    ///
+    /// MsgWait `fWaitAll=TRUE`: exige TODOS os objetos sinalizados
+    /// **e** input da máscara — o retorno é `WAIT_OBJECT_0+n` e os
+    /// objetos só são adquiridos quando os dois lados fecham.
+    /// Wait-all com handle duplicado de semáforo exige contagem para
+    /// cada ocorrência (duas esperas no mesmo semáforo consomem 2).
     fn try_satisfy_wait(
         &mut self,
         tid: u32,
         handles: &[u32],
         wait_all: bool,
         msg_mask: Option<u32>,
+        msg_input_available: bool,
+        msg_snapshot: &[(u32, u32, u32, u32)],
         queue: &std::collections::VecDeque<(u32, u32, u32, u32)>,
     ) -> Option<u32> {
-        if let Some(mask) = msg_mask {
-            if queue.iter().any(|&(_, msg, _, _)| Self::msg_matches_qs(msg, mask)) {
-                return Some(handles.len() as u32); // WAIT_OBJECT_0 + n
-            }
+        let msg_ready = msg_mask
+            .map(|mask| Self::msg_input_ready(mask, msg_input_available, msg_snapshot, queue))
+            .unwrap_or(false);
+        if !wait_all && msg_ready {
+            return Some(handles.len() as u32); // WAIT_OBJECT_0 + n
         }
         if handles.is_empty() {
-            return None;
+            // MsgWait só de mensagem (n=0) com wait-all: input basta.
+            return if msg_ready { Some(0) } else { None };
         }
         if wait_all {
+            if msg_mask.is_some() && !msg_ready {
+                return None;
+            }
+            // Duplicados: semáforo precisa de contagem p/ cada vez
+            // que o handle aparece; os demais objetos são idempotentes
+            // (mutex recursivo, evento, thread).
+            for (i, &h) in handles.iter().enumerate() {
+                if handles[..i].contains(&h) {
+                    continue;
+                }
+                let occurrences = handles.iter().filter(|&&x| x == h).count() as i32;
+                if occurrences > 1 {
+                    if let Some(o) = self.sync_objects.iter().find(|o| o.handle == h) {
+                        if o.kind == 0 && o.count < occurrences {
+                            return None;
+                        }
+                    }
+                }
+            }
             if handles.iter().all(|&h| self.object_signaled(h, tid)) {
                 let mut abandoned = false;
                 for &h in handles {
                     if self.acquire_object(h, tid) == 1 {
                         abandoned = true;
                     }
+                }
+                if msg_mask.is_some() {
+                    return Some(if abandoned {
+                        0x80 + handles.len() as u32
+                    } else {
+                        handles.len() as u32
+                    });
                 }
                 return Some(if abandoned { 0x80 } else { 0 });
             }
@@ -8374,11 +8753,21 @@ impl Machine {
             let handles = self.threads[idx].wait_handles.clone();
             let wait_all = self.threads[idx].wait_all;
             let mask = self.threads[idx].wait_msg_mask;
+            let input_available = self.threads[idx].wait_msg_input_available;
+            let snapshot = self.threads[idx].wait_msg_snapshot.clone();
             if handles.is_empty() && mask.is_none() {
                 continue;
             }
             let queue = self.queue_of(idx).clone();
-            if let Some(result) = self.try_satisfy_wait(tid, &handles, wait_all, mask, &queue) {
+            if let Some(result) = self.try_satisfy_wait(
+                tid,
+                &handles,
+                wait_all,
+                mask,
+                input_available,
+                &snapshot,
+                &queue,
+            ) {
                 self.wake_thread_with(idx, result);
             }
         }
@@ -8416,6 +8805,31 @@ impl Machine {
             }
             Self::clear_wait(&mut self.threads[idx]);
         }
+        self.cs_sync_guest(addr);
+    }
+
+    /// Espelha o estado da CS nos campos da struct guest
+    /// (`CRITICAL_SECTION`, 24 bytes): LockCount (-1 livre; senão
+    /// recursão-1 + waiters), RecursionCount, OwningThread (TID ou
+    /// 0) e SpinCount. Código que inspeciona a struct (CRT, engines)
+    /// via zeros antes, mesmo com a CS possuída.
+    fn cs_sync_guest(&mut self, addr: u32) {
+        let Some(cs) = self.critical_sections.get(&addr).cloned() else {
+            return;
+        };
+        let waiters = self
+            .threads
+            .iter()
+            .filter(|t| t.state == 1 && t.cs_wait == Some(addr))
+            .count() as u32;
+        let lock_count: u32 = match cs.owner {
+            None => 0xFFFF_FFFF, // -1: livre
+            Some(_) => cs.recursion.saturating_sub(1) + waiters,
+        };
+        let _ = self.mem.write_u32(addr + 4, lock_count);
+        let _ = self.mem.write_u32(addr + 8, cs.recursion);
+        let _ = self.mem.write_u32(addr + 12, cs.owner.unwrap_or(0));
+        let _ = self.mem.write_u32(addr + 20, cs.spin_count);
     }
 
     /// Dispara WM_TIMER vencidos (coalesced: no máx. 1 pendente por
@@ -8431,15 +8845,10 @@ impl Machine {
             }
         }
         for (hwnd, id, func, owner) in due {
-            if func != 0 {
-                // TIMERPROC: chamado direto (stdcall hwnd,msg,id,time).
-                let _ = <Self as HleContext>::call_guest(
-                    self,
-                    func,
-                    &[hwnd, 0x0113, id, (now / 1000) as u32],
-                );
-                continue;
-            }
+            // TIMERPROC roda na thread DONA, via fila: posta WM_TIMER
+            // com lParam=proc (como no Windows) e o DispatchMessage
+            // da dona chama o proc. Antes o proc era chamado direto
+            // na thread corrente, fosse ela qual fosse.
             let idx = self
                 .threads
                 .iter()
@@ -8451,7 +8860,7 @@ impl Machine {
                 .any(|&(h, m, wp, _)| h == hwnd && m == 0x0113 && wp == id);
             if !already {
                 self.queue_of_mut(idx)
-                    .push_back((hwnd, 0x0113, id, 0));
+                    .push_back((hwnd, 0x0113, id, func));
                 self.wake_msg_waiters(idx);
             }
         }
@@ -8510,15 +8919,21 @@ impl Machine {
         msg >= min && msg <= max
     }
 
-    /// Posta na fila da thread dona do hwnd (ou principal) e acorda
-    /// quem esperava mensagem nela.
+    /// Posta na fila da thread dona do hwnd e acorda quem esperava
+    /// mensagem nela. `hwnd == NULL` é mensagem de thread: vai para
+    /// a fila da CHAMADORA (`PostMessage(NULL,...)`,
+    /// `PostQuitMessage`), não para a principal. Hwnd sem dona
+    /// conhecida vai para a principal (injeções internas).
     fn post_msg_routed(&mut self, hwnd: u32, msg: u32, wparam: u32, lparam: u32) {
-        let owner = self.hwnd_owners.get(&hwnd).copied().unwrap_or(0);
-        let idx = self
-            .threads
-            .iter()
-            .position(|t| t.handle == owner)
-            .unwrap_or(0);
+        let idx = if hwnd == 0 {
+            self.cur_thread.min(self.threads.len().saturating_sub(1))
+        } else {
+            let owner = self.hwnd_owners.get(&hwnd).copied().unwrap_or(0);
+            self.threads
+                .iter()
+                .position(|t| t.handle == owner)
+                .unwrap_or(0)
+        };
         self.queue_of_mut(idx).push_back((hwnd, msg, wparam, lparam));
         self.wake_msg_waiters(idx);
     }
@@ -8528,7 +8943,12 @@ impl Machine {
 
 impl Machine {
     /// Propaga uma view para o backing (arquivo ou mapping anônimo).
+    /// View só-leitura (`FILE_MAP_READ`/`FILE_MAP_COPY`/mapping
+    /// `PAGE_READONLY`) nunca propaga escrita.
     fn sync_view_to_backing(&mut self, view: &FileView) {
+        if !view.writable {
+            return;
+        }
         let mut buf = vec![0u8; view.len as usize];
         if self.mem.read(view.addr, &mut buf).is_err() {
             return;
@@ -8779,6 +9199,19 @@ impl HleContext for Machine {
         self.queue_of(self.cur_thread).len()
     }
 
+    fn post_msg_to_thread(&mut self, tid: u32, msg: u32, wparam: u32, lparam: u32) -> bool {
+        let Some(idx) = self
+            .threads
+            .iter()
+            .position(|t| t.tid == tid && t.state != 2)
+        else {
+            return false;
+        };
+        self.queue_of_mut(idx).push_back((0, msg, wparam, lparam));
+        self.wake_msg_waiters(idx);
+        true
+    }
+
     fn block_for_message(&mut self, msg_ptr: u32, hwnd: u32, min: u32, max: u32) -> u32 {
         // Thread única: ninguém pode postar — WM_NULL + yield, o
         // comportamento histórico que mantém o loop do jogo vivo.
@@ -9012,9 +9445,21 @@ impl HleContext for Machine {
         self.threads[idx].exit_code = Some(code);
         let h = self.threads[idx].handle;
         let was_cur = idx == self.cur_thread;
+        let others_alive = self
+            .threads
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != idx && t.state != 2);
         self.thread_terminated(h);
         if was_cur {
             self.thread_yield = true;
+            if !others_alive {
+                // TerminateThread em si mesma sendo a única thread:
+                // encerra de verdade, como ExitThread — sem isto o
+                // escalonador devolvia a vez à thread morta e o
+                // processo seguia executando depois da chamada.
+                self.exit_code = Some(code);
+            }
         }
         true
     }
@@ -9076,6 +9521,11 @@ impl HleContext for Machine {
             t.state = 1;
             t.wait_handle = handle;
             t.wait_handles = vec![handle];
+            t.wait_all = false;
+            t.wait_msg_mask = None;
+            t.wait_msg_input_available = false;
+            t.wait_msg_snapshot.clear();
+            t.wait_preserve_eax = false;
             t.wait_deadline_micros = deadline;
             t.wait_blocked_at_switch = self.sched_switches;
         }
@@ -9411,6 +9861,7 @@ impl HleContext for Machine {
         timeout_ms: u32,
         alertable: bool,
         msg_wake_mask: Option<u32>,
+        msg_input_available: bool,
     ) -> u32 {
         // Wait alertável com APC pendente: entrega e devolve
         // WAIT_IO_COMPLETION (antes de testar os objetos).
@@ -9426,9 +9877,24 @@ impl HleContext for Machine {
         }
         let tid = self.cur_tid();
         let queue = self.queue_of(self.cur_thread).clone();
-        if let Some(result) =
-            self.try_satisfy_wait(tid, handles, wait_all, msg_wake_mask, &queue)
+        // Sem MWMO_INPUTAVAILABLE, a foto da fila é o ponto de corte:
+        // só input postado depois daqui acorda o MsgWaitEx.
+        let snapshot: Vec<(u32, u32, u32, u32)> = if msg_wake_mask.is_some()
+            && !msg_input_available
         {
+            queue.iter().copied().collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(result) = self.try_satisfy_wait(
+            tid,
+            handles,
+            wait_all,
+            msg_wake_mask,
+            msg_input_available,
+            &snapshot,
+            &queue,
+        ) {
             return result;
         }
         if timeout_ms == 0 {
@@ -9449,11 +9915,22 @@ impl HleContext for Machine {
             t.wait_all = wait_all;
             t.wait_alertable = alertable;
             t.wait_msg_mask = msg_wake_mask;
+            t.wait_msg_input_available = msg_input_available;
+            t.wait_msg_snapshot = snapshot;
+            t.wait_preserve_eax = false;
             t.wait_deadline_micros = deadline;
             t.wait_blocked_at_switch = self.sched_switches;
         }
         self.thread_yield = true;
         0xFFFF_FFFF // WAIT_FAILED (preset)
+    }
+
+    fn wait_preserve_return(&mut self) {
+        if let Some(t) = self.threads.get_mut(self.cur_thread) {
+            if t.state == 1 {
+                t.wait_preserve_eax = true;
+            }
+        }
     }
 
     fn queue_user_apc_args(&mut self, routine: u32, thread: u32, args: &[u32]) -> bool {
@@ -9515,13 +9992,19 @@ impl HleContext for Machine {
     }
 
     fn cs_init(&mut self, addr: u32) {
+        self.cs_init_spin(addr, 0);
+    }
+
+    fn cs_init_spin(&mut self, addr: u32, spin: u32) {
         self.critical_sections.insert(
             addr,
             CsState {
                 owner: None,
                 recursion: 0,
+                spin_count: spin,
             },
         );
+        self.cs_sync_guest(addr);
     }
 
     fn cs_try_enter(&mut self, addr: u32) -> bool {
@@ -9529,14 +10012,17 @@ impl HleContext for Machine {
         let cs = self.critical_sections.entry(addr).or_insert(CsState {
             owner: None,
             recursion: 0,
+            spin_count: 0,
         });
-        if cs.owner.is_none() || cs.owner == Some(tid) {
+        let got = if cs.owner.is_none() || cs.owner == Some(tid) {
             cs.owner = Some(tid);
             cs.recursion += 1;
             true
         } else {
             false
-        }
+        };
+        self.cs_sync_guest(addr);
+        got
     }
 
     fn cs_enter(&mut self, addr: u32) {
@@ -9552,6 +10038,7 @@ impl HleContext for Machine {
             t.wait_deadline_micros = 0;
             t.wait_blocked_at_switch = self.sched_switches;
         }
+        self.cs_sync_guest(addr); // LockCount reflete o waiter
         self.thread_yield = true;
     }
 
@@ -9559,7 +10046,7 @@ impl HleContext for Machine {
         let tid = self.cur_tid();
         let freed = if let Some(cs) = self.critical_sections.get_mut(&addr) {
             if cs.owner != Some(tid) {
-                return; // Leave de não-dona: ignorado (anti-deadlock)
+                return; // Leave de não-dona: ignorado
             }
             cs.recursion = cs.recursion.saturating_sub(1);
             if cs.recursion == 0 {
@@ -9572,7 +10059,9 @@ impl HleContext for Machine {
             false
         };
         if freed {
-            self.cs_wake_next(addr);
+            self.cs_wake_next(addr); // transfere + sincroniza
+        } else {
+            self.cs_sync_guest(addr);
         }
     }
 
@@ -9588,6 +10077,22 @@ impl HleContext for Machine {
         if !self.named_objects.iter().any(|n| n == name) {
             self.named_objects.push(name.to_string());
         }
+    }
+
+    fn named_sync_handle(&self, name: &str) -> Option<u32> {
+        if name.is_empty() {
+            return None;
+        }
+        self.named_sync.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    fn register_named_sync(&mut self, name: &str, handle: u32) {
+        if name.is_empty() {
+            return;
+        }
+        self.named_sync
+            .insert(name.to_ascii_lowercase(), handle);
+        self.register_named_object(name);
     }
 
     fn call_guest(&mut self, addr: Address, args: &[u32]) -> EmuResult<u32> {
@@ -9906,18 +10411,24 @@ impl HleContext for Machine {
     }
 
     fn file_read(&mut self, handle: u32, max: usize) -> Option<Vec<u8>> {
+        if self.closed_file_handles.contains(&handle) {
+            return None; // fechado pelo guest (retido só p/ mapping)
+        }
         // Escritas na view aparecem no ReadFile (coerência).
         self.sync_views_of_file(handle);
         self.files.read(handle, max)
     }
     fn file_read_all(&mut self, handle: u32) -> Option<Vec<u8>> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
         self.sync_views_of_file(handle);
         self.files.read_all(handle)
     }
     fn file_mapping_create(&mut self, handle: u32) -> u32 {
-        self.file_mapping_create_ex(handle, 0)
+        self.file_mapping_create_ex(handle, 0, 4) // PAGE_READWRITE
     }
-    fn file_mapping_create_ex(&mut self, handle: u32, size: u64) -> u32 {
+    fn file_mapping_create_ex(&mut self, handle: u32, size: u64, protect: u32) -> u32 {
         let h = self.next_mapping;
         if handle == 0xFFFF_FFFF {
             // Mapping anônimo (pagefile): backing próprio.
@@ -9927,12 +10438,21 @@ impl HleContext for Machine {
             self.next_mapping += 1;
             self.anon_mappings.insert(h, vec![0u8; size as usize]);
             self.mapping_sizes.insert(h, size);
+            self.mapping_protect.insert(h, protect);
             return h;
+        }
+        if self.closed_file_handles.contains(&handle) {
+            return 0; // handle já fechado pelo guest
         }
         self.sync_views_of_file(handle);
         let Some(data) = self.files.read_all(handle) else {
             return 0;
         };
+        // O mapping mantém o arquivo vivo: CloseHandle(file) depois
+        // disto não fecha o arquivo enquanto o mapping/view viver.
+        if !self.files.retain(handle) {
+            return 0;
+        }
         let size = if size == 0 { data.len() as u64 } else { size };
         if size > data.len() as u64 {
             // Mapping maior que o arquivo estende o arquivo (Windows).
@@ -9941,12 +10461,22 @@ impl HleContext for Machine {
         self.next_mapping += 1;
         self.file_mappings.insert(h, handle);
         self.mapping_sizes.insert(h, size);
+        self.mapping_protect.insert(h, protect);
         h
     }
     fn file_mapping_view(&mut self, mapping: u32, offset: u32, len: u32) -> u32 {
-        self.file_mapping_view_ex(mapping, offset as u64, len as u64)
+        self.file_mapping_view_ex(mapping, offset as u64, len as u64, 2) // FILE_MAP_WRITE
     }
-    fn file_mapping_view_ex(&mut self, mapping: u32, offset: u64, len: u64) -> u32 {
+    fn file_mapping_view_ex(
+        &mut self,
+        mapping: u32,
+        offset: u64,
+        len: u64,
+        access: u32,
+    ) -> u32 {
+        if self.closed_mappings.contains(&mapping) {
+            return 0; // mapping já fechado: view nova falha
+        }
         let (data, file_handle) = if let Some(handle) = self.file_mappings.get(&mapping).copied()
         {
             self.sync_views_of_file(handle);
@@ -9977,17 +10507,34 @@ impl HleContext for Machine {
             .get(&mapping)
             .copied()
             .unwrap_or(data.len() as u64);
-        if offset >= map_size && map_size != 0 {
+        // offset+len além do mapping FALHA (antes zero-preenchia e
+        // devolvia uma view maior que o mapping).
+        if offset > map_size {
             return 0;
         }
         let view_len = if len == 0 {
-            map_size.saturating_sub(offset)
+            map_size - offset
         } else {
-            len
+            match offset.checked_add(len) {
+                Some(end) if end <= map_size => len,
+                _ => return 0,
+            }
         };
         if view_len == 0 || view_len > 512 * 1024 * 1024 {
             return 0;
         }
+        // Acesso: FILE_MAP_WRITE=2 (ALL_ACCESS inclui o bit),
+        // FILE_MAP_COPY=1 não propaga, FILE_MAP_READ=4 só lê.
+        // Mapping PAGE_READONLY/PAGE_EXECUTE_READ recusa view de
+        // escrita; PAGE_WRITECOPY não propaga.
+        let protect = self.mapping_protect.get(&mapping).copied().unwrap_or(4);
+        let readonly = matches!(protect & 0xFF, 0x02 | 0x20);
+        let writecopy = matches!(protect & 0xFF, 0x08 | 0x80);
+        let want_write = access & 0x0002 != 0;
+        if want_write && readonly {
+            return 0; // ERROR_ACCESS_DENIED
+        }
+        let writable = want_write && !writecopy && access & 0x0001 == 0;
         let addr = self.guest_alloc(view_len as u32, 16);
         if addr == 0 {
             return 0;
@@ -9999,8 +10546,15 @@ impl HleContext for Machine {
             return 0;
         }
         if (avail as u64) < view_len {
+            // Dentro do mapping mas além do arquivo atual (truncado
+            // depois do create): zeros, como páginas commitadas.
             let zeros = vec![0u8; (view_len as usize) - avail];
             let _ = self.mem.write(addr + avail as u32, &zeros);
+        }
+        if file_handle != 0 {
+            // A view também retém o arquivo (sobrevive ao
+            // CloseHandle do mapping e do arquivo).
+            self.files.retain(file_handle);
         }
         self.file_views.push(FileView {
             addr,
@@ -10008,6 +10562,7 @@ impl HleContext for Machine {
             file_handle,
             offset,
             len: view_len as u32,
+            writable,
         });
         addr
     }
@@ -10016,9 +10571,21 @@ impl HleContext for Machine {
             return false;
         };
         let view = self.file_views.remove(pos);
-        // Propaga e LIBERA a memória da view (antes vazava).
+        // Propaga (se gravável) e LIBERA a memória da view.
         self.sync_view_to_backing(&view);
+        if view.file_handle != 0 {
+            self.files.release(view.file_handle);
+        }
         self.guest_free(addr);
+        // Backing anônimo de mapping já fechado morre com a última view.
+        if self.closed_mappings.contains(&view.mapping)
+            && !self.file_views.iter().any(|v| v.mapping == view.mapping)
+        {
+            self.closed_mappings.remove(&view.mapping);
+            self.anon_mappings.remove(&view.mapping);
+            self.mapping_sizes.remove(&view.mapping);
+            self.mapping_protect.remove(&view.mapping);
+        }
         true
     }
     fn file_mapping_flush_view(&mut self, addr: u32) -> bool {
@@ -10029,6 +10596,9 @@ impl HleContext for Machine {
         true
     }
     fn file_write(&mut self, handle: u32, data: &[u8]) -> usize {
+        if self.closed_file_handles.contains(&handle) {
+            return 0;
+        }
         // View primeiro (não perder escrita da view), depois o
         // WriteFile, e a view reflete o resultado.
         self.sync_views_of_file(handle);
@@ -10037,33 +10607,83 @@ impl HleContext for Machine {
         n
     }
     fn file_seek(&mut self, handle: u32, dist: i64, method: u32) -> Option<u32> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
         self.files.seek(handle, dist, method)
     }
     fn file_seek64(&mut self, handle: u32, dist: i64, method: u32) -> Option<u64> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
         self.files.seek64(handle, dist, method)
     }
     fn file_tell(&mut self, handle: u32) -> Option<u32> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
         self.files.tell(handle)
     }
     fn file_size(&mut self, handle: u32) -> Option<u32> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
         self.sync_views_of_file(handle);
         self.files.size(handle)
     }
     fn file_size64(&mut self, handle: u32) -> Option<u64> {
+        if self.closed_file_handles.contains(&handle) {
+            return None;
+        }
         self.sync_views_of_file(handle);
         self.files.size64(handle)
     }
     fn file_set_end(&mut self, handle: u32) -> bool {
+        if self.closed_file_handles.contains(&handle) {
+            return false;
+        }
         self.files.set_end(handle)
     }
     fn file_flush(&mut self, handle: u32) -> bool {
+        if self.closed_file_handles.contains(&handle) {
+            return false;
+        }
         self.sync_views_of_file(handle);
         self.files.flush(handle)
     }
     fn file_close(&mut self, handle: u32) -> bool {
+        // CloseHandle(mapping): solta a referência do mapping no
+        // arquivo; views abertas continuam vivas (retêm o arquivo).
+        if let Some(file_handle) = self.file_mappings.remove(&handle) {
+            self.mapping_sizes.remove(&handle);
+            self.mapping_protect.remove(&handle);
+            self.files.release(file_handle);
+            return true;
+        }
+        if self.anon_mappings.contains_key(&handle) && !self.closed_mappings.contains(&handle) {
+            if self.file_views.iter().any(|v| v.mapping == handle) {
+                // Backing vive até a última view; MapView novo falha.
+                self.closed_mappings.insert(handle);
+            } else {
+                self.anon_mappings.remove(&handle);
+                self.mapping_sizes.remove(&handle);
+                self.mapping_protect.remove(&handle);
+            }
+            return true;
+        }
+        if self.closed_file_handles.contains(&handle) {
+            return false; // double-close
+        }
         self.sync_views_of_file(handle);
         self.open_file_shares.retain(|(h, _, _, _)| *h != handle);
-        self.files.close(handle)
+        let existed = self.files.tell(handle).is_some();
+        let closed = self.files.close(handle);
+        if existed && closed {
+            // O guest não usa mais o handle, mesmo que um mapping
+            // retenha o arquivo aberto no VFS.
+            self.closed_file_handles.insert(handle);
+        }
+        closed
     }
     fn file_attributes(&self, path: &str) -> u32 {
         self.files.attributes(path)
@@ -10114,17 +10734,19 @@ impl HleContext for Machine {
     }
     fn registry_get(&mut self, handle: u32, name: &str) -> Option<(u32, Vec<u8>)> {
         let path = self.registry_handle_path(handle)?;
-        let key = if name.is_empty() {
-            format!("{path}\\")
-        } else {
-            format!("{path}\\{}", name.to_ascii_lowercase())
-        };
+        let key = Self::registry_value_key(&path, name);
         self.registry.get(&key).cloned()
     }
     fn registry_set(&mut self, handle: u32, name: &str, ty: u32, data: Vec<u8>) {
         if let Some(path) = self.registry_handle_path(handle) {
             self.registry_add_key(&path);
-            let key = format!("{path}\\{}", name.to_ascii_lowercase());
+            let key = Self::registry_value_key(&path, name);
+            if !name.is_empty() {
+                // Caixa da primeira criação do valor vence.
+                self.registry_value_case
+                    .entry(key.clone())
+                    .or_insert_with(|| name.to_string());
+            }
             self.registry.insert(key, (ty, data));
             self.registry_save();
         }
@@ -10136,6 +10758,7 @@ impl HleContext for Machine {
     ) -> Option<(String, u32, Vec<u8>)> {
         let path = self.registry_handle_path(handle)?;
         let prefix = format!("{path}\\");
+        let case = self.registry_value_case.clone();
         let mut vals: Vec<(String, u32, Vec<u8>)> = self
             .registry
             .iter()
@@ -10145,7 +10768,8 @@ impl HleContext for Machine {
                 if rest.contains('\\') {
                     None
                 } else {
-                    Some((rest.to_string(), *ty, data.clone()))
+                    let display = case.get(k).cloned().unwrap_or_else(|| rest.to_string());
+                    Some((display, *ty, data.clone()))
                 }
             })
             .collect();
@@ -10163,22 +10787,32 @@ impl HleContext for Machine {
         for k in &self.registry_keys {
             if let Some(rest) = k.strip_prefix(&prefix) {
                 if !rest.is_empty() {
-                    let first = rest.split('\\').next().unwrap_or(rest).to_string();
-                    if !subs.contains(&first) {
+                    let first_lower = rest.split('\\').next().unwrap_or(rest);
+                    let full_lower = format!("{prefix}{first_lower}");
+                    let first = self
+                        .registry_key_case
+                        .get(&full_lower)
+                        .and_then(|d| d.rsplit('\\').next())
+                        .unwrap_or(first_lower)
+                        .to_string();
+                    if !subs.iter().any(|x| x.eq_ignore_ascii_case(&first)) {
                         subs.push(first);
                     }
                 }
             }
         }
-        subs.sort();
+        subs.sort_by_key(|x| x.to_ascii_lowercase());
         subs.into_iter().nth(index as usize)
     }
     fn registry_delete_value(&mut self, handle: u32, name: &str) -> bool {
         let Some(path) = self.registry_handle_path(handle) else {
             return false;
         };
-        let key = format!("{path}\\{}", name.to_ascii_lowercase());
+        let key = Self::registry_value_key(&path, name);
         let removed = self.registry.remove(&key).is_some();
+        if removed {
+            self.registry_value_case.remove(&key);
+        }
         if removed {
             self.registry_save();
         }
@@ -10208,7 +10842,9 @@ impl HleContext for Machine {
             return 5;
         }
         self.registry.retain(|k, _| !k.starts_with(&prefix));
+        self.registry_value_case.retain(|k, _| !k.starts_with(&prefix));
         self.registry_keys.remove(&target);
+        self.registry_key_case.remove(&target);
         self.registry_save();
         0
     }

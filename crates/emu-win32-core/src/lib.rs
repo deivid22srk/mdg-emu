@@ -2728,8 +2728,10 @@ fn decode_pointer(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 // `caminho\valor -> dados`. Handles de chave são sintéticos.
 
 fn registry_dir(win_path: &str) -> String {
+    // Sem lower: a caixa de exibição é preservada no Machine (a
+    // busca lá é case-insensitive).
     let p = win_path.replace('/', "\\");
-    p.trim_end_matches('\\').to_ascii_lowercase()
+    p.trim_end_matches('\\').to_string()
 }
 
 /// Caminho completo de uma chave: raiz HKEY predefinida vira prefixo
@@ -2767,9 +2769,8 @@ fn reg_sub_arg(ctx: &mut dyn HleContext) -> EmuResult<Option<String>> {
 fn reg_open_key_impl(ctx: &mut dyn HleContext, out_arg: u32) -> EmuResult<u32> {
     let parent = ctx.arg32(0)?;
     let out = ctx.arg32(out_arg)?;
-    let Some(sub) = reg_sub_arg(ctx)? else {
-        return Ok(87); // ERROR_INVALID_PARAMETER
-    };
+    // lpSubKey NULL abre o próprio pai (semântica do Windows).
+    let sub = reg_sub_arg(ctx)?.unwrap_or_default();
     if std::env::var("EMU_TRACE").is_ok() {
         eprintln!("[RegOpenKeyA] parent={parent:#x} {sub}");
     }
@@ -3225,7 +3226,7 @@ fn wait_impl(
         ctx.set_last_error(6); // ERROR_INVALID_HANDLE
         return Ok(0xFFFF_FFFF); // WAIT_FAILED
     }
-    let r = ctx.wait_for_objects(handles, wait_all, timeout, alertable, msg_mask);
+    let r = ctx.wait_for_objects(handles, wait_all, timeout, alertable, msg_mask, false);
     if r == 0xFFFF_FFFF && timeout != 0xFFFF_FFFF {
         // Bloqueio com preset ou falha imediata: last_error só é
         // significativo se o wait retornar WAIT_FAILED de verdade
@@ -3685,8 +3686,9 @@ fn get_file_type(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 fn create_file_mapping_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // CreateFileMappingA(hFile, attrs, protect, sizeHigh, sizeLow, name)
     let file = ctx.arg32(0)?;
+    let protect = ctx.arg32(2)?;
     let size = ((ctx.arg32(3)? as u64) << 32) | ctx.arg32(4)? as u64;
-    let h = ctx.file_mapping_create_ex(file, size);
+    let h = ctx.file_mapping_create_ex(file, size, protect);
     if std::env::var("EMU_HLE_TRACE").is_ok() {
         eprintln!("[CreateFileMappingA] file={file:#x} -> mapping={h:#x}");
     }
@@ -3696,9 +3698,13 @@ fn create_file_mapping_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// `MapViewOfFile(hMap, dwDesiredAccess, offHigh, offLow, dwBytes)`.
 fn map_view_of_file(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let mapping = ctx.arg32(0)?;
+    let access = ctx.arg32(1)?;
     let off = ((ctx.arg32(2)? as u64) << 32) | ctx.arg32(3)? as u64;
     let bytes = ctx.arg32(4)? as u64;
-    let addr = ctx.file_mapping_view_ex(mapping, off, bytes);
+    let addr = ctx.file_mapping_view_ex(mapping, off, bytes, access);
+    if addr == 0 {
+        ctx.set_last_error(487); // ERROR_INVALID_ADDRESS
+    }
     if std::env::var("EMU_HLE_TRACE").is_ok() {
         eprintln!("[MapViewOfFile] map={mapping:#x} off={off:#x} bytes={bytes:#x} -> {addr:#x}");
     }
@@ -3795,7 +3801,10 @@ fn get_overlapped_result(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         }
         let ev = ctx.memory_read_u32(ov + 0x10).unwrap_or(0);
         if ev != 0 {
-            ctx.wait_for_objects(&[ev], false, 0xFFFF_FFFF, false, None);
+            ctx.wait_for_objects(&[ev], false, 0xFFFF_FFFF, false, None, false);
+            // O retorno DESTA função (TRUE) é o valor final: o wake
+            // não pode gravar WAIT_OBJECT_0 (0) por cima dele.
+            ctx.wait_preserve_return();
         }
     } else if internal == 0xC000_0120 {
         // STATUS_CANCELLED
@@ -4250,11 +4259,14 @@ fn ensure_find_size() -> usize {
 }
 
 fn init_critical_section_spin(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    // InitializeCriticalSectionAndSpinCount(ptr, spin) e
+    // InitializeCriticalSectionEx(ptr, spin, flags): spin é arg1.
     let ptr = ctx.arg32(0)?;
+    let spin = ctx.arg32(1)?;
     for i in 0..6 {
         ctx.memory_write_u32(ptr + i * 4, 0)?;
     }
-    ctx.cs_init(ptr);
+    ctx.cs_init_spin(ptr, spin);
     Ok(1)
 }
 
@@ -4347,10 +4359,14 @@ fn open_event(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         return Ok(0);
     }
     let name = String::from_utf8_lossy(&ctx.memory_read_cstr(name_ptr, 260)?).into_owned();
-    match named_sync_handle(&name) {
-        Some(h) => Ok(h),
-        None => {
+    match named_sync_existing(ctx, &name, 1) {
+        Ok(Some(h)) => Ok(h),
+        Ok(None) => {
             ctx.set_last_error(2); // ERROR_FILE_NOT_FOUND
+            Ok(0)
+        }
+        Err(()) => {
+            ctx.set_last_error(6); // ERROR_INVALID_HANDLE
             Ok(0)
         }
     }
@@ -7318,27 +7334,24 @@ fn disable_thread_library_calls(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
     Ok(1)
 }
 
-/// Handles de objetos de sincronização por nome (para `OpenEventA`
-/// achar o que `CreateEventA`/`CreateMutexA`/`CreateSemaphoreA` criou). O
-/// `Machine` só guarda os nomes (`named_objects`), sem o handle.
-static NAMED_SYNC: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-fn register_named_sync(name: &str, handle: u32) {
+/// Objeto nomeado existente nesta máquina, se o tipo casa
+/// (0=semáforo, 1=evento, 2=mutex). Nome de outro tipo é
+/// `Err(())` — o Windows devolve ERROR_INVALID_HANDLE. O mapa
+/// nome->handle vive no `Machine` (antes era global e vazava
+/// handles entre execuções no mesmo processo).
+fn named_sync_existing(
+    ctx: &mut dyn HleContext,
+    name: &str,
+    kind: u8,
+) -> Result<Option<u32>, ()> {
     if name.is_empty() {
-        return;
+        return Ok(None);
     }
-    if let Ok(mut m) = NAMED_SYNC.lock() {
-        m.insert(name.to_ascii_lowercase(), handle);
+    match ctx.named_sync_handle(name) {
+        Some(h) if ctx.sync_kind(h) == Some(kind) => Ok(Some(h)),
+        Some(_) => Err(()),
+        None => Ok(None),
     }
-}
-
-fn named_sync_handle(name: &str) -> Option<u32> {
-    NAMED_SYNC
-        .lock()
-        .ok()?
-        .get(&name.to_ascii_lowercase())
-        .copied()
 }
 
 /// Nome (arg `n`) de um `Create*` de sincronização, ou vazio.
@@ -7355,12 +7368,19 @@ fn create_semaphore(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let initial = ctx.arg32(1)? as i32;
     let max = ctx.arg32(2)? as i32;
     let name = sync_create_name(ctx, 3)?;
-    if let Some(h) = named_sync_handle(&name) {
-        ctx.set_last_error(183); // ERROR_ALREADY_EXISTS
-        return Ok(h);
+    match named_sync_existing(ctx, &name, 0) {
+        Ok(Some(h)) => {
+            ctx.set_last_error(183); // ERROR_ALREADY_EXISTS
+            return Ok(h);
+        }
+        Err(()) => {
+            ctx.set_last_error(6); // ERROR_INVALID_HANDLE
+            return Ok(0);
+        }
+        Ok(None) => {}
     }
     let h = ctx.create_sync(0, initial, max);
-    register_named_sync(&name, h);
+    ctx.register_named_sync(&name, h);
     ev_trace(ctx, "CreateSemaphore", h, initial as u32);
     Ok(h)
 }
@@ -7375,12 +7395,19 @@ fn create_event_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let manual_reset = ctx.arg32(1)? != 0;
     let initial = ctx.arg32(2)? as i32;
     let name = sync_create_name(ctx, 3)?;
-    if let Some(h) = named_sync_handle(&name) {
-        ctx.set_last_error(183);
-        return Ok(h);
+    match named_sync_existing(ctx, &name, 1) {
+        Ok(Some(h)) => {
+            ctx.set_last_error(183);
+            return Ok(h);
+        }
+        Err(()) => {
+            ctx.set_last_error(6);
+            return Ok(0);
+        }
+        Ok(None) => {}
     }
     let h = ctx.create_event(manual_reset, initial);
-    register_named_sync(&name, h);
+    ctx.register_named_sync(&name, h);
     ev_trace(ctx, "CreateEvent", h, (manual_reset as u32) | ((initial as u32) << 8));
     Ok(h)
 }
@@ -7422,17 +7449,21 @@ fn create_mutex(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // devolve o MESMO handle + ERROR_ALREADY_EXISTS (detecção de
     // outra instância); bInitialOwner dá posse à thread criadora.
     let initial_owner = ctx.arg32(1)? != 0;
-    let name = sync_create_name(ctx, 2)?.to_ascii_lowercase();
-    if !name.is_empty() {
-        if let Some(h) = named_sync_handle(&name) {
+    let name = sync_create_name(ctx, 2)?;
+    match named_sync_existing(ctx, &name, 2) {
+        Ok(Some(h)) => {
             ctx.set_last_error(183); // ERROR_ALREADY_EXISTS
             return Ok(h);
         }
-        ctx.register_named_object(&name);
+        Err(()) => {
+            ctx.set_last_error(6);
+            return Ok(0);
+        }
+        Ok(None) => {}
     }
     ctx.set_last_error(0);
     let h = ctx.create_mutex_owned(initial_owner);
-    register_named_sync(&name, h);
+    ctx.register_named_sync(&name, h);
     ev_trace(ctx, "CreateMutex", h, initial_owner as u32);
     Ok(h)
 }
@@ -7453,20 +7484,29 @@ fn crt_memcpy(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if n == 0 || dst == src {
         return Ok(dst);
     }
-    let overlap = (dst as u64) < src as u64 + n as u64 && (src as u64) < dst as u64 + n as u64;
-    if overlap {
-        let mut buf = vec![0u8; n];
-        ctx.memory_read_buf(src, &mut buf)?;
-        ctx.memory_write_buf(dst, &buf)?;
-        return Ok(dst);
-    }
-    let mut done = 0usize;
-    while done < n {
-        let chunk = (n - done).min(4096);
-        let mut buf = vec![0u8; chunk];
-        ctx.memory_read_buf(src + done as u32, &mut buf)?;
-        ctx.memory_write_buf(dst + done as u32, &buf)?;
-        done += chunk;
+    // Cópia em blocos de 4 KiB (n gigante não aloca n bytes no host:
+    // um memcpy com n=0xFFFFFFFF derrubava o processo). Sobreposição
+    // copia na direção segura, como memmove: dst<src para frente,
+    // dst>src para trás.
+    if dst < src {
+        let mut done = 0usize;
+        while done < n {
+            let chunk = (n - done).min(4096);
+            let mut buf = vec![0u8; chunk];
+            ctx.memory_read_buf(src + done as u32, &mut buf)?;
+            ctx.memory_write_buf(dst + done as u32, &buf)?;
+            done += chunk;
+        }
+    } else {
+        let mut remaining = n;
+        while remaining > 0 {
+            let chunk = remaining.min(4096);
+            let off = remaining - chunk;
+            let mut buf = vec![0u8; chunk];
+            ctx.memory_read_buf(src + off as u32, &mut buf)?;
+            ctx.memory_write_buf(dst + off as u32, &buf)?;
+            remaining -= chunk;
+        }
     }
     Ok(dst)
 }
@@ -7481,14 +7521,20 @@ fn crt_qsort(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if base == 0 || num < 2 || width == 0 || compar == 0 {
         return Ok(0);
     }
-    // Lê todos os elementos (sort estável por índice original em
-    // empate — qsort não garante, mas determinismo ajuda os testes).
-    let mut elems: Vec<Vec<u8>> = Vec::with_capacity(num);
-    for i in 0..num {
-        let mut buf = vec![0u8; width];
-        ctx.memory_read_buf(base + (i * width) as u32, &mut buf)?;
-        elems.push(buf);
+    // Teto de alocação: num*width absurdo (ou além da memória do
+    // guest) não pode derrubar o host com uma alocação gigante —
+    // qsort real crasharia no guest; aqui simplesmente não ordena.
+    let Some(total) = num.checked_mul(width) else {
+        return Ok(0);
+    };
+    if total > 256 * 1024 * 1024 || !ctx.is_mapped(base, total) {
+        return Ok(0);
     }
+    // Lê todos os elementos num buffer plano (sort estável por
+    // índice original em empate — qsort não garante, mas
+    // determinismo ajuda os testes).
+    let mut elems = vec![0u8; total];
+    ctx.memory_read_buf(base, &mut elems)?;
     let mut idx: Vec<usize> = (0..num).collect();
     // Insertion sort com comparador guest: O(n²) comparações, mas
     // cada uma é um call_guest — para os tamanhos de jogo (centenas)
@@ -7548,7 +7594,10 @@ fn crt_qsort(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         }
     }
     for (pos, &src_i) in idx.iter().enumerate() {
-        ctx.memory_write_buf(base + (pos * width) as u32, &elems[src_i])?;
+        ctx.memory_write_buf(
+            base + (pos * width) as u32,
+            &elems[src_i * width..(src_i + 1) * width],
+        )?;
     }
     Ok(0)
 }
@@ -7561,6 +7610,13 @@ fn crt_bsearch(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let width = ctx.arg32(3)? as usize;
     let compar = ctx.arg32(4)?;
     if key == 0 || base == 0 || width == 0 || compar == 0 {
+        return Ok(0);
+    }
+    if num
+        .checked_mul(width)
+        .map(|total| total > 256 * 1024 * 1024 || !ctx.is_mapped(base, total))
+        .unwrap_or(true)
+    {
         return Ok(0);
     }
     let (mut lo, mut hi) = (0usize, num);
@@ -7592,9 +7648,13 @@ fn crt_strto_common(s: &[u8], base_arg: u32, signed: bool) -> (u32, usize) {
         i += 1;
     }
     let mut base = base_arg;
+    // Posição do '0' de um prefixo 0x: "0x" sem dígito hex é a
+    // conversão do "0" sozinho (endptr aponta para o 'x').
+    let mut hex_prefix_zero: Option<usize> = None;
     if base == 0 {
         if i + 1 < s.len() && s[i] == b'0' && (s[i + 1] == b'x' || s[i + 1] == b'X') {
             base = 16;
+            hex_prefix_zero = Some(i);
             i += 2;
         } else if i < s.len() && s[i] == b'0' {
             base = 8;
@@ -7606,6 +7666,7 @@ fn crt_strto_common(s: &[u8], base_arg: u32, signed: bool) -> (u32, usize) {
         && s[i] == b'0'
         && (s[i + 1] == b'x' || s[i + 1] == b'X')
     {
+        hex_prefix_zero = Some(i);
         i += 2;
     }
     if !(2..=36).contains(&base) {
@@ -7638,7 +7699,12 @@ fn crt_strto_common(s: &[u8], base_arg: u32, signed: bool) -> (u32, usize) {
         i += 1;
     }
     if i == start_digits {
-        return (0, 0); // nenhuma conversão: endptr = nptr
+        // "0x" sem dígitos: converteu o "0", endptr no 'x'. Fora
+        // isso, nenhuma conversão: endptr = nptr.
+        return match hex_prefix_zero {
+            Some(zero) => (0, zero + 1),
+            None => (0, 0),
+        };
     }
     let out = if signed {
         if overflow || (!neg && val > i32::MAX as u64) {
@@ -7695,7 +7761,13 @@ fn crt_itoa(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         return Ok(dst);
     }
     let neg = radix == 10 && value < 0;
-    let mut v = (value as i64).unsigned_abs() as u32;
+    // MSVC: radix != 10 trata o valor como unsigned (_itoa(-1,16)
+    // é "ffffffff", não "-1").
+    let mut v = if radix == 10 {
+        (value as i64).unsigned_abs() as u32
+    } else {
+        value as u32
+    };
     let mut digits = Vec::new();
     loop {
         let d = (v % radix) as u8;
