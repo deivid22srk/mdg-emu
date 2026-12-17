@@ -227,7 +227,7 @@ pub fn dik_set1_scancode(dik: u8) -> (u8, bool) {
 
 def write_kotlin():
     kb = "\n".join(
-        f'        KbKey({d}, {v}, {s}, {str(e).lower()}, "{l}"),'
+        f'        KbKey({d}, {v}, {s}, {str(e).lower()}, "{l.replace(chr(92), chr(92)*2)}"),'
         for d, v, s, e, l in K
     )
     ms = "\n".join(

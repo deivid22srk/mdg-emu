@@ -63,7 +63,7 @@ object BindingCatalog {
         KbKey(40, 222, 40, false, "'"),
         KbKey(41, 192, 41, false, "`"),
         KbKey(42, 160, 42, false, "LSHIFT"),
-        KbKey(43, 220, 43, false, "\"),
+        KbKey(43, 220, 43, false, "\\"),
         KbKey(44, 90, 44, false, "Z"),
         KbKey(45, 88, 45, false, "X"),
         KbKey(46, 67, 46, false, "C"),
