@@ -1779,24 +1779,32 @@ FULL_SURFACE_D3DX8 = {
     "note": "153 flat WINAPI exports + 158 COM methods. The audited scope tracks 12 exports (all implemented); ~299 are not tracked yet.",
 }
 
-# MISSING — whole DLLs/components with NO HLE module at all (0 implemented,
-# except D3DX8, whose 12 audited exports are implemented).
+# MISSING — whole DLLs/components against their FULL official surface.
+# Most have no HLE module at all (0 implemented); the exceptions are
+# D3DX8 (12 audited exports implemented) and the minimal modules
+# (DirectDraw, oleaut32, comctl32, wsock32, msi, version). For those,
+# "implemented" MUST equal the audited Win32 section's done count for
+# the DLL (ordinal aliases included, partial/stub excluded — the same
+# convention as everywhere else in the map); check_missing_consistency
+# enforces it so this table cannot drift from the audited one again
+# (it did: oleaut32 said 18 vs 26 done, wsock32 33 vs 44, comctl32 4
+# vs 3 done + 2 partial, DirectDraw 6 vs 0 done + 6 partial).
 # Each entry: (name, full-surface total, implemented, note).
 # "Imported by the games" counts are the union over Madagascar (Game.exe +
 # binkw32.dll), Antz (antzextremeracing.exe + launch.exe + MSVBVM60.DLL)
 # and Batman (Batman.exe + all DLLs in Data/) — objdump -p, full lists.
 MISSING = [
     ("DirectMusic", 395, 0, "391 COM methods (dmusicc.h 65 + dmplugin.h 38 + dmusici.h 241 + dmusics.h 47) + 4 flat exports (dmusic.dll). No game in the set imports it yet; it is DirectX Audio's music half (the other half is DirectSound)."),
-    ("DirectDraw", 353, 6, "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) — the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."),
+    ("DirectDraw", 353, 0, "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) — the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports (all audited partial, hence 0 implemented here) + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."),
     ("D3DX8 (full surface)", 311, 12, "153 flat WINAPI exports + 158 COM methods (see FULL_SURFACE_D3DX8). The audited scope tracks 12 exports (all implemented); ~299 are not tracked yet. No game in the set imports d3dx8.dll directly — but it is THE helper library for D3D8 games, so a 4th game very likely will."),
     ("DirectPlay", 247, 0, "229 COM methods (dplay.h v1-v4 145 + dplay8.h 84) + 18 flat exports (dplayx 11 + dplay 2 + dpnet 5). IMPORTED BY BATMAN: NetDll_vf.dll (by ordinal ord#4) — multiplayer/network."),
     ("msvbvm60", 635, 0, "VB6 runtime DLL. 635 exports measured from the real DLL shipped with Antz. IMPORTED BY ANTZ: launch.exe imports 88 functions. NOT implementable as HLE: the runtime needs forms/controls, BSTR/Variant and ~88 MSVBVM60 functions by name + 11 by ordinal, and it itself imports 688 functions (incl. 69 OLEAUT32). Decision: do not implement ThunRTMain (see out/validate-render/thunrtmain-findings.md); game_exe() hardening returns a clear error instead of picking launch.exe."),
     ("setupapi", 617, 0, "Device setup / INF / driver install API. No game in the set imports it."),
     ("rpcrt4", 532, 0, "RPC runtime (Rpc* calls, DCOM transport). No game in the set imports it directly; COM (ole32) sits on top of it."),
-    ("oleaut32", 418, 18, "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions — the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation. Core module (2026-12-10): BSTR (SysAllocString/FreeString/StringLen/ByteLen/AllocStringLen/ByteLen/ReAllocString), VARIANT (Init/Clear/Copy) and SafeArray (Create/Destroy/GetDim/GetLBound/GetUBound/AccessData/UnaccessData/PtrOfIndex); IDispatch/type libraries still missing."),
+    ("oleaut32", 418, 26, "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions — the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation. Core module (2026-12-10): 26 audited entry points done (incl. ordinal aliases) — BSTR (SysAllocString/FreeString/StringLen/ByteLen/AllocStringLen/ByteLen/ReAllocString/ReAllocStringLen), VARIANT (Init/Clear/Copy; ChangeType/ChangeTypeEx partial, not counted) and SafeArray (Create/Destroy/GetDim/GetLBound/GetUBound/AccessData/UnaccessData/PtrOfIndex); IDispatch/type libraries still missing."),
     ("shlwapi", 364, 0, "Shell light-weight API (Path*, Str*, URL* helpers). No game in the set imports it; very common in Win32 programs."),
     ("netapi32", 300, 0, "Network management API (Net* — shares, users, servers). No game in the set imports it."),
-    ("msi", 296, 0, "Windows Installer API. No game in the set imports it."),
+    ("msi", 296, 0, "Windows Installer API. No game in the set imports it. Minimal module: 10 audited entry points, 0 done — MsiSetInternalUI/MsiCloseHandle are partial no-ops, the other 8 are honest error stubs (ERROR_UNKNOWN_PRODUCT/ERROR_INSTALL_FAILURE); there is no MSI engine."),
     ("crypt32", 246, 0, "CryptoAPI certificate/store functions. No game in the set imports it."),
     ("wininet", 231, 0, "Internet (HTTP/FTP) client API. No game in the set imports it."),
     ("dbghelp", 223, 0, "Debug symbols / minidump / stack-walk API. No game in the set imports it."),
@@ -1805,13 +1813,13 @@ MISSING = [
     ("imm32", 136, 0, "Input Method Manager (IME) API. No game in the set imports it."),
     ("ws2_32", 136, 0, "Winsock 2 (sockets, select, getaddrinfo). No game in the set imports it — Batman's networking goes through WSOCK32 (v1.1) instead. Any game with modern networking will import this."),
     ("wintrust", 127, 0, "Trust verification (WinVerifyTrust — signed code / Authenticode). No game in the set imports it."),
-    ("comctl32", 114, 4, "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it. Minimal module (2026-12-10): InitCommonControlsEx (name + ord#17), InitCommonControls, ImageList_Create/Destroy."),
+    ("comctl32", 114, 3, "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it. Minimal module (2026-12-10): 3 done (InitCommonControlsEx by name + ord#17, InitCommonControls) + 2 partial (ImageList_Create/Destroy fake handles, not counted)."),
     ("imagehlp", 109, 0, "Image Help (PE parsing, symbols, checksums). No game in the set imports it."),
     ("urlmon", 109, 0, "URL Moniker / async download API. No game in the set imports it."),
     ("secur32", 82, 0, "Security Support Provider Interface (SSPI). No game in the set imports it."),
     ("avifil32", 79, 0, "AVIFile API (AVIFileOpen, AVIStream*). No game in the set imports it."),
     ("uxtheme", 73, 0, "Visual Styles / theming API. No game in the set imports it."),
-    ("wsock32", 66, 33, "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116 = WSACleanup per Wine spec). Minimal module (2026-12-10): WSAStartup/WSACleanup (+ord#115/#116), socket lifecycle with fake handles (no real transport), inet/htons family, gethostname, __WSAFDIsSet (ord#151) and ordinal aliases."),
+    ("wsock32", 66, 44, "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116 = WSACleanup per Wine spec). Minimal module (2026-12-10): 44 audited entry points done (incl. ordinal aliases) — WSAStartup/WSACleanup, inet/htons family, gethostname, __WSAFDIsSet (ord#151), WSA*LastError; the 21 socket-lifecycle entries are partial (fake handles, no real transport) and not counted."),
     ("glu32", 53, 0, "OpenGL Utility Library. No game in the set imports it (Batman's osr_opengl_vf.dll does not import glu32; it loads OpenGL dynamically)."),
     ("msvfw32", 47, 0, "Video for Windows (capCreateCaptureWindow, DrawDib*). No game in the set imports it."),
     ("msacm32", 44, 0, "Audio Compression Manager (acm*). No game in the set imports it."),
@@ -1819,7 +1827,7 @@ MISSING = [
     ("comdlg32", 28, 0, "Common Dialogs (GetOpenFileName, GetSaveFileName, ChooseColor, PrintDlg). No game in the set imports it; a game path that opens a file dialog will call these."),
     ("psapi", 27, 0, "Process Status API (EnumProcesses, GetModuleFileNameEx). No game in the set imports it."),
     ("dciman32", 21, 0, "Display Control Interface Manager (DCIMAN — DirectDraw helper). No game in the set imports it."),
-    ("version", 16, 0, "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it."),
+    ("version", 16, 0, "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it. Minimal module: 6 audited entry points (Size/A/W, GetFileVersionInfo A/W, VerQueryValue A/W), all stubs — no guest version resources are exposed, so callers see a file without VS_VERSIONINFO."),
     ("riched20", 9, 0, "Rich Edit control (RichEdit20). No game in the set imports it."),
     ("quartz", 9, 0, "DirectShow flat exports (DllGetClassObject etc. — the COM interfaces are counted in DirectShow). No game in the set imports quartz.dll directly; DirectShow is reached via CoCreateInstance."),
     ("d3dxof", 5, 0, "DirectX File (.x file) API. No game in the set imports it."),
@@ -2829,10 +2837,36 @@ def render_md(sections):
     return "\n".join(lines)
 
 
+# MISSING rows that already have a (minimal) HLE module: row name ->
+# audited Win32 DLL name. Their "implemented" must equal the audited
+# done count (see the MISSING header comment).
+MISSING_WITH_MODULE = {
+    "DirectDraw": "ddraw",
+    "oleaut32": "oleaut32",
+    "comctl32": "comctl32",
+    "wsock32": "wsock32",
+    "msi": "msi",
+    "version": "version",
+}
+
+
+def check_missing_consistency(win32_stats):
+    done = {s["name"]: s["implemented"] for s in win32_stats}
+    for name, _total, impl, _note in MISSING:
+        dll = MISSING_WITH_MODULE.get(name)
+        if dll is not None and impl != done.get(dll):
+            raise SystemExit(
+                f"MISSING {name}: implemented={impl} but the audited "
+                f"Win32 section counts {done.get(dll)} done for {dll} — "
+                "update the MISSING row (partial/stub do not count)"
+            )
+
+
 def main(argv):
     check = "--check" in argv
     d3d8_stats, d3d8_totals = compute_stats()
     (win32_stats, win32_totals), win32_dups = compute_win32_stats()
+    check_missing_consistency(win32_stats)
     di_stats, di_totals = compute_dinput_stats()
     ds_stats, ds_totals = compute_dsound_stats()
     sections = {

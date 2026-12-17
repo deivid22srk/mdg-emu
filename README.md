@@ -75,7 +75,7 @@ map, per-method tables and counting rules):
   of dynamically executed instructions in the test games
 - **Full official surface:** whole DLLs/components (DirectPlay,
   DirectMusic, most of D3DX8, …) are still missing or minimal —
-  73/6850 of that full surface. This is where new contributors can
+  85/6850 of that full surface. This is where new contributors can
   have the most impact; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Input

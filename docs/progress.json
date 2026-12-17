@@ -458,7 +458,7 @@
   },
   "missing": {
     "total": 6850,
-    "implemented": 73,
+    "implemented": 85,
     "interfaces": [
       {
         "name": "DirectMusic",
@@ -472,11 +472,11 @@
       {
         "name": "DirectDraw",
         "total": 353,
-        "implemented": 6,
+        "implemented": 0,
         "partial": 0,
         "stub": 0,
-        "percent": 1,
-        "note": "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) \u2014 the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."
+        "percent": 0,
+        "note": "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) \u2014 the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports (all audited partial, hence 0 implemented here) + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."
       },
       {
         "name": "D3DX8 (full surface)",
@@ -526,11 +526,11 @@
       {
         "name": "oleaut32",
         "total": 418,
-        "implemented": 18,
+        "implemented": 26,
         "partial": 0,
         "stub": 0,
-        "percent": 4,
-        "note": "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions \u2014 the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation. Core module (2026-12-10): BSTR (SysAllocString/FreeString/StringLen/ByteLen/AllocStringLen/ByteLen/ReAllocString), VARIANT (Init/Clear/Copy) and SafeArray (Create/Destroy/GetDim/GetLBound/GetUBound/AccessData/UnaccessData/PtrOfIndex); IDispatch/type libraries still missing."
+        "percent": 6,
+        "note": "OLE Automation: VARIANT, BSTR, SafeArray, IDispatch, type libraries. IMPORTED BY ANTZ: MSVBVM60.DLL imports 69 functions \u2014 the VB6 runtime cannot run without it, and neither can any game that uses OLE Automation. Core module (2026-12-10): 26 audited entry points done (incl. ordinal aliases) \u2014 BSTR (SysAllocString/FreeString/StringLen/ByteLen/AllocStringLen/ByteLen/ReAllocString/ReAllocStringLen), VARIANT (Init/Clear/Copy; ChangeType/ChangeTypeEx partial, not counted) and SafeArray (Create/Destroy/GetDim/GetLBound/GetUBound/AccessData/UnaccessData/PtrOfIndex); IDispatch/type libraries still missing."
       },
       {
         "name": "shlwapi",
@@ -557,7 +557,7 @@
         "partial": 0,
         "stub": 0,
         "percent": 0,
-        "note": "Windows Installer API. No game in the set imports it."
+        "note": "Windows Installer API. No game in the set imports it. Minimal module: 10 audited entry points, 0 done \u2014 MsiSetInternalUI/MsiCloseHandle are partial no-ops, the other 8 are honest error stubs (ERROR_UNKNOWN_PRODUCT/ERROR_INSTALL_FAILURE); there is no MSI engine."
       },
       {
         "name": "crypt32",
@@ -634,11 +634,11 @@
       {
         "name": "comctl32",
         "total": 114,
-        "implemented": 4,
+        "implemented": 3,
         "partial": 0,
         "stub": 0,
-        "percent": 3,
-        "note": "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it. Minimal module (2026-12-10): InitCommonControlsEx (name + ord#17), InitCommonControls, ImageList_Create/Destroy."
+        "percent": 2,
+        "note": "Common Controls (listview, treeview, toolbar, status bar, InitCommonControlsEx). IMPORTED BY ANTZ: antzextremeracing.exe imports 1 function by ordinal (ord#17 = InitCommonControlsEx). A game path that opens a common-controls dialog will call it. Minimal module (2026-12-10): 3 done (InitCommonControlsEx by name + ord#17, InitCommonControls) + 2 partial (ImageList_Create/Destroy fake handles, not counted)."
       },
       {
         "name": "imagehlp",
@@ -688,11 +688,11 @@
       {
         "name": "wsock32",
         "total": 66,
-        "implemented": 33,
+        "implemented": 44,
         "partial": 0,
         "stub": 0,
-        "percent": 50,
-        "note": "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116 = WSACleanup per Wine spec). Minimal module (2026-12-10): WSAStartup/WSACleanup (+ord#115/#116), socket lifecycle with fake handles (no real transport), inet/htons family, gethostname, __WSAFDIsSet (ord#151) and ordinal aliases."
+        "percent": 66,
+        "note": "Winsock 1.1 (sockets). IMPORTED BY BATMAN: NetDll_vf.dll imports 1 function by ordinal (ord#116 = WSACleanup per Wine spec). Minimal module (2026-12-10): 44 audited entry points done (incl. ordinal aliases) \u2014 WSAStartup/WSACleanup, inet/htons family, gethostname, __WSAFDIsSet (ord#151), WSA*LastError; the 21 socket-lifecycle entries are partial (fake handles, no real transport) and not counted."
       },
       {
         "name": "glu32",
@@ -764,7 +764,7 @@
         "partial": 0,
         "stub": 0,
         "percent": 0,
-        "note": "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it."
+        "note": "Version info API (GetFileVersionInfo, VerQueryValue). No game in the set imports it; installers and version checks use it. Minimal module: 6 audited entry points (Size/A/W, GetFileVersionInfo A/W, VerQueryValue A/W), all stubs \u2014 no guest version resources are exposed, so callers see a file without VS_VERSIONINFO."
       },
       {
         "name": "riched20",
