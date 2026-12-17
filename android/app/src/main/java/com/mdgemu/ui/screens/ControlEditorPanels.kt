@@ -120,7 +120,7 @@ fun ElementPropertiesSheet(
             sliderRow(
                 label = stringResourcePosX(),
                 value = draft.x,
-                onValue = { draft = draft.copy(x = it) },
+                onValue = { v -> draft = draft.copy(x = v) },
                 range = 0f..1f,
                 steps = 99,
                 format = { "%.2f".format(it) },
@@ -128,7 +128,7 @@ fun ElementPropertiesSheet(
             sliderRow(
                 label = stringResourcePosY(),
                 value = draft.y,
-                onValue = { draft = draft.copy(y = it) },
+                onValue = { v -> draft = draft.copy(y = v) },
                 range = 0f..1f,
                 steps = 99,
                 format = { "%.2f".format(it) },
@@ -136,7 +136,7 @@ fun ElementPropertiesSheet(
             sliderRow(
                 label = stringResourceScale(),
                 value = draft.scale,
-                onValue = { draft = draft.copy(scale = it) },
+                onValue = { v -> draft = draft.copy(scale = v) },
                 range = 0.4f..4f,
                 steps = 0,
                 format = { "%.1f×".format(it) },
@@ -144,7 +144,7 @@ fun ElementPropertiesSheet(
             sliderRow(
                 label = stringResourceOpacity(),
                 value = draft.opacity,
-                onValue = { draft = draft.copy(opacity = it) },
+                onValue = { v -> draft = draft.copy(opacity = v) },
                 range = 0.1f..1f,
                 steps = 0,
                 format = { "%d%%".format((it * 100).toInt()) },
@@ -163,7 +163,7 @@ fun ElementPropertiesSheet(
 
             // Opções por tipo (E-09..E-13)
             if (draft.type == ControlElementType.BUTTON || draft.type == ControlElementType.RANGE_BUTTON) {
-                optionSwitch(stringResourceToggle(), draft.toggle) { draft = draft.copy(toggle = it) }
+                optionSwitch(stringResourceToggle(), draft.toggle, onChange = { v -> draft = draft.copy(toggle = v) })
                 if (!draft.toggle) {
                     sliderRow(
                         label = stringResourceHold(),
@@ -171,26 +171,26 @@ fun ElementPropertiesSheet(
                         onValue = { draft = draft.copy(holdMs = (it * 1000).toInt()) },
                         range = 0f..3f,
                         steps = 5,
-                        format = { if (draft.holdMs == 0) "—" else "%dms".format(draft.holdMs) },
+                        format = { _ -> if (draft.holdMs == 0) "—" else "%dms".format(draft.holdMs) },
                     )
                 }
             }
             if (draft.type == ControlElementType.STICK || draft.type == ControlElementType.D_PAD) {
-                optionSwitch(stringResourceEightDir(), draft.options.dpad8) {
-                    draft = draft.copy(options = draft.options.copy(dpad8 = it))
+                optionSwitch(stringResourceEightDir(), draft.options.dpad8) { v ->
+                    draft = draft.copy(options = draft.options.copy(dpad8 = v))
                 }
             }
             if (draft.type == ControlElementType.STICK) {
-                optionSwitch(stringResourceFloating(), draft.options.floating) {
-                    draft = draft.copy(options = draft.options.copy(floating = it))
+                optionSwitch(stringResourceFloating(), draft.options.floating) { v ->
+                    draft = draft.copy(options = draft.options.copy(floating = v))
                 }
-                optionSwitch(stringResourceDigital(), draft.options.digital) {
-                    draft = draft.copy(options = draft.options.copy(digital = it))
+                optionSwitch(stringResourceDigital(), draft.options.digital) { v ->
+                    draft = draft.copy(options = draft.options.copy(digital = v))
                 }
                 sliderRow(
                     label = stringResourceDeadzone(),
                     value = draft.options.deadzone,
-                    onValue = { draft = draft.copy(options = draft.options.copy(deadzone = it)) },
+                    onValue = { v -> draft = draft.copy(options = draft.options.copy(deadzone = v)) },
                     range = 0f..0.6f,
                     steps = 11,
                     format = { "%d%%".format((it * 100).toInt()) },
@@ -198,23 +198,23 @@ fun ElementPropertiesSheet(
                 sliderRow(
                     label = stringResourceCurve(),
                     value = draft.options.curve,
-                    onValue = { draft = draft.copy(options = draft.options.copy(curve = it)) },
+                    onValue = { v -> draft = draft.copy(options = draft.options.copy(curve = v)) },
                     range = 0.5f..3f,
                     steps = 9,
                     format = { "%.1f".format(it) },
                 )
             }
             if (draft.type == ControlElementType.TRACKPAD) {
-                optionSwitch(stringResourceTapClick(), draft.options.tapClick) {
-                    draft = draft.copy(options = draft.options.copy(tapClick = it))
+                optionSwitch(stringResourceTapClick(), draft.options.tapClick) { v ->
+                    draft = draft.copy(options = draft.options.copy(tapClick = v))
                 }
-                optionSwitch(stringResourceTwoFinger(), draft.options.twoFingerRightClick) {
-                    draft = draft.copy(options = draft.options.copy(twoFingerRightClick = it))
+                optionSwitch(stringResourceTwoFinger(), draft.options.twoFingerRightClick) { v ->
+                    draft = draft.copy(options = draft.options.copy(twoFingerRightClick = v))
                 }
                 sliderRow(
                     label = stringResourceSensitivity(),
                     value = draft.options.sensitivity,
-                    onValue = { draft = draft.copy(options = draft.options.copy(sensitivity = it)) },
+                    onValue = { v -> draft = draft.copy(options = draft.options.copy(sensitivity = v)) },
                     range = 0.25f..4f,
                     steps = 0,
                     format = { "%.2f×".format(it) },
@@ -423,12 +423,12 @@ private fun sliderRow(
     onValue: (Float) -> Unit,
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
-    format: () -> String,
+    format: (Float) -> String,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.size(width = MaterialTheme.spacing.touchTarget * 2 + MaterialTheme.spacing.sm, height = MaterialTheme.spacing.touchTarget / 2))
         Slider(value = value, onValueChange = onValue, valueRange = range, steps = steps, modifier = Modifier.weight(1f))
-        Text(format(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.size(width = MaterialTheme.spacing.touchTarget + MaterialTheme.spacing.sm, height = MaterialTheme.spacing.touchTarget / 2))
+        Text(format(value), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.size(width = MaterialTheme.spacing.touchTarget + MaterialTheme.spacing.sm, height = MaterialTheme.spacing.touchTarget / 2))
     }
 }
 
