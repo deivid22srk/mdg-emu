@@ -49,10 +49,11 @@ any method in the parsed tables has no entry in the data tables, or if a
 data table names a method that is not in the tables — so the map cannot
 silently go stale when a vtable table gains a method.
 
-DirectShow is implemented as a minimal stub (10/10 interfaces in
-``crates/emu-core/src/directshow.rs`` — the graph pretends the cutscene
-file loaded and finished instantly, so the Antz PlayCutscene passes
-without faulting). D3DX8 has a module (``d3dx8_module()`` in
+DirectShow is implemented as a minimal graph (10/10 interfaces in
+``crates/emu-core/src/directshow.rs`` — since Fase 6 the timeline has
+real duration/position when the file header allows measuring it
+(AVI avih / WAV data) and WaitForCompletion waits on the virtual
+clock; no video frame is decoded). D3DX8 has a module (``d3dx8_module()`` in
 ``crates/emu-core/src/d3d8.rs``) with the 12 audited exports implemented;
 the FULL D3DX8 surface is ~311 functions (153 flat WINAPI exports + 158
 COM methods), so the audited 12 are a small subset — see
@@ -585,7 +586,7 @@ def parse_hle():
             dll = m.group(1)
             short = dll.removesuffix(".dll")
             names = set()
-            names.update(re.findall(r'[fg]\("([^"]+)",\s*\d+', block))
+            names.update(re.findall(r'[fg]\(\s*"([^"]+)",\s*\d+', block))
             for d2, name in re.findall(
                 r'HleFunction\s*\{\s*dll:\s*"([^"]+)",\s*name:\s*"([^"]+)"', block
             ):
@@ -615,6 +616,8 @@ WIN32_DATA = {
         "CreateMutexA": _w("done", "Owned recursive mutex; bInitialOwner honoured; existing name returns the same handle + ERROR_ALREADY_EXISTS (named-object map is per-Machine; a name of another sync type is ERROR_INVALID_HANDLE)"),
         "CreateSemaphoreA": _w("done", "Creates a real semaphore with initial/max count"),
         "CreateThread": _w("done", "Cooperative thread with real TID, dwStackSize honoured, CREATE_SUSPENDED"),
+        "GetSystemTimeAsFileTimePrecise": _w("done", "Same virtual-clock FILETIME as GetSystemTimeAsFileTime (the guest clock resolution is the precise one here)"),
+        "InitializeCriticalSectionAndSpinCount": _w("done", "Initializes a real critical section with the requested spin count"),
         "DebugBreak": _w("done", "No-op — correct: a breakpoint in the game is ignored, the emulator never halts (no debugger is attached)"),
         "DecodePointer": _w("done", "XOR with the per-process cookie (fixed for determinism); round-trips exactly with EncodePointer"),
         "DeleteCriticalSection": _w("done", "Removes the critical-section state"),
@@ -689,7 +692,10 @@ WIN32_DATA = {
         "GetVersion": _w("done", "Returns 0x0A28_0105 — Windows XP 5.1.2600"),
         "GetVersionExA": _w("done", "Fills OSVERSIONINFOA with XP 5.1.2600, platform NT"),
         "GetVersionExW": _w("done", "Fills OSVERSIONINFOW with XP 5.1.2600, platform NT"),
-        "GetVolumeInformationA": _w("done", "Writes the real volume name (BATMAN/CDFS for D:, GAME/NTFS otherwise) and serial 0x424D414E ('BMAN')"),
+        "GetVolumeInformationA": _w("done", "Volume label per drive (Fase 6, ACHADO-042): EMU_VOLUME_LABEL[_<drive>] override, else the mounted ISO9660 PVD label, else the per-game compat profile (Batman CD label/serial), else generic GAME; deterministic FNV serial; CDFS for the CD drive D:, NTFS otherwise"),
+        "GetVolumeInformationW": _w("done", "UTF-16 variant of GetVolumeInformationA, same volume derivation"),
+        "IsDebuggerPresent": _w("done", "FALSE — clean machine, no debugger attached (ACHADO-054)"),
+        "CheckRemoteDebuggerPresent": _w("done", "Writes FALSE and returns TRUE; NULL pointer is ERROR_INVALID_PARAMETER"),
         "GetWindowsDirectoryA": _w("done", "Writes 'C:\\\\WINDOWS' — the emulated Windows path"),
         "GlobalAlloc": _w("done", "Real guest_alloc; GMEM_ZEROINIT honoured (Antz WAV loader allocates WAVEFORMATEX with it)"),
         "GlobalFree": _w("done", "Frees the block to the free-list (guest_free); the next GlobalAlloc/HeapAlloc/malloc of the same size reuses the address. NULL is a no-op (returns 0)"),
@@ -1323,6 +1329,31 @@ WIN32_DATA = {
         "mmioGetInfo": _w("done", "Real MMIOINFO fill with a 16 KiB buffered read (pchBuffer/pchNext/pchEndRead/lDiskOffset)"),
         "mmioAdvance": _w("done", "Real buffer refill when pchNext reaches pchEndRead"),
         "mmioSetInfo": _w("done", "Validates the handle (MMSYSERR_INVALHANDLE) and the MMIOINFO pointer (MMSYSERR_INVALPARAM); no-op by design — the MMIOINFO struct is the state (mmioGetInfo/mmioAdvance read it from guest memory), the game only uses it to adjust flags"),
+        "waveOutGetNumDevs": _w("done", "1 virtual device (roadmap Fase 6, ACHADO-054)"),
+        "waveOutGetDevCapsA": _w("done", "Real 52-byte WAVEOUTCAPSA (formats 1M08..4S16, 2 channels, volume+LR volume)"),
+        "waveOutOpen": _w("done", "Opens the virtual device (PCM 8/16-bit validated, WAVE_FORMAT_QUERY honoured, second open without WAVE_ALLOWSYNC is MMSYSERR_ALLOCATED)"),
+        "waveOutClose": _w("done", "Closes; WAVERR_STILLPLAYING while buffers are queued, MMSYSERR_INVALHANDLE for unknown handles"),
+        "waveOutPrepareHeader": _w("done", "Sets WHDR_PREPARED"),
+        "waveOutUnprepareHeader": _w("done", "Clears WHDR_PREPARED; WAVERR_STILLPLAYING while queued"),
+        "waveOutWrite": _w("done", "Queues the buffer on the device timeline with decoded PCM retained in the device queue; the poll releases only the part already due to the global mixer (never while paused); WHDR_DONE + MM_WOM_DONE callback when the virtual clock passes its end"),
+        "waveOutPause": _w("done", "Freezes position/queue at the virtual instant; retained samples are not released to the mixer during the pause, and buffers written while paused start on restart"),
+        "waveOutRestart": _w("done", "Resumes, shifting the queue by the paused duration"),
+        "waveOutReset": _w("done", "Stops, completes queued buffers and zeroes position"),
+        "waveOutGetPosition": _w("done", "Real position from the virtual clock (TIME_MS/SAMPLES/BYTES)"),
+        "waveOutGetVolume": _w("done", "Stored left/right volume"),
+        "waveOutSetVolume": _w("done", "Stored and applied to decoded samples"),
+        "waveOutGetPitch": _w("stub", "MMSYSERR_NOTSUPPORTED (honest: the virtual device has no pitch control)"),
+        "waveOutSetPitch": _w("stub", "MMSYSERR_NOTSUPPORTED"),
+        "waveOutGetPlaybackRate": _w("stub", "MMSYSERR_NOTSUPPORTED"),
+        "waveOutSetPlaybackRate": _w("stub", "MMSYSERR_NOTSUPPORTED"),
+        "waveOutBreakLoop": _w("stub", "MMSYSERR_NOTSUPPORTED"),
+        "mciSendStringA": _w("partial", "open/play/pause/resume/stop/close/seek/status/set over a real state machine; waveaudio plays the WAV through the mixer with real length/position, cdaudio tracks mode/position but CD audio tracks are not extracted from the ISO (silent)"),
+        "mciSendCommandA": _w("partial", "Same MCI core as mciSendStringA (MCI_OPEN/PLAY/PAUSE/RESUME/STOP/CLOSE/SEEK/STATUS/SET)"),
+        "mciGetErrorStringA": _w("done", "Error text for the MCI errors this module returns"),
+        "PlaySoundA": _w("partial", "WAV file from the VFS pushed to the mixer; SND_RESOURCE/SND_MEMORY return FALSE"),
+        "sndPlaySoundA": _w("partial", "Same WAV-file path as PlaySoundA"),
+        "auxGetNumDevs": _w("done", "0 — no auxiliary devices (honest)"),
+        "mixerGetNumDevs": _w("done", "0 — no mixer devices (honest)"),
     },
     "dinput": {
         "DirectInputCreateA": _w("done", "Creates a real IDirectInput (v7) COM object; returns DI_OK (Batman uses it via input_vf.dll)"),
@@ -1390,8 +1421,8 @@ WIN32_DATA = {
         "ImageList_Destroy": _w("partial", "Closes the fake handle; TRUE for any non-null input"),
     },
     "ddraw": {
-        "DirectDrawCreate": _w("partial", "Returns DD_OK + a minimal IDirectDraw7 COM object (SetCooperativeLevel/CreateSurface real; most methods E_NOTIMPL)"),
-        "DirectDrawCreateEx": _w("partial", "Same minimal IDirectDraw7 object as DirectDrawCreate (GUID ignored)"),
+        "DirectDrawCreate": _w("partial", "Returns DD_OK + an IDirectDraw (v1) COM object as in the real API; QI reaches IDirectDraw2/3/4/7, each with its own vtable (Fase 6, ACHADO-054); SetCooperativeLevel/CreateSurface real, most other methods E_NOTIMPL"),
+        "DirectDrawCreateEx": _w("partial", "Object of the IID requested (IDirectDraw/2/3/4/7); unknown IID is E_NOINTERFACE with *lplpDD NULL"),
         "DirectDrawEnumerateExA": _w("partial", "Calls the callback once for a virtual Primary Display device (ANSI name)"),
         "DirectDrawEnumerateExW": _w("partial", "Same enumeration, UTF-16 device name"),
         "DirectDrawEnumerateA": _w("partial", "Same enumeration (non-Ex variant)"),
@@ -1809,8 +1840,8 @@ FULL_SURFACE_D3DX8 = {
 # binkw32.dll), Antz (antzextremeracing.exe + launch.exe + MSVBVM60.DLL)
 # and Batman (Batman.exe + all DLLs in Data/) — objdump -p, full lists.
 MISSING = [
-    ("DirectMusic", 395, 0, "391 COM methods (dmusicc.h 65 + dmplugin.h 38 + dmusici.h 241 + dmusics.h 47) + 4 flat exports (dmusic.dll). No game in the set imports it yet; it is DirectX Audio's music half (the other half is DirectSound)."),
-    ("DirectDraw", 353, 0, "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) — the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module (2026-12-10): the 6 flat Create/Enumerate exports (all audited partial, hence 0 implemented here) + a minimal IDirectDraw7/Surface7 COM object (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere)."),
+    ("DirectMusic", 395, 28, "391 COM methods (dmusicc.h 65 + dmplugin.h 38 + dmusici.h 241 + dmusics.h 47) + 4 flat exports (dmusic.dll). Canonical path implemented (Fase 6, ACHADO-054): Performance8 InitAudio/PlaySegmentEx/IsPlaying/StopEx, Loader8 LoadObjectFromFile (real file check, MIDI/WAV length), Segment8 length/repeats/Download, AudioPath volume/activate — 28 methods; MIDI/DLS synthesis does not exist (segments play silent for their real duration, WAV segments sound through the mixer); composition/styles/scripts are E_NOTIMPL."),
+    ("DirectDraw", 353, 0, "325 COM methods (ddraw.h 301 + ddrawex.h IDirectDraw3 22 + IDirectDrawFactory 2) + 28 flat exports. IMPORTED BY BATMAN: video_vf.dll (DirectDrawCreate) and graphicsetup.dll (DirectDrawCreateEx, DirectDrawEnumerateExA) — the video player and the graphics setup dialog. A game path that plays a video or opens graphics setup will call these. Minimal `ddraw.dll` module: the 6 flat Create/Enumerate exports (all audited partial, hence 0 implemented here) + IDirectDraw/2/3/4/7 device objects with per-version vtables and cross-version QI (Fase 6) and a minimal Surface7 (real work for QI/AddRef/Release/SetCooperativeLevel/CreateSurface/Flip/Blt; E_NOTIMPL elsewhere; surface QI to pre-7 versions is E_NOINTERFACE)."),
     ("D3DX8 (full surface)", 311, 12, "153 flat WINAPI exports + 158 COM methods (see FULL_SURFACE_D3DX8). The audited scope tracks 12 exports (all implemented); ~299 are not tracked yet. No game in the set imports d3dx8.dll directly — but it is THE helper library for D3D8 games, so a 4th game very likely will."),
     ("DirectPlay", 247, 0, "229 COM methods (dplay.h v1-v4 145 + dplay8.h 84) + 18 flat exports (dplayx 11 + dplay 2 + dpnet 5). IMPORTED BY BATMAN: NetDll_vf.dll (by ordinal ord#4) — multiplayer/network."),
     ("msvbvm60", 635, 0, "VB6 runtime DLL. 635 exports measured from the real DLL shipped with Antz. IMPORTED BY ANTZ: launch.exe imports 88 functions. NOT implementable as HLE: the runtime needs forms/controls, BSTR/Variant and ~88 MSVBVM60 functions by name + 11 by ordinal, and it itself imports 688 functions (incl. 69 OLEAUT32). Decision: do not implement ThunRTMain (see out/validate-render/thunrtmain-findings.md); game_exe() hardening returns a clear error instead of picking launch.exe."),
@@ -1894,6 +1925,18 @@ D3DX_EXPORTS = [
 # ---------------------------------------------------------------------------
 # JIT coverage
 # ---------------------------------------------------------------------------
+# Roadmap Fase 5 (save states + Android, branch roadmap/fase5):
+# MGST por componente com round-trip testado (045) e lifecycle
+# (reancorar relogio, ANativeWindow_release + VkSurface, trim,
+# sem sobreposicao de threads) (046); parciais declarados em
+# docs/roadmap-fase5.md — CLI via env, conteudo de arquivo nao
+# revertido, validacao Android final em dispositivo real.
+# Roadmap Fase 4 (performance, branch roadmap/fase4): partials de
+# escopo declarados em docs/roadmap-fase4.md — regsync libm fora do
+# regsync mas sem tabela por chunk (017), VFS read_into nao feito
+# (051), BCn nativo nao feito, DXT segue decode CPU p/ BGRA (029),
+# inventario canonico/drift de docs nao feito (016), entradas
+# mortas de blocks retidas ate o teto duro (013).
 # The JIT (crates/emu-cpu-jit) translates x86 blocks to AArch64. supported()
 # in crates/emu-cpu-jit/src/block.rs lists what it translates; everything
 # else falls back to the interpreter. The dynamic shares below are measured

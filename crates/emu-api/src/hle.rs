@@ -9,6 +9,7 @@ use crate::cpu::Registers;
 use crate::error::{EmuError, EmuResult};
 use crate::Address;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// Convenção de chamada de uma função HLE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,84 @@ pub struct HleFunction {
 /// Recebe o contexto HLE (que já dá acesso aos registradores). O valor de
 /// retorno vai para `eax`.
 pub type HleHandler = fn(&mut dyn HleContext) -> EmuResult<u32>;
+
+/// Estado de um dispositivo `waveOut` aberto (winmm, ACHADO-054).
+/// Vive no `Machine` (não em static): relançar o jogo não herda
+/// dispositivos da sessão anterior.
+#[derive(Debug, Clone, Default)]
+pub struct WaveOutDevice {
+    pub handle: u32,
+    pub rate: u32,
+    pub channels: u16,
+    pub bits: u16,
+    /// Volume `waveOutSetVolume`: palavra baixa = esquerdo, alta = direito.
+    pub volume: u32,
+    /// Callback do `waveOutOpen` + tipo (`CALLBACK_*` já mascarado) e instância.
+    pub callback: u32,
+    pub callback_kind: u32,
+    pub instance: u32,
+    /// Instante virtual (µs) em que a fila atual começou a tocar.
+    pub epoch_us: Option<u64>,
+    /// Instante virtual em que a fila esgota (fim do último buffer).
+    pub queued_until_us: u64,
+    /// Tempo total pausado dentro da fila atual (µs).
+    pub paused_total_us: u64,
+    pub pause_start_us: Option<u64>,
+    /// Buffers aguardando conclusão, com as amostras decodificadas
+    /// retidas na fila do dispositivo: só a parte já vencida na
+    /// linha do tempo virtual é empurrada ao mixer (pelo `poll`), de
+    /// modo que `waveOutPause`/`waveOutReset` não deixam áudio já
+    /// misturado tocando durante a pausa.
+    pub pending: Vec<WavePending>,
+}
+
+/// Um `WAVEHDR` enfileirado no dispositivo waveOut virtual.
+#[derive(Debug, Clone, Default)]
+pub struct WavePending {
+    /// Endereço do `WAVEHDR` no guest.
+    pub hdr: u32,
+    /// Instante virtual (µs) em que o buffer começa a tocar.
+    pub start_us: u64,
+    /// Instante virtual (µs) em que o buffer termina.
+    pub end_us: u64,
+    /// Amostras PCM decodificadas (intercaladas), ainda não
+    /// empurradas ao mixer além de `released_frames`.
+    pub samples: Vec<i16>,
+    /// Frames já empurrados ao mixer.
+    pub released_frames: usize,
+}
+
+/// Estado de um dispositivo MCI aberto (`mciSendCommand/String`).
+#[derive(Debug, Clone, Default)]
+pub struct MciDevice {
+    pub id: u32,
+    pub alias: String,
+    /// `cdaudio` / `waveaudio` / `sequencer` / outro (minúsculas).
+    pub kind: String,
+    pub element: String,
+    /// `MCI_MODE_*` corrente (play/pause/stop...).
+    pub mode: u32,
+    pub length_ms: u64,
+    /// Posição (ms) no início do play corrente / quando pausado.
+    pub position_base_ms: u64,
+    pub play_start_us: Option<u64>,
+    pub play_to_ms: Option<u64>,
+    /// `MCI_FORMAT_*` (0 = milissegundos).
+    pub time_format: u32,
+    /// Formato do WAV do elemento (waveaudio), para tocar de verdade.
+    pub wav_rate: u32,
+    pub wav_channels: u16,
+    pub wav_bits: u16,
+}
+
+/// Estado winmm de áudio (waveOut + MCI) de uma máquina.
+#[derive(Debug, Clone, Default)]
+pub struct WinmmState {
+    pub next_wave_handle: u32,
+    pub wave: Vec<WaveOutDevice>,
+    pub next_mci_id: u32,
+    pub mci: Vec<MciDevice>,
+}
 
 /// Serviços que o HLE expõe a todas as DLLs do sistema.
 ///
@@ -454,7 +533,6 @@ pub trait HleContext {
         false
     }
 
-
     /// Entrega os APCs pendentes da thread corrente (chama as rotinas
     /// guest). Devolve `true` se algum rodou.
     fn deliver_apcs(&mut self) -> bool {
@@ -786,6 +864,21 @@ pub trait HleContext {
         None
     }
 
+    /// Rótulo do volume montado no drive `drive` (letra maiúscula),
+    /// quando há um meio real por trás (ISO9660 montado no VFS).
+    /// `None` = sem meio montado; o chamador
+    /// (`GetVolumeInformationA/W`) cai para o perfil de
+    /// compatibilidade / rótulo genérico. Padrão: `None`.
+    fn volume_label(&self, _drive: u8) -> Option<String> {
+        None
+    }
+
+    /// Estado winmm (waveOut/MCI) da máquina, se houver um.
+    /// Padrão: `None` (handlers devolvem `MMSYSERR_NODRIVER`).
+    fn winmm_state(&mut self) -> Option<&mut WinmmState> {
+        None
+    }
+
     /// Aloca um índice TLS.
     fn tls_alloc(&mut self) -> u32;
 
@@ -900,28 +993,77 @@ pub trait HleContext {
 /// `resolve` original): só o nome-base (sem caminho), sem o sufixo
 /// `.dll`/`.DLL`, em minúsculas ASCII.
 fn norm_dll_name(s: &str) -> String {
+    norm_dll_slice(s).to_ascii_lowercase()
+}
+
+/// A parte da normalização que é só recorte (sem caixa): nome-base sem
+/// caminho e sem o sufixo `.dll`/`.DLL`. Devolve uma fatia do original —
+/// é o que permite o `resolve` do caminho quente não alocar (Fase 4,
+/// ACHADO-051: antes eram 2 `String` por chamada de import).
+fn norm_dll_slice(s: &str) -> &str {
     // Só o nome-base: o guest pode passar o caminho completo
     // (`C:\WINDOWS\SYSTEM32\dinput8.dll`).
     let base = s.rsplit(['\\', '/']).next().unwrap_or(s);
-    base.trim_end_matches(".dll")
-        .trim_end_matches(".DLL")
-        .to_ascii_lowercase()
+    base.trim_end_matches(".dll").trim_end_matches(".DLL")
+}
+
+/// Hash (FNV-1a) da chave normalizada `(dll, função)`, calculado sobre os
+/// bytes em minúsculas ASCII sem materializar nenhuma `String`. O índice
+/// é chaveado por este hash; colisões são resolvidas verificando os
+/// nomes de verdade nos candidatos (ordem de registro).
+fn resolve_key_hash(dll: &str, name: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |b: u8| {
+        h ^= b.to_ascii_lowercase() as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for &b in norm_dll_slice(dll).as_bytes() {
+        feed(b);
+    }
+    feed(0xFF);
+    for &b in name.as_bytes() {
+        feed(b);
+    }
+    h
+}
+
+/// Hasher identidade p/ o índice do `resolve`: a chave já é o hash FNV
+/// do nome normalizado — passar pelo SipHash do `HashMap` padrão só
+/// custava (medido: o bench do `resolve` não melhorava sem isto).
+#[derive(Default)]
+struct IdentityHasher(u64);
+
+impl Hasher for IdentityHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 /// Registro central de funções HLE, resolvidas na hora do import.
 #[derive(Default)]
 pub struct HleRegistry {
     pub modules: Vec<HleModule>,
-    /// Índice `(dll normalizada, função em minúsculas) → (módulo, função)`,
-    /// mantido por `add_module`. O `resolve` do caminho quente (`call_hle`,
-    /// ~200k chamadas não-COM em 1 bi de instruções) fazia uma varredura
-    /// linear com ~21 alocações de `String` por chamada (normalizar a DLL
-    /// de TODOS os módulos + comparar função por função); o índice reduz
-    /// a um hash. Semântica idêntica: o primeiro módulo (ordem de registro)
-    /// que casa vence. No `miss` do índice o `resolve` cai na varredura
-    /// original — cobre módulos empurrados direto em `modules` sem passar
-    /// por `add_module` (o campo é público).
-    index: HashMap<(String, String), (usize, usize)>,
+    /// Índice `hash(dll normalizada, função) → candidatos (módulo, função)`
+    /// em ordem de registro, mantido por `add_module`. O `resolve` do
+    /// caminho quente (`call_hle`, ~200k chamadas não-COM em 1 bi de
+    /// instruções) fazia uma varredura linear com ~21 alocações de
+    /// `String` por chamada; depois o índice por `(String, String)`
+    /// reduziu a 2 alocações (normalizar a DLL + baixar a caixa da
+    /// função). Agora a chave é só o hash FNV dos bytes normalizados —
+    /// zero alocação no acerto, e os candidatos são verificados pelo nome
+    /// (colisão de hash não resolve função errada). Semântica idêntica: o
+    /// primeiro registro que casa vence. No `miss` do índice o `resolve`
+    /// cai na varredura original — cobre módulos empurrados direto em
+    /// `modules` sem passar por `add_module` (o campo é público).
+    index: HashMap<u64, Vec<(usize, usize)>, BuildHasherDefault<IdentityHasher>>,
 }
 
 /// Um módulo HLE (uma DLL do sistema).
@@ -939,22 +1081,36 @@ impl HleRegistry {
     /// Adiciona um módulo.
     pub fn add_module(&mut self, module: HleModule) {
         let m = self.modules.len();
-        let dll = norm_dll_name(module.dll);
         for (f, func) in module.functions.iter().enumerate() {
-            // Primeiro registro vence (mesma ordem da varredura original).
-            self.index
-                .entry((dll.clone(), func.name.to_ascii_lowercase()))
-                .or_insert((m, f));
+            // Primeiro registro vence (mesma ordem da varredura original):
+            // se já há candidato com o mesmo nome normalizado, não entra.
+            let key = resolve_key_hash(module.dll, func.name);
+            let dup = self.index.get(&key).is_some_and(|cands| {
+                cands.iter().any(|&(cm, cf)| {
+                    let cmod = if cm == m { &module } else { &self.modules[cm] };
+                    norm_dll_slice(cmod.dll).eq_ignore_ascii_case(norm_dll_slice(module.dll))
+                        && cmod.functions[cf].name.eq_ignore_ascii_case(func.name)
+                })
+            });
+            if !dup {
+                self.index.entry(key).or_default().push((m, f));
+            }
         }
         self.modules.push(module);
     }
 
     /// Resolve um import `(dll, nome)`. Casa sem diferenciar maiúsculas e
-    /// ignorando o sufixo `.dll`.
+    /// ignorando o sufixo `.dll`. Sem alocação no acerto do índice.
     pub fn resolve(&self, dll: &str, name: &str) -> Option<&HleFunction> {
-        let key = (norm_dll_name(dll), name.to_ascii_lowercase());
-        if let Some(&(m, f)) = self.index.get(&key) {
-            return Some(&self.modules[m].functions[f]);
+        if let Some(cands) = self.index.get(&resolve_key_hash(dll, name)) {
+            for &(m, f) in cands {
+                let module = &self.modules[m];
+                if norm_dll_slice(module.dll).eq_ignore_ascii_case(norm_dll_slice(dll))
+                    && module.functions[f].name.eq_ignore_ascii_case(name)
+                {
+                    return Some(&module.functions[f]);
+                }
+            }
         }
         self.resolve_slow(dll, name)
     }
@@ -1077,6 +1233,28 @@ mod tests {
             }],
         });
         assert_eq!(r2.resolve("a.dll", "Dup").unwrap().stack_args, 1);
+    }
+
+    /// Bench manual do caminho quente do `resolve` (Fase 4):
+    /// `cargo test -p emu-api bench_resolve -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_resolve() {
+        let r = registry();
+        let queries = [
+            ("KERNEL32.dll", "HeapAlloc"),
+            ("kernel32.dll", "SetPriorityClass"),
+            ("WINMM.dll", "mmioOpenA"),
+        ];
+        let n = 2_000_000u64;
+        let t0 = std::time::Instant::now();
+        let mut acc = 0usize;
+        for i in 0..n {
+            let (dll, name) = queries[(i % 3) as usize];
+            acc += r.resolve(dll, name).map(|f| f.name.len()).unwrap_or(0);
+        }
+        let ns = t0.elapsed().as_nanos() as f64 / n as f64;
+        println!("[bench-resolve] {ns:.1} ns/chamada acc={acc}");
     }
 
     #[test]

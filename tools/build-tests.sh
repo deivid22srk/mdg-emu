@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# NOTA TLS: o driver do zig (windows-gnu, i386) força -INCLUDE:__tls_index
+# mesmo com -nostdlib; fontes novos (dinput_probe.c) definem o símbolo via
+# inline asm. Se um build antigo falhar com "undefined symbol: __tls_index",
+# use zig <= 0.11 ou atualize o fonte.
 # Compila os PEs de teste (C) para x86-windows-gnu a partir de tests/src/.
 #
 # Os .exe/.pdb gerados NÃO são versionados (política de binários:
@@ -41,3 +45,12 @@ for src in tests/src/*.c; do
     ./target/debug/pe-info "tests/$name.exe" | head -3
   fi
 done
+
+# x64 opcional (só conferência de ABI — o emulador executa APENAS x86 32
+# bits; BUILD_X64=1 tools/build-tests.sh)
+if [ "${BUILD_X64:-0}" = "1" ] && command -v zig >/dev/null 2>&1; then
+  zig cc -target x86_64-windows-gnu -O2 -nostdlib \
+    -Wl,--entry=start -Wl,--subsystem,console \
+    tests/src/dinput_probe.c -lkernel32 -o tests/dinput_probe64.exe \
+    && echo "== dinput_probe64.exe (não executável pelo emu) =="
+fi

@@ -248,7 +248,7 @@ fun InfoPill(
             horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp)) // Ícone da tabela do Material 3 (small).
             }
             Text(
                 text = text,
@@ -329,7 +329,7 @@ fun EmptyState(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.padding(MaterialTheme.spacing.xl).size(40.dp), // Ícone do estado vazio (40dp — dimensão de componente, não espaçamento).
+                modifier = Modifier.padding(MaterialTheme.spacing.xl).size(48.dp), // Ícone do estado vazio (48dp — dimensão de componente, não espaçamento).
             )
         }
         Spacer(Modifier.height(MaterialTheme.spacing.xl))

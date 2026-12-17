@@ -41,6 +41,17 @@ class MainActivity : ComponentActivity() {
     private val viewModel: AppViewModel by viewModels()
 
     @SuppressLint("SourceLockedOrientationActivity")
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // A10 (missão DirectInput): foco perdido SEM pausar (diálogo sobre
+        // o jogo, troca rápida de app) — solta eixos/botões do gamepad
+        // para nunca deixar botão preso. Pause/Stop seguem por
+        // nativePause/nativeStop (que já fazem reset completo).
+        if (!hasFocus && viewModel.gameSession.state is GameRuntimeState.Running) {
+            NativeBridge.nativeInputFocusLost()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -74,6 +85,17 @@ class MainActivity : ComponentActivity() {
             viewModel.pauseGame()
         }
         super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        viewModel.gameSession.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        // Equivale ao nível crítico de trim.
+        viewModel.gameSession.onTrimMemory(15)
     }
 
     override fun onDestroy() {

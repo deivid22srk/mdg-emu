@@ -90,6 +90,19 @@ object NativeBridge {
 
     external fun nativePause()
 
+    /**
+     * Modo de saída do gamepad virtual (0 = Gamepad/DirectInput, 1 =
+     * Teclado/Mouse legado). No modo Gamepad o núcleo NÃO gera teclado
+     * (A7); chamar quando o modo muda e ao abrir o jogo.
+     */
+    external fun nativeSetPadOutputMode(mode: Int)
+
+    /**
+     * Foco perdido sem pausar (A10): neutraliza o estado do gamepad
+     * (eixos/botões) para nunca deixar botão preso.
+     */
+    external fun nativeInputFocusLost()
+
     external fun nativeResume()
 
     // --- Superfície ----------------------------------------------------------
@@ -97,6 +110,20 @@ object NativeBridge {
     external fun nativeSurfaceChanged(surface: Surface, width: Int, height: Int)
 
     external fun nativeSurfaceDestroyed()
+
+    // --- Save states / lifecycle (Fase 5) ------------------------------------
+
+    /** Enfileira o save do estado p/ [path]; o loop executa entre fatias. */
+    external fun nativeSaveState(path: String): Boolean
+
+    /** Enfileira o load do estado de [path]; o loop executa entre fatias. */
+    external fun nativeLoadState(path: String): Boolean
+
+    /** Último resultado de save/load ("pendente", "save ok: ...", erro). */
+    external fun nativeSaveStateStatus(): String
+
+    /** Pressão de memória (onTrimMemory): o loop solta caches entre fatias. */
+    external fun nativeTrimMemory(level: Int)
 
     // --- Configurações -------------------------------------------------------
 

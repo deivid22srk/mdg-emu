@@ -7,9 +7,17 @@
 //! do teste `EMU_AUTOENTER` em `directinput.rs`, que vive noutro binário
 //! e não interfere).
 
+/// Os testes compartilham statics globais do HLE (DI_PROPS_*,
+/// DI_DATA_FORMATS, ACQUIRED_DEVS) keyeadas por endereços de guest que
+/// COLIDEM entre testes (todo teste monta a mesma máquina) — sem
+/// serializar, um teste vê props/fila de outro (corrida que quebrou o CI
+/// 50010038799). Guard adquirido em cada teste.
+static DI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use emu_api::hle::HleContext;
 use emu_api::memory::GuestMemory;
 use emu_input::{
+
     BUTTON_A, DPAD_UP, START, STICK_LEFT, STICK_RIGHT, reset_all, set_axis, set_button, set_key,
     set_mouse_button, move_mouse,
 };
@@ -101,6 +109,7 @@ fn i32le(buf: &[u8], off: usize) -> i32 {
 
 #[test]
 fn get_device_state_delivers_host_input() {
+    let _test_lock = DI_TEST_LOCK.lock().unwrap();
     // Sem EMU_AUTOENTER neste teste (o pulso marcaria todas as teclas).
     assert!(std::env::var("EMU_AUTOENTER").is_err());
     reset_all();
@@ -194,7 +203,10 @@ fn get_device_state_delivers_host_input() {
     let caps_pad = get_capabilities(&mut m, pad);
     assert_eq!(u32le(&caps_pad, 8), 0x15); // DI8DEVTYPE_GAMEPAD
     assert_eq!(u32le(&caps_pad, 12), 6); // dwAxes
-    assert_eq!(u32le(&caps_pad, 16), 12); // dwButtons
+    // A2 (missão DirectInput): ≥16 botões (alvo 32) e ≥1 POV — era
+    // (6, 12, 0) antes do DirectInput real.
+    assert_eq!(u32le(&caps_pad, 16), 32); // dwButtons
+    assert_eq!(u32le(&caps_pad, 20), 1); // dwPOVs
 
     // EMU_PAD: o gamepad segurado por variável de ambiente chega ao guest
     // (o teste decisivo do menu do Madagascar — testf-findings.md §9).

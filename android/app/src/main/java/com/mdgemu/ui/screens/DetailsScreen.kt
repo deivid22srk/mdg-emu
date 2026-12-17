@@ -19,7 +19,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
@@ -55,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.net.toUri
 import com.mdgemu.AppViewModel
 import com.mdgemu.GameEntry
 import com.mdgemu.GameFolder
@@ -104,7 +105,7 @@ fun DetailsScreen(
                 subtitle = { Text(stringResource(R.string.details_subtitle)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }
                 },
                 actions = {
@@ -451,7 +452,7 @@ private fun DetailsBody(
         SettingsDivider()
         ValueRow(
             title = stringResource(R.string.details_folder),
-            value = settings.gameFolderUri?.let { GameFolder.displayName(android.net.Uri.parse(it)) }
+            value = settings.gameFolderUri?.let { GameFolder.displayName(it.toUri()) }
                 ?: stringResource(R.string.folders_none),
             summary = stringResource(R.string.details_folder_summary),
             leadingContent = { Icon(Icons.Filled.Folder, contentDescription = null) },
@@ -460,8 +461,8 @@ private fun DetailsBody(
         SettingsDivider()
         ValueRow(
             title = stringResource(R.string.game_save_states),
-            value = stringResource(R.string.saves_unavailable_short),
-            summary = stringResource(R.string.saves_unavailable_body),
+            value = stringResource(R.string.saves_available_short),
+            summary = stringResource(R.string.saves_available_body),
             leadingContent = { Icon(Icons.Filled.Save, contentDescription = null) },
             onClick = onOpenSaves,
         )

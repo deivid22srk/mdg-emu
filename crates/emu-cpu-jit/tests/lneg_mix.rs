@@ -36,7 +36,7 @@ fn tradutor_lneg_mix_loads() {
     eprintln!("[lneg-mix] LNEG code_len={}", lneg.code.len());
     assert_eq!(lneg.mem_mix[14], 1, "LNEG");
     assert_eq!(lneg.mem_mix[28], 1, "LNEG_FOLD");
-    assert_eq!(lneg.code.len(), 70, "diag não muda o codegen");
+    assert_eq!(lneg.code.len(), 71, "Fase 4: prólogo +2, marcador -1");
 
     // LNEG FOLD no limite: mov eax,[ebp-0xFFFFFF]; ret.
     let edge = blk(&[0x8B, 0x85, 0x01, 0x00, 0x00, 0xFF, 0xC3]);
@@ -141,21 +141,21 @@ fn tradutor_lneg_custo_por_acesso() {
     // (nome, bytes, len1, marginal esperado)
     let cases: [(&str, &[u8], u32); 7] = [
         // LDUR controle: mov eax,[ebp-0x100].
-        ("LDUR", &[0x8B, 0x85, 0x00, 0xFF, 0xFF, 0xFF], 67),
+        ("LDUR", &[0x8B, 0x85, 0x00, 0xFF, 0xFF, 0xFF], 68),
         // LNEG pequeno: mov eax,[ebp-0x101] (mov_imm 2 palavras).
-        ("LNEG-peq", &[0x8B, 0x85, 0xFF, 0xFE, 0xFF, 0xFF], 70),
+        ("LNEG-peq", &[0x8B, 0x85, 0xFF, 0xFE, 0xFF, 0xFF], 71),
         // LNEG grande: mov eax,[ebp-0x10000].
-        ("LNEG-grd", &[0x8B, 0x85, 0x00, 0x00, 0xFF, 0xFF], 70),
+        ("LNEG-grd", &[0x8B, 0x85, 0x00, 0x00, 0xFF, 0xFF], 71),
         // LPOS pequeno: mov eax,[ebp+0x101] (mov_imm 1 palavra).
-        ("LPOS-peq", &[0x8B, 0x85, 0x01, 0x01, 0x00, 0x00], 69),
+        ("LPOS-peq", &[0x8B, 0x85, 0x01, 0x01, 0x00, 0x00], 70),
         // LPOS médio: mov eax,[ebp+0x4000] (mov_imm 1 palavra).
-        ("LPOS-med", &[0x8B, 0x85, 0x00, 0x40, 0x00, 0x00], 69),
+        ("LPOS-med", &[0x8B, 0x85, 0x00, 0x40, 0x00, 0x00], 70),
         // LPOS grande: mov eax,[ebp+0x10000] (mov_imm 2 palavras).
-        ("LPOS-grd", &[0x8B, 0x85, 0x00, 0x00, 0x01, 0x00], 70),
+        ("LPOS-grd", &[0x8B, 0x85, 0x00, 0x00, 0x01, 0x00], 71),
         // Store LNEG: mov [ebp-0x101],eax (single 72: o acesso são 9
         // palavras como o load + 2 do flag `W_CHAIN_WROTE_MEM` no
         // epílogo — 1× por bloco, some no marginal).
-        ("SLNEG-peq", &[0x89, 0x85, 0xFF, 0xFE, 0xFF, 0xFF], 72),
+        ("SLNEG-peq", &[0x89, 0x85, 0xFF, 0xFE, 0xFF, 0xFF], 73),
     ];
     for (name, insn, len1) in cases {
         let single = blkn(insn, 1);
@@ -180,9 +180,10 @@ fn tradutor_lneg_custo_por_acesso() {
         // 1 (LNEG grande, LPOS pequeno/grande) e 0 (LPOS em
         // (0xFFF, 0xFFFF] — 2 `ADD`s empatam com `mov_imm + add`).
         let expected = match name {
-            "LDUR" => 4,
-            "LNEG-peq" | "LNEG-grd" | "LPOS-grd" | "SLNEG-peq" => 8,
-            _ => 7,
+            // Fase 4: sem marcador de fault, -1 por acesso.
+            "LDUR" => 3,
+            "LNEG-peq" | "LNEG-grd" | "LPOS-grd" | "SLNEG-peq" => 7,
+            _ => 6,
         };
         assert_eq!(marginal, expected, "{name} marginal");
     }

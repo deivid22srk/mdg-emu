@@ -52,7 +52,10 @@ pub mod d3d8;
 pub mod d3dx_image;
 pub mod ddraw;
 pub mod directshow;
+pub mod dmusic;
 pub mod imalloc;
+pub mod savestate;
+pub mod winmm_audio;
 
 /// Contadores de diagnóstico do `mmioOpenA` (despejados como `[mmio]` sob
 /// `EMU_PROF`): aberturas que acharam o arquivo (`hit`) vs sínteses de WAV
@@ -60,6 +63,69 @@ pub mod imalloc;
 /// overlay tem o arquivo e as próximas aberturas caem no `hit`).
 static MMIO_OPEN_HIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MMIO_OPEN_SYNTH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Globais de processo dos módulos HLE que o guest observa
+/// (`CoInitialize` S_OK/S_FALSE, `timeBeginPeriod`/`timeEndPeriod`,
+/// `WSAStartup`, GUIDs, formatos WGL). Viviam como `static` dentro
+/// das funções que montam os módulos — fora do alcance do savestate,
+/// então um load herdava os valores da trajetória descartada e a
+/// execução divergia da contínua (Fase 5, rodada 2). Agora são do
+/// crate e o componente de threads os grava/restaura
+/// (`hle_globals_snapshot`/`hle_globals_apply`).
+pub(crate) static COM_INIT_COUNT: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+pub(crate) static WSA_INIT_COUNT: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+pub(crate) static GUID_SEQ: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x9E37_79B9);
+/// Resolução de timer pedida (período -> nº de pedidos ativos).
+pub(crate) static TIMER_PERIODS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// Formato de pixel escolhido por DC (`wglSetPixelFormat`).
+pub(crate) static WGL_PIXEL_FORMATS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Foto dos globais HLE acima (savestate).
+#[derive(Default)]
+pub(crate) struct HleGlobals {
+    pub com_init: u32,
+    pub wsa_init: u32,
+    pub guid_seq: u32,
+    pub timer_periods: Vec<(u32, u32)>,
+    pub wgl_pixel_formats: Vec<(u32, u32)>,
+}
+
+pub(crate) fn hle_globals_snapshot() -> HleGlobals {
+    use std::sync::atomic::Ordering::SeqCst;
+    HleGlobals {
+        com_init: COM_INIT_COUNT.load(SeqCst),
+        wsa_init: WSA_INIT_COUNT.load(SeqCst),
+        guid_seq: GUID_SEQ.load(SeqCst),
+        timer_periods: TIMER_PERIODS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect(),
+        wgl_pixel_formats: WGL_PIXEL_FORMATS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect(),
+    }
+}
+
+pub(crate) fn hle_globals_apply(g: HleGlobals) {
+    use std::sync::atomic::Ordering::SeqCst;
+    COM_INIT_COUNT.store(g.com_init, SeqCst);
+    WSA_INIT_COUNT.store(g.wsa_init, SeqCst);
+    GUID_SEQ.store(g.guid_seq, SeqCst);
+    *TIMER_PERIODS.lock().unwrap_or_else(|e| e.into_inner()) =
+        g.timer_periods.into_iter().collect();
+    *WGL_PIXEL_FORMATS.lock().unwrap_or_else(|e| e.into_inner()) =
+        g.wgl_pixel_formats.into_iter().collect();
+}
 
 /// `(hit, synth)` do `mmioOpenA` desde o boot.
 pub fn mmio_open_stats() -> (u64, u64) {
@@ -152,10 +218,10 @@ pub fn d3d8d_module() -> emu_api::hle::HleModule {
 /// Módulo HLE mínimo de `ole32.dll` (COM básico).
 pub fn ole32_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
-    // Contador de inicializações COM (`CoInitialize`/`CoUninitialize`):
-    // o apartamento é virtual (nada é inicializado de verdade), mas o
-    // contador é real — o segundo `CoInitialize` devolve S_FALSE.
-    static COM_INIT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // Contador de inicializações COM: global do crate
+    // (`COM_INIT_COUNT`, entra no savestate) — o apartamento é
+    // virtual, mas o contador é real: o segundo `CoInitialize`
+    // devolve S_FALSE.
     fn co_initialize(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let reserved = ctx.arg32(0)?;
         if reserved != 0 {
@@ -305,6 +371,19 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
             }
             return Ok(0); // S_OK
         }
+        // DirectMusic (ACHADO-054): Performance/Loader/Segment.
+        if crate::dmusic::is_dmusic_clsid(&rclsid) {
+            let mut riid = [0u8; 16];
+            let riid_ptr = ctx.arg32(3)?;
+            if riid_ptr != 0 {
+                let _ = ctx.memory_read_buf(riid_ptr, &mut riid);
+            }
+            let (obj, hr) = crate::dmusic::create(ctx, &rclsid, &riid);
+            if out != 0 {
+                ctx.memory_write_u32(out, obj)?;
+            }
+            return Ok(hr);
+        }
         if out != 0 {
             ctx.memory_write_u32(out, 0)?;
         }
@@ -381,8 +460,6 @@ pub fn ole32_module() -> emu_api::hle::HleModule {
         if out == 0 {
             return Ok(0x8000_4003);
         }
-        static GUID_SEQ: std::sync::atomic::AtomicU32 =
-            std::sync::atomic::AtomicU32::new(0x9E37_79B9);
         let a = GUID_SEQ.fetch_add(0x85EB_CA6B, std::sync::atomic::Ordering::Relaxed);
         let b = (ctx.tick_count() ^ a.rotate_left(7)) as u32;
         let mut guid = [0u8; 16];
@@ -493,11 +570,9 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
             None => Ok(97), // TIMERR_NOCANDO — nenhum pedido para esse período
         }
     }
-    // Resolução de timer pedida (período -> nº de pedidos ativos).
-    // A resolução efetiva é o menor período ativo; o timeGetTime já é em
-    // ms, então o valor só é estado (nenhum outro efeito observável).
-    static TIMER_PERIODS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    // Resolução de timer pedida: global do crate (`TIMER_PERIODS`,
+    // entra no savestate). A resolução efetiva é o menor período
+    // ativo; o timeGetTime já é em ms, então o valor só é estado.
     // timeSetEvent(uDelay, uResolution, lpTimeProc, dwUser, fuEvent):
     // cria um timer multimídia e devolve um id != 0. O callback é
     // disparado do loop principal (`run` → `fire_due_timers`) quando o
@@ -556,6 +631,33 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
         }
         if !path.to_ascii_lowercase().ends_with(".wav") {
             return Ok(h);
+        }
+        // Política de compatibilidade (ACHADO-042): a síntese de WAV
+        // silencioso é observável e desligável. Com
+        // `EMU_MMIO_SYNTH=off` o `mmioOpenA` devolve NULL como no
+        // Windows (o jogo trata o erro / o diagnóstico aparece).
+        if matches!(
+            std::env::var("EMU_MMIO_SYNTH").ok().as_deref(),
+            Some("off") | Some("0") | Some("false")
+        ) {
+            eprintln!("[mmio] {path} ausente e EMU_MMIO_SYNTH=off — devolvendo NULL");
+            return Ok(0);
+        }
+        {
+            // Aviso 1× por caminho: instalação incompleta não pode
+            // virar silêncio sem diagnóstico.
+            static WARNED: std::sync::OnceLock<
+                std::sync::Mutex<std::collections::HashSet<String>>,
+            > = std::sync::OnceLock::new();
+            let mut warned = WARNED
+                .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if warned.insert(path.clone()) {
+                eprintln!(
+                    "[mmio] AVISO: {path} ausente — sintetizando WAV silencioso                      (EMU_MMIO_SYNTH=off desliga)"
+                );
+            }
         }
         // Contador de diagnóstico (despejado como `[mmio]` sob EMU_PROF):
         // quantas vezes o caminho de síntese abaixo rodou (1 por caminho
@@ -826,6 +928,84 @@ pub fn winmm_module() -> emu_api::hle::HleModule {
             f("mmioGetInfo", 3, mmio_get_info),
             f("mmioAdvance", 3, mmio_advance),
             f("mmioSetInfo", 3, mmio_set_info),
+            // waveOut/MCI/PlaySound (ACHADO-054): handlers em winmm_audio.
+            f(
+                "waveOutGetNumDevs",
+                0,
+                crate::winmm_audio::wave_out_get_num_devs,
+            ),
+            f(
+                "waveOutGetDevCapsA",
+                3,
+                crate::winmm_audio::wave_out_get_dev_caps_a,
+            ),
+            f("waveOutOpen", 6, crate::winmm_audio::wave_out_open),
+            f("waveOutClose", 1, crate::winmm_audio::wave_out_close),
+            f(
+                "waveOutPrepareHeader",
+                3,
+                crate::winmm_audio::wave_out_prepare_header,
+            ),
+            f(
+                "waveOutUnprepareHeader",
+                3,
+                crate::winmm_audio::wave_out_unprepare_header,
+            ),
+            f("waveOutWrite", 3, crate::winmm_audio::wave_out_write),
+            f("waveOutPause", 1, crate::winmm_audio::wave_out_pause),
+            f("waveOutRestart", 1, crate::winmm_audio::wave_out_restart),
+            f("waveOutReset", 1, crate::winmm_audio::wave_out_reset),
+            f(
+                "waveOutGetPosition",
+                3,
+                crate::winmm_audio::wave_out_get_position,
+            ),
+            f(
+                "waveOutGetVolume",
+                2,
+                crate::winmm_audio::wave_out_get_volume,
+            ),
+            f(
+                "waveOutSetVolume",
+                2,
+                crate::winmm_audio::wave_out_set_volume,
+            ),
+            f(
+                "waveOutGetPitch",
+                2,
+                crate::winmm_audio::wave_out_unsupported,
+            ),
+            f(
+                "waveOutSetPitch",
+                2,
+                crate::winmm_audio::wave_out_unsupported,
+            ),
+            f(
+                "waveOutGetPlaybackRate",
+                2,
+                crate::winmm_audio::wave_out_unsupported,
+            ),
+            f(
+                "waveOutSetPlaybackRate",
+                2,
+                crate::winmm_audio::wave_out_unsupported,
+            ),
+            f(
+                "waveOutBreakLoop",
+                1,
+                crate::winmm_audio::wave_out_unsupported,
+            ),
+            f("mciSendStringA", 4, crate::winmm_audio::mci_send_string_a),
+            f("mciSendCommandA", 4, crate::winmm_audio::mci_send_command_a),
+            f(
+                "mciGetErrorStringA",
+                3,
+                crate::winmm_audio::mci_get_error_string_a,
+            ),
+            f("PlaySoundA", 3, crate::winmm_audio::play_sound_a),
+            f("sndPlaySoundA", 2, crate::winmm_audio::snd_play_sound_a),
+            f("auxGetNumDevs", 0, crate::winmm_audio::aux_get_num_devs),
+            f("mixerGetNumDevs", 0, crate::winmm_audio::aux_get_num_devs),
         ],
     }
 }
@@ -1325,7 +1505,7 @@ pub fn comctl32_module() -> emu_api::hle::HleModule {
 /// aproximado documentado lá.
 pub fn ddraw_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
-    // DirectDrawCreate(lpGUID, lplpDD, pUnkOuter) -> DD_OK + IDirectDraw7.
+    // DirectDrawCreate(lpGUID, lplpDD, pUnkOuter) -> DD_OK + IDirectDraw (v1).
     fn direct_draw_create(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let _guid = ctx.arg32(0)?;
         let out = ctx.arg32(1)?;
@@ -1336,17 +1516,39 @@ pub fn ddraw_module() -> emu_api::hle::HleModule {
         ctx.memory_write_u32(out, obj)?;
         Ok(0) // DD_OK
     }
-    // DirectDrawCreateEx(lpGUID, lplpDD, riid, pUnkOuter): mesmo objeto;
-    // a IID pedida cai no QI do dispatch (aceitamos DD7/DD4/IUnknown).
+    // DirectDrawCreateEx(lpGUID, lplpDD, riid, pUnkOuter): objeto da
+    // versão pedida na IID (IDirectDraw/2/3/4/7, ACHADO-054);
+    // IID desconhecida é E_NOINTERFACE com *lplpDD = NULL, como na
+    // API real. riid NULL é leniência (cai no v7).
     fn direct_draw_create_ex(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         let _guid = ctx.arg32(0)?;
         let out = ctx.arg32(1)?;
+        let riid = ctx.arg32(2)?;
         if out == 0 {
             return Ok(0x8000_4003); // E_POINTER
         }
-        let obj = crate::ddraw::create_direct_draw(ctx);
-        ctx.memory_write_u32(out, obj)?;
-        Ok(0) // DD_OK
+        if riid == 0 {
+            let obj = crate::ddraw::create_direct_draw_kind(
+                ctx,
+                "IDirectDraw7",
+                crate::ddraw::IDIRECTDRAW7,
+            );
+            ctx.memory_write_u32(out, obj)?;
+            return Ok(0); // DD_OK
+        }
+        let mut guid = [0u8; 16];
+        let _ = ctx.memory_read_buf(riid, &mut guid);
+        match crate::ddraw::device_kind_for_iid(&guid) {
+            Some((kind, methods)) => {
+                let obj = crate::ddraw::create_direct_draw_kind(ctx, kind, methods);
+                ctx.memory_write_u32(out, obj)?;
+                Ok(0) // DD_OK
+            }
+            None => {
+                ctx.memory_write_u32(out, 0)?;
+                Ok(0x8000_0402) // E_NOINTERFACE
+            }
+        }
     }
     fn enumerate_ex_a(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         crate::ddraw::enumerate(ctx, false, true)
@@ -1415,8 +1617,6 @@ pub fn wsock32_module() -> emu_api::hle::HleModule {
     const WSAEWOULDBLOCK: u32 = 10035;
     const WSAHOST_NOT_FOUND: u32 = 11001;
     const WSAVERNOTSUPPORTED: u32 = 10092;
-    static WSA_INIT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
     fn wsa_inited() -> bool {
         WSA_INIT_COUNT.load(std::sync::atomic::Ordering::SeqCst) > 0
     }
@@ -2465,11 +2665,9 @@ pub fn msi_module() -> emu_api::hle::HleModule {
 /// NULL — não há funções `gl*` reais para servir.
 pub fn opengl32_module() -> emu_api::hle::HleModule {
     use emu_api::hle::{CallingConvention, HleFunction, HleModule};
-    // Formato de pixel escolhido por DC (`wglSetPixelFormat`). Mapa
-    // próprio (o da gdi32 vive no `emu-win32-ui`); um DC só passa por
-    // aqui ou por lá, nunca pelos dois.
-    static WGL_PIXEL_FORMATS: std::sync::Mutex<std::collections::BTreeMap<u32, u32>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    // Formato de pixel por DC: global do crate
+    // (`WGL_PIXEL_FORMATS`, entra no savestate). Mapa próprio (o da
+    // gdi32 vive no `emu-win32-ui`); um DC só passa por um dos dois.
     fn wgl_choose_pixel_format(ctx: &mut dyn emu_api::hle::HleContext) -> emu_api::EmuResult<u32> {
         // Há um só formato virtual (índice 1); qualquer PFD válido casa
         // com ele. 0 com hdc/ppfd NULL.
@@ -2698,9 +2896,32 @@ struct TimeEvent {
 /// Batman: o SND cria o timer no frame 2 (insn ~29,3M) e o callback
 /// quebra o boot se disparar no mesmo frame; o SND init termina nos
 /// primeiros frames do logo. N=10 atrasa o 1º disparo para ~frame 12,
-/// já depois do init, sem atrasar perceptivelmente os timers do Antz
-/// (que apresenta frames rápido no menu/demo).
+/// já depois do init.
+///
+/// ACHADO-042 (Fase 6): o gate NÃO vale mais para todo jogo — é uma
+/// flag do perfil de compatibilidade do Batman (`timer_frame_gate`),
+/// com override `EMU_TIMER_FRAME_GATE=on|off`. Sem a flag, o timer
+/// dispara no prazo pedido, como no Windows.
 const TIMER_MIN_FRAMES_AFTER_CREATION: u64 = 10;
+
+/// Perfil de compatibilidade por jogo (ACHADO-042): hacks calibrados
+/// num título moram aqui, nomeados e com override por ambiente, em
+/// vez de constantes escondidas no caminho genérico. A chave é o
+/// basename do exe principal (case-insensitive).
+pub(crate) fn compat_timer_frame_gate(module_path: &str) -> bool {
+    match std::env::var("EMU_TIMER_FRAME_GATE").ok().as_deref() {
+        Some("on") | Some("1") | Some("true") => return true,
+        Some("off") | Some("0") | Some("false") => return false,
+        _ => {}
+    }
+    let base = module_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(module_path)
+        .to_ascii_lowercase();
+    // Batman: Vengeance — SND init (ver TIMER_MIN_FRAMES_AFTER_CREATION).
+    base == "batman.exe"
+}
 
 /// Memória embrulhada que registra os writes do replay (undo log do
 /// verify noskip/collect). Cada `write` guarda (addr, bytes_antigos)
@@ -2837,12 +3058,14 @@ pub struct Machine {
     prof_interp_glue_samples: u64,
     prof_interp_ns: u64,
     prof_hle_ns: u64,
-    /// Por-função (só com `EMU_PROF=1`): "dll!func" → (chamadas, ns).
-    prof_hle_by_func: std::collections::HashMap<String, (u64, u64)>,
+    /// Por-função (só com `EMU_PROF=1`): (dll, func) → (chamadas, ns).
+    /// Chave `(Rc<str>, Rc<str>)` do thunk: sem `format!` por chamada
+    /// (ACHADO-051) — o relatório monta o "dll!func" só na impressão.
+    prof_hle_by_func: std::collections::HashMap<(std::rc::Rc<str>, std::rc::Rc<str>), (u64, u64)>,
     /// Cache de 1 entrada do lookup de thunk (o mesmo call-site COM repete
     /// a cada draw; o `HashMap` custava por iteração do loop principal).
     thunk_cache_eip: u32,
-    thunk_cache_val: Option<(std::rc::Rc<str>, std::rc::Rc<str>)>,
+    thunk_cache_val: Option<crate::thunks::ThunkEntry>,
     pub trace: bool,
     /// Imprime apenas chamadas HLE (diagnóstico leve; não imprime instruções).
     pub hle_trace: bool,
@@ -2868,6 +3091,10 @@ pub struct Machine {
     /// `now_micros` = base + decorrido: monotônico e contínuo na troca
     /// de modo (sem salto de tempo para o guest). `Some` sse `wallclock`.
     wall_anchor: Option<(std::time::Instant, u64)>,
+    /// Instante guest congelado no início da pausa (ACHADO-046):
+    /// `pause_wallclock` grava, `reanchor_wallclock` retoma dele —
+    /// sem isto a reancoragem no resume usaria o relógio já saltado.
+    wall_paused_at: Option<u64>,
     /// Ritmo do Present no modo parede (micros entre presents; 0 = sem
     /// ritmo, o padrão). O swapchain é MAILBOX (não ritma o produtor):
     /// jogo de passo fixo por frame apresentaria acima do refresh
@@ -3103,6 +3330,10 @@ pub struct Machine {
     pub display: (u32, u32),
     /// Tabela de arquivos (VFS).
     pub files: FileTable,
+    /// Dispositivos winmm abertos (waveOut/MCI, ACHADO-054).
+    pub winmm: emu_api::hle::WinmmState,
+    /// Linha do tempo do FilterGraph DirectShow (ACHADO-054).
+    pub dshow: crate::directshow::Timeline,
     /// *File mappings* (`CreateFileMappingA`): mapping handle -> bytes do arquivo.
     /// Mapping id → handle de arquivo do VFS (o conteúdo é relido no
     /// `MapViewOfFile`, nunca snapshot no create: um mapping criado
@@ -3247,6 +3478,11 @@ pub struct Machine {
     /// Última posição do cursor já postada ao guest pelo poll de mouse
     /// (diff → `WM_MOUSEMOVE`); `None` até o primeiro poll com posição.
     mouse_prev_pos: Option<(i32, i32)>,
+    /// Espelho do último estado de teclado postado como mensagens
+    /// (WM_KEYDOWN/WM_KEYUP). Diff do `emu_input::keyboard_state_bytes`:
+    /// só transição posta, então a fila não inunda com o jogo
+    /// bombeando mensagens por frame.
+    real_keys_prev: [bool; 256],
     /// Último `ButtonDown(0)` do poll (tick, x, y), para a detecção de
     /// duplo clique (janela de `GetDoubleClickTime` e retângulo de
     /// `SM_CXDOUBLECLK` — o segundo down vira `WM_LBUTTONDBLCLK`).
@@ -3353,6 +3589,18 @@ pub struct Machine {
     pub up_ib_ring: [(Option<emu_api::gpu::GpuResource>, u64); 2],
     /// Próximo slot do anel de IBs temporários.
     pub up_ib_next: usize,
+    /// Ids GPU criados pelo último restore de savestate NESTE
+    /// backend. São os únicos que o próximo load pode destruir: os
+    /// ids gravados no arquivo são do backend da sessão do save e
+    /// podem colidir com recursos vivos deste backend (Fase 5,
+    /// rodada 2). Ids dos backends são monotônicos (nunca reusados),
+    /// então destruir um já liberado pelo guest é no-op seguro.
+    pub savestate_gpu_ids: Vec<u32>,
+    /// Scratch reutilizável p/ compactar uploads de textura não
+    /// contíguos (Fase 4, ACHADO-051): antes cada `UnlockRect` alocava
+    /// um `Vec` novo do tamanho da textura. Capacidade retida é capada
+    /// na devolução (ver `submit_texture_upload_region`).
+    pub upload_scratch: Vec<u8>,
 }
 
 /// Fonte de vértices ativa definida por `SetStreamSource`.
@@ -3450,6 +3698,11 @@ pub struct RenderCounters {
     pub draw_tex_bound: u64,
     /// `GpuCommand::UpdateTexture` submetidos (uploads de `UnlockRect`).
     pub tex_uploads: u64,
+    /// Uploads (buffer+textura) submetidos zero-copy, direto da memória
+    /// do guest (Fase 4): o restante passou pelo scratch de compactação.
+    pub upload_zero_copy: u64,
+    /// Bytes de upload zero-copy (idem).
+    pub upload_zero_copy_bytes: u64,
     /// `CopyRects` para o backbuffer emitidos como blit diferido
     /// (`GpuCommand::BlitToRenderTarget` — o vídeo do Bob Esponja).
     pub copyrects_blit: u64,
@@ -3682,6 +3935,38 @@ fn is_sse_op2(op2: u8) -> bool {
         | 0xAE | 0xC2 | 0xC4 | 0xC5 | 0xC6 | 0xD1..=0xF6 | 0xF8..=0xFE)
 }
 
+/// Janela de código entregue ao tradutor JIT (Fase 4, ACHADO-017:
+/// blocos maiores). Default 128 bytes (era 64); `EMU_JIT_BLOCK_BYTES`
+/// (16..=256) permite A/B sem recompilar. Lido uma vez.
+fn jit_block_bytes() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("EMU_JIT_BLOCK_BYTES")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.clamp(16, 256))
+            .unwrap_or(128)
+    })
+}
+
+/// Lê a janela de código em `eip` tolerando borda de região mapeada:
+/// tenta a janela inteira e reduz pela metade até caber (um bloco
+/// perto do fim da página não pode cair no interpretador só porque
+/// os 128 bytes cruzam p/ página não mapeada). Devolve quantos
+/// bytes válidos há em `buf` (0 = nem 16 bytes legíveis).
+fn read_code_window(mem: &emu_mem::GuestArena, eip: u32, buf: &mut [u8; 256]) -> usize {
+    let mut n = jit_block_bytes();
+    loop {
+        if mem.read(eip, &mut buf[..n]).is_ok() {
+            return n;
+        }
+        if n <= 16 {
+            return 0;
+        }
+        n /= 2;
+    }
+}
+
 impl Machine {
     /// Cria uma máquina com memória reservada e HLE mínimo registrado.
 
@@ -3765,6 +4050,14 @@ impl Machine {
             0x50 => (0x28, 0), // ↓ VK_DOWN
             0x4B => (0x25, 0), // ← VK_LEFT
             0x4D => (0x27, 0), // → VK_RIGHT
+            // Setas DIK reais (set 2) — as que a ponte do gamepad e o
+            // teclado virtual escrevem (`PAD_TO_KEY`: 0xC8/0xD0/0xCB/0xCD;
+            // `nativeKey` manda DIK de verdade). Sem elas o teclado do
+            // host nunca virava WM_KEYDOWN de seta.
+            0xC8 => (0x26, 0), // DIK_UP → VK_UP
+            0xD0 => (0x28, 0), // DIK_DOWN → VK_DOWN
+            0xCB => (0x25, 0), // DIK_LEFT → VK_LEFT
+            0xCD => (0x27, 0), // DIK_RIGHT → VK_RIGHT
             _ => return None,
         })
     }
@@ -3998,6 +4291,7 @@ impl Machine {
                 r.add_module(oleaut32_module());
                 r.add_module(comctl32_module());
                 r.add_module(ddraw_module());
+                r.add_module(crate::dmusic::dmusic_module());
                 r
             },
             thunks: ThunkTable::new(),
@@ -4050,6 +4344,7 @@ impl Machine {
             tls: Vec::new(),
             clock_micros: 0,
             wallclock,
+            wall_paused_at: None,
             wall_anchor: if wallclock {
                 Some((std::time::Instant::now(), 0))
             } else {
@@ -4127,6 +4422,8 @@ impl Machine {
             fault_count: 0,
             display: (1024, 768),
             files: FileTable::new(),
+            winmm: emu_api::hle::WinmmState::default(),
+            dshow: crate::directshow::Timeline::default(),
             file_mappings: std::collections::HashMap::new(),
             file_views: Vec::new(),
             anon_mappings: std::collections::HashMap::new(),
@@ -4183,6 +4480,7 @@ impl Machine {
             guest_insn: 0,
             fake_keys: Self::parse_fake_keys(),
             mouse_prev_pos: None,
+            real_keys_prev: [false; 256],
             mouse_last_down: None,
             frames: 0,
             jit: None,
@@ -4219,6 +4517,8 @@ impl Machine {
             up_vb_next: 0,
             up_ib_ring: [(None, 0); 2],
             up_ib_next: 0,
+            savestate_gpu_ids: Vec::new(),
+            upload_scratch: Vec::new(),
         };
         machine.init_registry();
         Ok(machine)
@@ -4844,6 +5144,7 @@ impl Machine {
         } else {
             self.clock_micros = self.clock_micros.max(now);
             self.wall_anchor = None;
+            self.wall_paused_at = None;
             self.wallclock = false;
             self.present_next = None;
             self.present_work_ema_micros = 0;
@@ -4859,6 +5160,15 @@ impl Machine {
     /// Relógio bruto (sem a dilatação anti-espiral): parede ou
     /// determinístico por instrução.
     fn raw_now_micros(&self) -> u64 {
+        // Pausado (drawer/background): o instante guest está
+        // congelado. Sem isto o relógio seguia avançando durante a
+        // pausa e um save feito no drawer gravava o tempo de pausa
+        // (e um load pausado retomava o avanço) — o salto que a
+        // rodada 2 da Fase 5 corrigiu. `+ lag` p/ `now_micros`
+        // (raw − lag) devolver exatamente o instante congelado.
+        if let Some(paused_at) = self.wall_paused_at {
+            return paused_at.saturating_add(self.antispiral_lag_micros);
+        }
         // Modo parede (Android/tempo-real): tempo real decorrido desde a
         // âncora. GetTickCount, timeGetTime e QueryPerformanceCounter
         // leem daqui, e o `rdtsc` já era de parede (3 GHz) — os quatro
@@ -4990,9 +5300,7 @@ impl Machine {
         let n = self.threads.len();
         let ready: Vec<usize> = (1..=n)
             .map(|step| (self.cur_thread + step) % n)
-            .filter(|&idx| {
-                self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0
-            })
+            .filter(|&idx| self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0)
             .collect();
         let first = *ready.first()?;
         let max_prio = ready
@@ -5126,10 +5434,7 @@ impl Machine {
         let Some(addr) = self.threads.get(cur).and_then(|t| t.cs_wait) else {
             return false;
         };
-        let owner_tid = self
-            .critical_sections
-            .get(&addr)
-            .and_then(|cs| cs.owner);
+        let owner_tid = self.critical_sections.get(&addr).and_then(|cs| cs.owner);
         let Some(owner_tid) = owner_tid else {
             // CS livre mas waiter bloqueada: transfere a posse.
             self.cs_wake_next(addr);
@@ -5232,8 +5537,7 @@ impl Machine {
                 // próximo evento (senão o timeout do MsgWait venceria
                 // antes do timer que o acordaria).
                 let timer_deadline = if self.threads.iter().any(|t| {
-                    t.state == 1
-                        && (t.pending_get_msg.is_some() || t.wait_msg_mask.is_some())
+                    t.state == 1 && (t.pending_get_msg.is_some() || t.wait_msg_mask.is_some())
                 }) {
                     self.user_timers
                         .iter()
@@ -5243,10 +5547,7 @@ impl Machine {
                 } else {
                     None
                 };
-                let earliest = [wait_deadline, timer_deadline]
-                    .into_iter()
-                    .flatten()
-                    .min();
+                let earliest = [wait_deadline, timer_deadline].into_iter().flatten().min();
                 let Some(deadline) = earliest else { break };
                 let budget_left =
                     250_000u64.saturating_sub(wait_start.elapsed().as_micros() as u64);
@@ -5534,15 +5835,14 @@ impl Machine {
         let mut due = Vec::new();
         let mut i = 0;
         while i < self.timers.len() {
-            // Gate por frames (Batman): o callback só dispara depois
-            // que o jogo apresentou TIMER_MIN_FRAMES_AFTER_CREATION
-            // frames desde a criação do timer. Sem isso o relógio
-            // virtual dispara um timer de 10 ms após ~30 mil instruções,
-            // no meio do SND init (SND sem estado → NULL+3).
-            // O gate vale para todos os disparos, mas como `frames` só
-            // cresce, depois do 1º disparo ele nunca mais bloqueia.
-            let frame_gate_ok =
-                self.frames >= self.timers[i].created_frame + TIMER_MIN_FRAMES_AFTER_CREATION;
+            // Gate por frames (perfil de compatibilidade do Batman,
+            // ACHADO-042): sem ele o relógio virtual dispara um timer
+            // de 10 ms após ~30 mil instruções, no meio do SND init
+            // (SND sem estado → NULL+3). Para os demais jogos o timer
+            // dispara no prazo. Como `frames` só cresce, depois do
+            // 1º disparo o gate nunca mais bloqueia.
+            let frame_gate_ok = !compat_timer_frame_gate(&self.module_path)
+                || self.frames >= self.timers[i].created_frame + TIMER_MIN_FRAMES_AFTER_CREATION;
             if self.timers[i].next_fire <= now && frame_gate_ok {
                 let t = self.timers[i].clone();
                 if t.periodic {
@@ -5763,8 +6063,7 @@ impl Machine {
                     .get(self.cur_thread)
                     .map(|t| t.priority)
                     .unwrap_or(0);
-                let quantum =
-                    ((THREAD_SLICE as i64 * (20 + prio as i64)) / 20).max(1_000) as u64;
+                let quantum = ((THREAD_SLICE as i64 * (20 + prio as i64)) / 20).max(1_000) as u64;
                 if executed.saturating_sub(slice_start) >= quantum {
                     slice_start = executed;
                     self.thread_yield = true;
@@ -5813,6 +6112,11 @@ impl Machine {
                 // a cada 1024 instruções basta (o `now_micros` tem divisão).
                 if self.instructions & 0x3FF == 0 {
                     crate::d3d8::dsound_poll_notifications(self);
+                    // waveOut/MCI (ACHADO-054): conclui WAVEHDRs vencidos
+                    // e fecha plays MCI que chegaram ao fim.
+                    if !self.winmm.wave.is_empty() || !self.winmm.mci.is_empty() {
+                        crate::winmm_audio::poll(self);
+                    }
                 }
                 // Poll do DirectInput buffered: coleta eventos e sinaliza
                 // o `SetEventNotification` das threads de input adormecidas
@@ -5859,6 +6163,56 @@ impl Machine {
                                 }
                             }
                             fake_prev = active;
+                        }
+                    }
+                }
+            }
+            // Teclado REAL (host → guest): o estado de 256 B do
+            // `emu-input` (teclado virtual `nativeKey` + ponte do
+            // gamepad no modo KeyboardMouse) vira WM_KEYDOWN/WM_CHAR/
+            // WM_KEYUP na fila — mesmo formato das fake keys. Antes
+            // disso o teclado do host só chegava por DirectInput;
+            // jogos que leem por Win32 (GetKeyState/GetAsyncKeyState
+            // ou a fila de mensagens, ex. Madagascar) não viam o
+            // input virtual NUNCA. O diff é contra o último estado
+            // postado: só transição posta, então a fila não inunda
+            // com o jogo lendo o estado por frame.
+            {
+                let bytes = emu_input::keyboard_state_bytes();
+                let changed: Vec<usize> = (0..256)
+                    .filter(|&i| (bytes[i] & 0x80 != 0) != self.real_keys_prev[i])
+                    .collect();
+                if !changed.is_empty() {
+                    let hwnd = self.main_hwnd();
+                    if hwnd != 0 {
+                        for i in changed {
+                            let dik = i as u8;
+                            let pressed = bytes[i] & 0x80 != 0;
+                            self.real_keys_prev[i] = pressed;
+                            if let Some((vk, ch)) = Self::dik_to_vk_char(dik) {
+                                // lParam: repeat=1, scancode set 1 nos
+                                // bits 16-23 (DIK = set 1 no cluster
+                                // principal — convenção já usada nas
+                                // fake keys).
+                                let lp = 1 | ((dik as u32) << 16);
+                                if pressed {
+                                    self.msg_queue
+                                        .push_back((hwnd, 0x0100, vk as u32, lp));
+                                    if ch != 0 {
+                                        self.msg_queue
+                                            .push_back((hwnd, 0x0102, ch as u32, lp));
+                                    }
+                                } else {
+                                    self.msg_queue
+                                        .push_back((hwnd, 0x0101, vk as u32, lp | 0xC000_0000));
+                                }
+                            }
+                        }
+                    } else {
+                        // Sem janela: não acumula transições — espelho
+                        // sincronizado para postar só mudanças futuras.
+                        for i in 0..256 {
+                            self.real_keys_prev[i] = bytes[i] & 0x80 != 0;
                         }
                     }
                 }
@@ -5973,7 +6327,7 @@ impl Machine {
                 self.thunk_cache_val = v.clone();
                 v
             };
-            if let Some((dll, func)) = thunk_hit {
+            if let Some((dll, func, resolved)) = thunk_hit {
                 if self.prof_enabled {
                     self.dbg_thunk_hit += 1;
                 }
@@ -5998,13 +6352,13 @@ impl Machine {
                     } else {
                         None
                     };
-                    let r = self.call_hle(&dll, &func);
+                    let r = self.call_hle(&dll, &func, self.regs.eip, resolved);
                     if let Some(t) = prof_t0 {
                         let ns = t.elapsed().as_nanos() as u64;
                         self.prof_hle_ns += ns;
                         let e = self
                             .prof_hle_by_func
-                            .entry(format!("{dll}!{func}"))
+                            .entry((dll.clone(), func.clone()))
                             .or_insert((0, 0));
                         e.0 += 1;
                         e.1 += ns;
@@ -6059,7 +6413,7 @@ impl Machine {
             // no interpretador. (Só ativo se `enable_jit(true)` e o dispositivo
             // permitir executar memória gerada.)
             if self.jit.is_some() {
-                let mut code = [0u8; 64];
+                let mut code = [0u8; 256];
                 let page_epoch = self.mem.page_write_epoch(self.regs.eip);
                 // Caminho quente: se o bloco já está compilado e a página não
                 // mudou, evita a cópia de 64 bytes checada (que dominava, já que
@@ -6071,7 +6425,12 @@ impl Machine {
                     .map(|j| j.is_cached(self.regs.eip, page_epoch))
                     .unwrap_or(false);
                 let need_bytes = !cached || self.verify_jit;
-                let bytes_ok = !need_bytes || self.mem.read(self.regs.eip, &mut code).is_ok();
+                let code_len = if need_bytes {
+                    read_code_window(&self.mem, self.regs.eip, &mut code)
+                } else {
+                    jit_block_bytes()
+                };
+                let bytes_ok = !need_bytes || code_len > 0;
                 if bytes_ok {
                     let base = self.mem.base() as *mut u8;
                     let mut covered = 0u32;
@@ -6152,7 +6511,7 @@ impl Machine {
                             jit.try_run_fpu(
                                 &mut self.regs,
                                 base,
-                                &code,
+                                &code[..code_len],
                                 &mut covered,
                                 &mut bailout,
                                 page_epoch,
@@ -6346,7 +6705,7 @@ impl Machine {
                             jit.try_run_fpu(
                                 &mut self.regs,
                                 base,
-                                &code,
+                                &code[..code_len],
                                 &mut covered,
                                 &mut bailout,
                                 page_epoch,
@@ -6974,20 +7333,43 @@ impl Machine {
     }
 
     /// Chama um handler HLE: lê argumentos, executa e retorna (`stdcall`).
-    fn call_hle(&mut self, dll: &str, func: &str) -> EmuResult<()> {
+    /// `resolved` é o handler cacheado no slot do thunk (Fase 4): com
+    /// ele, nenhum `resolve` roda no caminho quente; sem ele, resolve
+    /// uma vez e guarda no slot (só em caso de sucesso).
+    fn call_hle(
+        &mut self,
+        dll: &str,
+        func: &str,
+        thunk_eip: u32,
+        resolved: Option<crate::thunks::ResolvedHle>,
+    ) -> EmuResult<()> {
         // Métodos COM (`com:<kind>:<index>`)?
         if dll.eq_ignore_ascii_case("com") {
             return self.call_com(func);
         }
-        let (handler, convention, stack_args) = {
-            let f = self
-                .hle
-                .resolve(dll, func)
-                .ok_or_else(|| EmuError::UnimplementedImport {
-                    dll: dll.to_string(),
-                    function: func.to_string(),
-                })?;
-            (f.handler, f.convention, f.stack_args)
+        let (handler, convention, stack_args) = match resolved {
+            Some(r) => (r.handler, r.convention, r.stack_args),
+            None => {
+                let f =
+                    self.hle
+                        .resolve(dll, func)
+                        .ok_or_else(|| EmuError::UnimplementedImport {
+                            dll: dll.to_string(),
+                            function: func.to_string(),
+                        })?;
+                let r = crate::thunks::ResolvedHle {
+                    handler: f.handler,
+                    convention: f.convention,
+                    stack_args: f.stack_args,
+                };
+                self.thunks.set_resolved(thunk_eip, r);
+                if self.thunk_cache_eip == thunk_eip {
+                    if let Some(val) = self.thunk_cache_val.as_mut() {
+                        val.2 = Some(r);
+                    }
+                }
+                (r.handler, r.convention, r.stack_args)
+            }
         };
         // O topo da pilha é o endereço de retorno.
         let ret = self.mem.read_u32(self.regs.esp)?;
@@ -7316,9 +7698,10 @@ impl Machine {
             );
             let mut by: Vec<_> = self.prof_hle_by_func.iter().collect();
             by.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
-            for (name, (calls, ns)) in by.iter().take(15) {
+            for ((dll, func), (calls, ns)) in by.iter().take(15) {
                 eprintln!(
-                    "  [prof-hle] {name:44} calls={calls} {:.2}s",
+                    "  [prof-hle] {:44} calls={calls} {:.2}s",
+                    format!("{dll}!{func}"),
                     *ns as f64 / 1e9
                 );
             }
@@ -7340,10 +7723,11 @@ impl Machine {
                 "GetMessage",
                 "MsgWaitForMultipleObjects",
             ] {
-                for (name, (calls, ns)) in self.prof_hle_by_func.iter() {
-                    if name.contains(needle) {
+                for ((dll, func), (calls, ns)) in self.prof_hle_by_func.iter() {
+                    if func.contains(needle) {
                         eprintln!(
-                            "  [prof-hle-pacing] {name:44} calls={calls} {:.2}s",
+                            "  [prof-hle-pacing] {:44} calls={calls} {:.2}s",
+                            format!("{dll}!{func}"),
                             *ns as f64 / 1e9
                         );
                     }
@@ -7844,6 +8228,11 @@ impl Machine {
                 "[status] jit-dispatch disp_ra={} res_fast_null={} res_refuse_fk={} res_slow_regalloc={} res_slow_first={} res_slow_collide={} res_slow_epoch={} res_target_x87={} res_patch_oor={} regsync_entry_ns={} regsync_exit_ns={} discard_epoch={} unpatch_restored={}",
                 d.8, d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, rse, rsx, dis, unp
             );
+            let ev = jit.eviction_stats();
+            eprintln!(
+                "[status] jit-evict evictions={} evicted={} live={} dead={}",
+                ev.0, ev.1, ev.2, ev.3
+            );
             let k = jit.resolve_fast_kinds();
             let w = jit.resolve_fast_words();
             eprintln!(
@@ -7851,6 +8240,10 @@ impl Machine {
                 k.0, k.1, k.2, k.3, k.4, k.5, w.0, w.1, w.2
             );
         }
+        eprintln!(
+            "[status] upload_zero_copy={} upload_zero_copy_bytes={}",
+            self.counters.upload_zero_copy, self.counters.upload_zero_copy_bytes
+        );
         // Amostragem de EIP: top 12 por thread (diagnóstico de loops quentes).
         // Mostra o DELTA desde o último status (e zera) — assim a última linha
         // reflete a janela atual, não o run inteiro.
@@ -8104,10 +8497,25 @@ impl Machine {
             crate::imalloc::dispatch(self, index, this, &args)?
         } else if matches!(
             kind,
-            "IDirectDraw7" | "IDirectDrawSurface7" | "IDirectDrawClipper" | "IDirectDrawPalette"
+            "IDirectDraw"
+                | "IDirectDraw2"
+                | "IDirectDraw3"
+                | "IDirectDraw4"
+                | "IDirectDraw7"
+                | "IDirectDrawSurface7"
+                | "IDirectDrawClipper"
+                | "IDirectDrawPalette"
         ) {
             // DirectDraw mínimo (ddraw.rs): dispatch próprio, como o IMalloc.
             crate::ddraw::dispatch(self, kind, index, this, &args)?
+        } else if matches!(
+            kind,
+            "IDirectMusicPerformance8"
+                | "IDirectMusicLoader8"
+                | "IDirectMusicSegment8"
+                | "IDirectMusicAudioPath"
+        ) {
+            crate::dmusic::dispatch(self, kind, index, this, &args)?
         } else {
             crate::d3d8::dispatch(self, kind, index, this, &args)?
         };
@@ -8858,8 +9266,7 @@ impl Machine {
         for t in self.user_timers.iter_mut() {
             if now >= t.next_deadline_micros {
                 due.push((t.hwnd, t.id, t.func, t.owner_thread));
-                t.next_deadline_micros =
-                    now.saturating_add((t.elapse_ms.max(1) as u64) * 1000);
+                t.next_deadline_micros = now.saturating_add((t.elapse_ms.max(1) as u64) * 1000);
             }
         }
         for (hwnd, id, func, owner) in due {
@@ -8877,8 +9284,7 @@ impl Machine {
                 .iter()
                 .any(|&(h, m, wp, _)| h == hwnd && m == 0x0113 && wp == id);
             if !already {
-                self.queue_of_mut(idx)
-                    .push_back((hwnd, 0x0113, id, func));
+                self.queue_of_mut(idx).push_back((hwnd, 0x0113, id, func));
                 self.wake_msg_waiters(idx);
             }
         }
@@ -8896,8 +9302,7 @@ impl Machine {
                 .iter()
                 .position(|&(h, m, _, _)| Self::msg_filter_match(h, m, hwnd_filter, min, max))
             {
-                let (hwnd, message, wparam, lparam) =
-                    self.queue_of_mut(idx).remove(pos).unwrap();
+                let (hwnd, message, wparam, lparam) = self.queue_of_mut(idx).remove(pos).unwrap();
                 if msg_ptr != 0 {
                     let _ = self.mem.write_u32(msg_ptr, hwnd);
                     let _ = self.mem.write_u32(msg_ptr + 4, message);
@@ -8952,7 +9357,8 @@ impl Machine {
                 .position(|t| t.handle == owner)
                 .unwrap_or(0)
         };
-        self.queue_of_mut(idx).push_back((hwnd, msg, wparam, lparam));
+        self.queue_of_mut(idx)
+            .push_back((hwnd, msg, wparam, lparam));
         self.wake_msg_waiters(idx);
     }
 }
@@ -9187,12 +9593,7 @@ impl HleContext for Machine {
         self.queue_of(self.cur_thread).front().copied()
     }
 
-    fn pop_msg_filtered(
-        &mut self,
-        hwnd: u32,
-        min: u32,
-        max: u32,
-    ) -> Option<(u32, u32, u32, u32)> {
+    fn pop_msg_filtered(&mut self, hwnd: u32, min: u32, max: u32) -> Option<(u32, u32, u32, u32)> {
         let idx = self.cur_thread;
         let pos = self
             .queue_of(idx)
@@ -9201,12 +9602,7 @@ impl HleContext for Machine {
         self.queue_of_mut(idx).remove(pos)
     }
 
-    fn peek_msg_filtered(
-        &mut self,
-        hwnd: u32,
-        min: u32,
-        max: u32,
-    ) -> Option<(u32, u32, u32, u32)> {
+    fn peek_msg_filtered(&mut self, hwnd: u32, min: u32, max: u32) -> Option<(u32, u32, u32, u32)> {
         self.queue_of(self.cur_thread)
             .iter()
             .find(|&&(h, m, _, _)| Self::msg_filter_match(h, m, hwnd, min, max))
@@ -9298,8 +9694,7 @@ impl HleContext for Machine {
 
     fn kill_user_timer(&mut self, hwnd: u32, id: u32) -> bool {
         let before = self.user_timers.len();
-        self.user_timers
-            .retain(|t| !(t.hwnd == hwnd && t.id == id));
+        self.user_timers.retain(|t| !(t.hwnd == hwnd && t.id == id));
         self.user_timers.len() != before
     }
 
@@ -9532,8 +9927,7 @@ impl HleContext for Machine {
         let deadline = if timeout_ms == 0xFFFF_FFFF {
             0
         } else {
-            self.now_micros()
-                .saturating_add(timeout_ms as u64 * 1000)
+            self.now_micros().saturating_add(timeout_ms as u64 * 1000)
         };
         if let Some(t) = self.threads.get_mut(self.cur_thread) {
             t.state = 1;
@@ -9897,8 +10291,7 @@ impl HleContext for Machine {
         let queue = self.queue_of(self.cur_thread).clone();
         // Sem MWMO_INPUTAVAILABLE, a foto da fila é o ponto de corte:
         // só input postado depois daqui acorda o MsgWaitEx.
-        let snapshot: Vec<(u32, u32, u32, u32)> = if msg_wake_mask.is_some()
-            && !msg_input_available
+        let snapshot: Vec<(u32, u32, u32, u32)> = if msg_wake_mask.is_some() && !msg_input_available
         {
             queue.iter().copied().collect()
         } else {
@@ -9923,8 +10316,7 @@ impl HleContext for Machine {
         let deadline = if timeout_ms == 0xFFFF_FFFF {
             0
         } else {
-            self.now_micros()
-                .saturating_add(timeout_ms as u64 * 1000)
+            self.now_micros().saturating_add(timeout_ms as u64 * 1000)
         };
         if let Some(t) = self.threads.get_mut(self.cur_thread) {
             t.state = 1;
@@ -10108,8 +10500,7 @@ impl HleContext for Machine {
         if name.is_empty() {
             return;
         }
-        self.named_sync
-            .insert(name.to_ascii_lowercase(), handle);
+        self.named_sync.insert(name.to_ascii_lowercase(), handle);
         self.register_named_object(name);
     }
 
@@ -10171,20 +10562,20 @@ impl HleContext for Machine {
                     self.thunk_cache_val = v.clone();
                     v
                 };
-                if let Some((dll, func)) = thunk_hit {
+                if let Some((dll, func, resolved)) = thunk_hit {
                     {
                         let prof_t0 = if self.prof_enabled {
                             Some(std::time::Instant::now())
                         } else {
                             None
                         };
-                        let r = self.call_hle(&dll, &func);
+                        let r = self.call_hle(&dll, &func, self.regs.eip, resolved);
                         if let Some(t) = prof_t0 {
                             let ns = t.elapsed().as_nanos() as u64;
                             self.prof_hle_ns += ns;
                             let e = self
                                 .prof_hle_by_func
-                                .entry(format!("{dll}!{func}"))
+                                .entry((dll.clone(), func.clone()))
                                 .or_insert((0, 0));
                             e.0 += 1;
                             e.1 += ns;
@@ -10213,8 +10604,13 @@ impl HleContext for Machine {
                         .as_ref()
                         .map(|j| j.is_cached(self.regs.eip, page_epoch))
                         .unwrap_or(false);
-                    let mut code = [0u8; 64];
-                    let bytes_ok = cached || self.mem.read(self.regs.eip, &mut code).is_ok();
+                    let mut code = [0u8; 256];
+                    let code_len = if cached {
+                        jit_block_bytes()
+                    } else {
+                        read_code_window(&self.mem, self.regs.eip, &mut code)
+                    };
+                    let bytes_ok = cached || code_len > 0;
                     if bytes_ok {
                         let base = self.mem.base() as *mut u8;
                         let mut covered = 0u32;
@@ -10231,7 +10627,7 @@ impl HleContext for Machine {
                             jit.try_run_fpu(
                                 &mut self.regs,
                                 base,
-                                &code,
+                                &code[..code_len],
                                 &mut covered,
                                 &mut bailout,
                                 page_epoch,
@@ -10485,18 +10881,11 @@ impl HleContext for Machine {
     fn file_mapping_view(&mut self, mapping: u32, offset: u32, len: u32) -> u32 {
         self.file_mapping_view_ex(mapping, offset as u64, len as u64, 2) // FILE_MAP_WRITE
     }
-    fn file_mapping_view_ex(
-        &mut self,
-        mapping: u32,
-        offset: u64,
-        len: u64,
-        access: u32,
-    ) -> u32 {
+    fn file_mapping_view_ex(&mut self, mapping: u32, offset: u64, len: u64, access: u32) -> u32 {
         if self.closed_mappings.contains(&mapping) {
             return 0; // mapping já fechado: view nova falha
         }
-        let (data, file_handle) = if let Some(handle) = self.file_mappings.get(&mapping).copied()
-        {
+        let (data, file_handle) = if let Some(handle) = self.file_mappings.get(&mapping).copied() {
             self.sync_views_of_file(handle);
             match self.files.read_all(handle) {
                 Some(d) => (d, handle),
@@ -10769,11 +11158,7 @@ impl HleContext for Machine {
             self.registry_save();
         }
     }
-    fn registry_enum_value(
-        &mut self,
-        handle: u32,
-        index: u32,
-    ) -> Option<(String, u32, Vec<u8>)> {
+    fn registry_enum_value(&mut self, handle: u32, index: u32) -> Option<(String, u32, Vec<u8>)> {
         let path = self.registry_handle_path(handle)?;
         let prefix = format!("{path}\\");
         let case = self.registry_value_case.clone();
@@ -10852,15 +11237,12 @@ impl HleContext for Machine {
         }
         let prefix = format!("{target}\\");
         // Com subchaves: ERROR_ACCESS_DENIED, como no Windows.
-        if self
-            .registry_keys
-            .iter()
-            .any(|k| k.starts_with(&prefix))
-        {
+        if self.registry_keys.iter().any(|k| k.starts_with(&prefix)) {
             return 5;
         }
         self.registry.retain(|k, _| !k.starts_with(&prefix));
-        self.registry_value_case.retain(|k, _| !k.starts_with(&prefix));
+        self.registry_value_case
+            .retain(|k, _| !k.starts_with(&prefix));
         self.registry_keys.remove(&target);
         self.registry_key_case.remove(&target);
         self.registry_save();
@@ -11028,6 +11410,21 @@ impl HleContext for Machine {
         self.files.resolve(win_path)
     }
 
+    fn winmm_state(&mut self) -> Option<&mut emu_api::hle::WinmmState> {
+        Some(&mut self.winmm)
+    }
+
+    fn volume_label(&self, drive: u8) -> Option<String> {
+        // O ISO montado é o CD-ROM virtual (drive D:, o mesmo que
+        // `GetDriveTypeA` anuncia como DRIVE_CDROM): o rótulo vem do
+        // PVD do ISO9660, não de um hardcode por jogo (ACHADO-042).
+        if drive == b'D' {
+            self.files.iso_volume_label().filter(|s| !s.is_empty())
+        } else {
+            None
+        }
+    }
+
     fn d3d_create_texture(
         &mut self,
         device: Address,
@@ -11077,6 +11474,11 @@ impl HleContext for Machine {
     }
 
     fn now_micros(&self) -> u64 {
+        // Pausado: instante congelado, sem dilatação nem vazamento
+        // do teto anti-espiral (ver `raw_now_micros`).
+        if let Some(paused_at) = self.wall_paused_at {
+            return paused_at;
+        }
         let raw = self.raw_now_micros();
         // Anti-espiral: depois do primeiro Present, o relógio do guest
         // avança no máximo `cap` por frame apresentado. Se o update de

@@ -1,0 +1,55 @@
+name: DirectInput probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/directinput-real]
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Instalar zig
+        run: |
+          curl -sL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz -o zig.tar.xz
+          tar xf zig.tar.xz
+          echo "$PWD/zig-linux-x86_64-0.13.0" >> "$GITHUB_PATH"
+      - name: Compilar emu-cli (fastdev) e o probe
+        run: |
+          cargo build -q -p emu-cli --profile fastdev
+          zig cc -target x86-windows-gnu -O2 -nostdlib \
+            -Wl,--entry=start -Wl,--subsystem,console \
+            tests/src/dinput_probe.c -lkernel32 -o tests/dinput_probe.exe
+      - name: Unitários dos crates de entrada
+        run: |
+          cargo test -q -p emu-input
+          cargo test -q -p emu-core --test directinput --test dinput_buffered \
+            --test directinput_state --test dinput_delivery \
+            --test dinput_mouse_edges --test dinput_action_map \
+            --test win32_keyboard_keystate --test dinput_trace
+      - name: dinput_probe headless (A1-A7, A9)
+        id: probe
+        run: |
+          set -o pipefail
+          EMU_PAD_SCRIPT="$PWD/tests/dinput_probe_script.txt" \
+            EMU_BUDGET=800000000 \
+            ./target/fastdev/emu run tests/dinput_probe.exe 2>&1 | tee probe.log
+          EXIT="${PIPESTATUS[0]}"
+          echo "exit=$EXIT" >> "$GITHUB_OUTPUT"
+          grep -q "TODOS OS TESTES PASSARAM" probe.log
+          # A9: latência fim-a-fim (falha acima de 16 ms mediana / 40 ms p99)
+          grep -E "pad-latency.*mediana_ms=([0-9]+\.?[0-9]*)" probe.log
+          MEDIANA=$(grep -oE "mediana_ms=[0-9.]+" probe.log | cut -d= -f2)
+          P99=$(grep -oE "p99_ms=[0-9.]+" probe.log | cut -d= -f2)
+          echo "mediana_ms=$MEDIANA p99_ms=$P99"
+          awk "BEGIN { exit !($MEDIANA <= 16 && $P99 <= 40) }"
+          test "$EXIT" = "0"
+      - name: Publicar o log do probe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dinput-probe-log
+          path: probe.log

@@ -9,6 +9,24 @@ package com.mdgemu.data
  * O restante é UI real: tamanho/opacidade dos controles e vibração afetam o
  * overlay; favoritos e recentes afetam a biblioteca.
  */
+/**
+ * Modo de saída do gamepad virtual (DirectInput real — docs/directinput/).
+ * GAMEPAD é o PADRÃO: o gamepad alimenta SÓ o dispositivo DirectInput
+ * (zero teclas — A7). KEYBOARD_MOUSE é o modo legado EXPLÍCITO para jogos
+ * dirigidos a teclado (menu do Antz): além do DirectInput, os botões/eixos
+ * acendem as teclas mapeadas (pontes PAD_TO_KEY/setas no núcleo).
+ */
+enum class PadOutputMode(val id: String, val wire: Int) {
+    GAMEPAD("gamepad", 0),
+    KEYBOARD_MOUSE("keyboard_mouse", 1),
+    ;
+
+    companion object {
+        fun fromId(id: String?): PadOutputMode =
+            entries.find { it.id == id } ?: GAMEPAD
+    }
+}
+
 data class AppSettings(
     val loaded: Boolean = false,
     val onboardingDone: Boolean = false,
@@ -37,6 +55,11 @@ data class AppSettings(
     val recentFolders: List<String> = emptyList(),
     /** Modo do overlay de controles (gamepad, teclado virtual, teclado como gamepad ou mouse por toque). */
     val controlMode: ControlMode = ControlMode.GAMEPAD,
+    /**
+     * Modo de saída do gamepad virtual (DirectInput real): GAMEPAD é o
+     * padrão (zero teclado — A7); KEYBOARD_MOUSE é o legado explícito.
+     */
+    val padOutputMode: PadOutputMode = PadOutputMode.GAMEPAD,
     /** Como o toque move o cursor no modo mouse por toque. */
     val touchMouseMode: TouchMouseMode = TouchMouseMode.TRACKPAD,
     /**
@@ -110,6 +133,7 @@ data class AppSettings(
             cmdlineArgs = gameOverride?.cmdlineArgs?.takeIf { it.isNotBlank() }
                 ?: defaultCmdlineArgs(gameKey),
             controlMode = gameOverride?.controlMode ?: controlMode,
+            padOutputMode = padOutputMode,
             touchMouseMode = touchMouseMode,
             touchMouseSensitivity = touchMouseSensitivity,
             touchMouseAcceleration = touchMouseAcceleration,
@@ -272,6 +296,8 @@ data class EffectiveSettings(
     val cmdlineArgs: String = "",
     /** Modo de controles efetivo (gamepad, teclado virtual, teclado como gamepad ou mouse por toque). */
     val controlMode: ControlMode = ControlMode.GAMEPAD,
+    /** Modo de saída do gamepad virtual (DirectInput real — zero teclado no modo GAMEPAD). */
+    val padOutputMode: PadOutputMode = PadOutputMode.GAMEPAD,
     /** Como o toque move o cursor (trackpad relativo ou absoluto). */
     val touchMouseMode: TouchMouseMode = TouchMouseMode.TRACKPAD,
     /** Sensibilidade do mouse por toque (multiplicador do delta). */

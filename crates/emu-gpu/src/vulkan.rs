@@ -467,6 +467,40 @@ pub struct VulkanConfig {
     pub pipeline_cache_path: Option<String>,
 }
 
+/// Caminho padrão do pipeline cache persistente (Fase 4, ACHADO-029:
+/// o cache existia mas todos os callers passavam `None`).
+/// `EMU_PIPELINE_CACHE` manda: caminho explícito, ou vazio/`0`/`none`
+/// desliga. Sem a env: `$XDG_CACHE_HOME/mdg-emu/pipeline_cache.bin`
+/// (ou `$HOME/.cache/...`). Sem HOME nem XDG: `None` (só memória).
+/// O diretório pai é criado na gravação (`Drop`).
+pub fn default_pipeline_cache_path() -> Option<String> {
+    pipeline_cache_path_from(
+        std::env::var("EMU_PIPELINE_CACHE").ok().as_deref(),
+        std::env::var("XDG_CACHE_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
+}
+
+/// Núcleo puro de [`default_pipeline_cache_path`] (testável sem env).
+fn pipeline_cache_path_from(
+    env_override: Option<&str>,
+    xdg_cache: Option<&str>,
+    home: Option<&str>,
+) -> Option<String> {
+    if let Some(v) = env_override {
+        let v = v.trim();
+        if v.is_empty() || v == "0" || v.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        return Some(v.to_string());
+    }
+    if let Some(x) = xdg_cache.filter(|x| !x.is_empty()) {
+        return Some(format!("{x}/mdg-emu/pipeline_cache.bin"));
+    }
+    home.filter(|h| !h.is_empty())
+        .map(|h| format!("{h}/.cache/mdg-emu/pipeline_cache.bin"))
+}
+
 /// Capacidades do physical device escolhido, consultadas UMA vez no init
 /// (`vkGetPhysicalDeviceFeatures2` + `vkGetPhysicalDeviceFormatProperties2`,
 /// ambos core em Vulkan 1.1 — nenhuma extensão nova). Consumidores:
@@ -2225,6 +2259,45 @@ impl VulkanGpu {
     /// (device_wait_idle + destroy/create do swapchain + views) acumula em
     /// `present_recreate_ns` — é o custo por recreate que o SUBOPTIMAL
     /// persistente paga a cada frame no celular.
+    /// Destrói swapchain+views+VkSurface e passa a apresentar
+    /// offscreen (ACHADO-046). Idempotente; o chamador só libera o
+    /// `ANativeWindow` DEPOIS disto (a VkSurface referencia a janela).
+    fn destroy_surface_chain(&mut self) -> EmuResult<()> {
+        if !self.has_surface
+            && self.surface == vk::SurfaceKHR::null()
+            && self.swapchain == vk::SwapchainKHR::null()
+        {
+            return Ok(());
+        }
+        // SAFETY: device válido; espera todo o trabalho em voo antes
+        // de destruir objetos que os frames pendentes referenciam.
+        unsafe { self.device.device_wait_idle() }
+            .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
+        self.frame_pending = false;
+        self.frame_pending_slot = [false, false];
+        for v in self.swap_views.drain(..) {
+            // SAFETY: view válida e device ocioso.
+            unsafe { self.device.destroy_image_view(v, None) };
+        }
+        self.swap_images.clear();
+        if self.swapchain != vk::SwapchainKHR::null() {
+            if let Some(swl) = &self.swapchain_loader {
+                // SAFETY: swapchain válido e device ocioso.
+                unsafe { swl.destroy_swapchain(self.swapchain, None) };
+            }
+            self.swapchain = vk::SwapchainKHR::null();
+        }
+        if self.surface != vk::SurfaceKHR::null() {
+            if let Some(sl) = &self.surface_loader {
+                // SAFETY: superfície válida, swapchain já destruído.
+                unsafe { sl.destroy_surface(self.surface, None) };
+            }
+            self.surface = vk::SurfaceKHR::null();
+        }
+        self.has_surface = false;
+        Ok(())
+    }
+
     fn recreate_swapchain(&mut self) -> EmuResult<()> {
         let t0 = std::time::Instant::now();
         let r = self.recreate_swapchain_inner();
@@ -8228,6 +8301,44 @@ impl GpuBackend for VulkanGpu {
         Ok(p)
     }
 
+    /// Zero-copy (Fase 4): copia direto da fatia do guest p/ a memória
+    /// host-visible, sem o `Vec` intermediário do comando dono.
+    fn update_buffer_ref(
+        &mut self,
+        buffer: GpuResource,
+        offset: u64,
+        data: &[u8],
+    ) -> EmuResult<()> {
+        self.update_buffer(buffer, offset, data)
+    }
+
+    /// Zero-copy (Fase 4): idem p/ textura (guest→staging direto).
+    #[allow(clippy::too_many_arguments)]
+    fn update_texture_ref(
+        &mut self,
+        texture: GpuResource,
+        mip: u32,
+        offset: (u32, u32),
+        extent: Extent2D,
+        data: &[u8],
+        row_pitch: u32,
+        layer: u32,
+        offset_z: u32,
+        extent_depth: u32,
+    ) -> EmuResult<()> {
+        self.update_texture(
+            texture,
+            mip,
+            offset,
+            extent,
+            data,
+            row_pitch,
+            layer,
+            offset_z,
+            extent_depth,
+        )
+    }
+
     fn submit(&mut self, cmd: GpuCommand) -> EmuResult<()> {
         match cmd {
             GpuCommand::Clear {
@@ -8951,6 +9062,73 @@ impl GpuBackend for VulkanGpu {
         }
     }
 
+    fn recreate_surface(&mut self, window: usize) -> EmuResult<()> {
+        // ACHADO-046: a Surface renasceu (ex.: voltar do background).
+        // Destrói a cadeia órfã, cria VkSurface nova sobre o
+        // ANativeWindow novo e recria o swapchain (old=null). O
+        // chamador libera o ANativeWindow antigo só depois daqui.
+        if window == 0 {
+            return self.detach_surface();
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = window;
+            Err(EmuError::Gpu(
+                "recreate_surface: superfície Android só no alvo Android".into(),
+            ))
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.destroy_surface_chain()?;
+            if self.surface_loader.is_none() {
+                self.surface_loader =
+                    Some(ash::khr::surface::Instance::new(&self._entry, &self.instance));
+            }
+            if self.swapchain_loader.is_none() {
+                self.swapchain_loader =
+                    Some(ash::khr::swapchain::Device::new(&self.instance, &self.device));
+            }
+            let android = ash::khr::android_surface::Instance::new(&self._entry, &self.instance);
+            let ci = vk::AndroidSurfaceCreateInfoKHR::default().window(window as *mut _);
+            // SAFETY: `ANativeWindow*` válido (referência do chamador,
+            // viva durante esta chamada).
+            let surface = unsafe { android.create_android_surface(&ci, None) }
+                .map_err(|e| EmuError::Gpu(format!("create_android_surface: {e}")))?;
+            self.surface = surface;
+            self.has_surface = true;
+            match self.recreate_swapchain_inner() {
+                Ok(()) => {
+                    eprintln!("[vulkan] superfície recriada (lifecycle)");
+                    Ok(())
+                }
+                Err(e) => {
+                    // Sem swapchain: volta a offscreen e destrói a
+                    // VkSurface órfã; o erro sobe tipado.
+                    let _ = self.destroy_surface_chain();
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    fn detach_surface(&mut self) -> EmuResult<()> {
+        // ACHADO-046: surfaceDestroyed — destrói swapchain+VkSurface;
+        // o Present passa a offscreen até recreate_surface.
+        let r = self.destroy_surface_chain();
+        if r.is_ok() {
+            eprintln!("[vulkan] superfície destacada (offscreen)");
+        }
+        r
+    }
+
+    fn trim_memory(&mut self, _level: i32) {
+        // ACHADO-046: solta o cache de snapshots de VB (reconstruível
+        // sob demanda). Texturas/buffers vivos não saem — são do jogo.
+        self.vb_snapshots.clear();
+        self.vb_snapshots.shrink_to_fit();
+        self.vb_snapshot_bytes = 0;
+    }
+
     fn prof_timings(&self) -> String {
         if !self.prof {
             return String::new();
@@ -9014,6 +9192,9 @@ impl Drop for VulkanGpu {
                             // Nome único por processo: duas instâncias com o
                             // mesmo caminho não disputam o mesmo `.tmp`
                             // (escritas entrelaçadas gerariam cache rasgado).
+                            if let Some(parent) = std::path::Path::new(path).parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
                             let tmp = format!("{path}.tmp{}", std::process::id());
                             if std::fs::write(&tmp, &data).is_ok() {
                                 let _ = std::fs::rename(&tmp, path);
@@ -10366,6 +10547,38 @@ mod tests {
 
     /// Stride do FVF 0x144 (XYZRHW 16 + DIFFUSE 4 + TEX1 8).
     const FVF_144_STRIDE: u32 = 28;
+
+    #[test]
+    fn pipeline_cache_path_padrao_e_override() {
+        // Override explícito manda; vazio/0/none desliga.
+        assert_eq!(
+            pipeline_cache_path_from(Some("/tmp/x.bin"), Some("/xdg"), Some("/home/u")),
+            Some("/tmp/x.bin".to_string())
+        );
+        assert_eq!(
+            pipeline_cache_path_from(Some(""), None, Some("/home/u")),
+            None
+        );
+        assert_eq!(
+            pipeline_cache_path_from(Some("0"), None, Some("/home/u")),
+            None
+        );
+        assert_eq!(
+            pipeline_cache_path_from(Some("NONE"), None, Some("/home/u")),
+            None
+        );
+        // Sem override: XDG antes de HOME; sem nenhum, desligado.
+        assert_eq!(
+            pipeline_cache_path_from(None, Some("/xdg"), Some("/home/u")),
+            Some("/xdg/mdg-emu/pipeline_cache.bin".to_string())
+        );
+        assert_eq!(
+            pipeline_cache_path_from(None, None, Some("/home/u")),
+            Some("/home/u/.cache/mdg-emu/pipeline_cache.bin".to_string())
+        );
+        assert_eq!(pipeline_cache_path_from(None, None, None), None);
+        assert_eq!(pipeline_cache_path_from(None, Some(""), Some("")), None);
+    }
 
     #[test]
     fn format_vk_version_formata_major_minor_patch() {

@@ -49,6 +49,32 @@ impl GpuBackend for NullGpu {
         Ok(())
     }
 
+    /// Sem render: nem materializa o comando (zero alocação).
+    fn update_buffer_ref(
+        &mut self,
+        _buffer: GpuResource,
+        _offset: u64,
+        _data: &[u8],
+    ) -> EmuResult<()> {
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_texture_ref(
+        &mut self,
+        _texture: GpuResource,
+        _mip: u32,
+        _offset: (u32, u32),
+        _extent: Extent2D,
+        _data: &[u8],
+        _row_pitch: u32,
+        _layer: u32,
+        _offset_z: u32,
+        _extent_depth: u32,
+    ) -> EmuResult<()> {
+        Ok(())
+    }
+
     fn flush(&mut self) -> EmuResult<()> {
         Ok(())
     }

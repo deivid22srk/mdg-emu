@@ -2,7 +2,6 @@ package com.mdgemu.ui.components
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -15,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.core.net.toUri
 import com.mdgemu.R
 import com.mdgemu.data.UpdateInfo
 import com.mdgemu.ui.theme.spacing
@@ -54,7 +54,7 @@ fun UpdateDialog(update: UpdateInfo, onDismiss: () -> Unit) {
                 onClick = {
                     runCatching {
                         context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl)),
+                            Intent(Intent.ACTION_VIEW, update.downloadUrl.toUri()),
                         )
                     }
                     onDismiss()

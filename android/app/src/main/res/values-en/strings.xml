@@ -53,8 +53,6 @@
     <string name="library_scanning">Looking for games…</string>
     <string name="library_scanning_hint">Scanning the chosen folder in the background.</string>
     <string name="library_search_hint">Search games</string>
-    <string name="library_search_hint_long">Search by game name or .exe path.</string>
-    <string name="library_recent">Recently played</string>
     <string name="library_empty_title">Your library is empty</string>
     <string name="library_empty_body">Choose the folder containing the game .exe to get started.</string>
     <string name="library_empty_folder">No .exe found in %1$s.</string>
@@ -63,6 +61,8 @@
     <string name="library_error_title">Could not read the folder</string>
     <string name="library_error_body">The permission may have been revoked. Choose the folder again.</string>
     <string name="library_fab_add_folder">Add folder</string>
+    <string name="library_continue_playing">Continue playing</string>
+    <string name="library_all_games">All games</string>
     <string name="filter_all">All</string>
 
     <!-- Game installation -->
@@ -83,12 +83,14 @@
     <string name="install_phase_finishing">Finishing…</string>
     <string name="install_progress_bytes">%1$s of %2$s</string>
     <string name="install_progress_files">files</string>
+    <string name="install_progress_summary">%1$s · %2$d/%3$d %4$s</string>
     <string name="install_done">%1$s installed</string>
     <string name="install_failed_title">Installation failed</string>
 
     <!-- CUE/BIN to ISO conversion -->
     <string name="convert_title">Convert to ISO</string>
     <string name="convert_button">Convert to ISO</string>
+    <string name="convert_button_iso">Rebuild ISO (name and cover)</string>
     <string name="convert_source_detected">Detected: %1$s</string>
     <string name="convert_name_label">Game name</string>
     <string name="convert_name_hint">The name is stored inside the ISO and shows in the library.</string>
@@ -110,6 +112,8 @@
     <string name="convert_discard_confirm_title">Discard changes?</string>
     <string name="convert_discard_confirm_body">The chosen name and cover will be lost.</string>
     <string name="filter_favorites">Favorites</string>
+    <string name="state_favorite_on">Favorited</string>
+    <string name="state_favorite_off">Not favorited</string>
     <string name="sort_name">Name</string>
     <string name="sort_recent">Recent</string>
 
@@ -134,6 +138,16 @@
     <string name="drawer_open_menu">Open game menu</string>
     <string name="drawer_category_game">Game</string>
     <string name="drawer_restart_game">Restart</string>
+    <string name="drawer_save_state">Save state</string>
+    <string name="drawer_load_state">Load state</string>
+    <string name="drawer_save_pending">Saving state…</string>
+    <string name="drawer_load_pending">Loading state…</string>
+    <string name="drawer_save_done">State saved</string>
+    <string name="drawer_load_done">State loaded</string>
+    <string name="drawer_save_failed">Failed to save state</string>
+    <string name="drawer_load_failed">Failed to load state</string>
+    <string name="drawer_load_missing">No saved state yet</string>
+    <string name="drawer_save_refused">Could not queue (game not running?)</string>
     <string name="drawer_category_performance">Performance</string>
     <string name="drawer_category_controls">Controls</string>
     <string name="drawer_category_video">Video</string>
@@ -183,7 +197,6 @@
     <string name="control_element_type">Type</string>
     <string name="control_element_type_locked">The type cannot change after creation.</string>
     <string name="control_element_shape">Shape</string>
-    <string name="control_shape_circle">Circle</string>
     <string name="control_shape_round_rect">Rounded rectangle</string>
     <string name="control_element_scale">Scale</string>
     <string name="control_element_scale_value">Scale: %1$d%%</string>
@@ -213,6 +226,9 @@
 
     <string name="settings_title">Settings</string>
     <string name="settings_subtitle">Global app and core preferences</string>
+    <string name="settings_section_look">How the app looks</string>
+    <string name="settings_section_play">How the game runs</string>
+    <string name="settings_section_system">Maintenance and data</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_appearance_summary">Theme and dynamic color.</string>
     <string name="settings_theme">Theme</string>
@@ -298,6 +314,11 @@
     <string name="game_settings_reset_confirm_title">Reset this game\'s settings?</string>
     <string name="game_settings_reset_confirm_body">This game\'s settings go back to following the global ones. Global settings don\'t change.</string>
     <string name="game_settings_autosave">Saved automatically.</string>
+    <string name="game_settings_missing_body">No game selected. Go back to the library and pick a game to open its settings.</string>
+    <string name="pad_output_title">Gamepad output mode</string>
+    <string name="pad_output_gamepad">Gamepad (DirectInput)</string>
+    <string name="pad_output_keyboard_mouse">Keyboard/Mouse</string>
+    <string name="pad_output_summary">In Gamepad mode the game sees a real DirectInput device (6 axes, POV, 32 buttons) and NO keys are generated. Keyboard/Mouse is the legacy path for keyboard-only games (e.g. the Antz menu) — the gamepad becomes keys, as before.</string>
     <string name="game_settings_cmdline">Command line</string>
     <string name="game_settings_cmdline_summary">Arguments passed to the game at launch. E.g. Antz Extreme Racing needs -C2. Empty = none.</string>
     <string name="game_settings_cmdline_label">Arguments</string>
@@ -340,7 +361,6 @@
     <string name="physical_gamepad_unbound">Not bound</string>
     <string name="physical_gamepad_listening">Press a button on the controller…</string>
     <string name="physical_gamepad_listening_axis">Move an axis on the controller…</string>
-    <string name="physical_gamepad_cancel">Cancel</string>
     <string name="physical_gamepad_reset">Restore defaults</string>
     <string name="physical_gamepad_test">Input test</string>
     <string name="physical_gamepad_test_hint">Press a button or move an axis to see it here.</string>
@@ -396,6 +416,7 @@
     <string name="profiles_delete_title">Delete profile?</string>
     <string name="profiles_delete_body">Profile %1$s will be deleted. If it was the active one, the Default applies again.</string>
     <string name="profiles_import">Import</string>
+    <string name="profiles_export_default_name">profile</string>
     <string name="profiles_export">Export</string>
     <string name="profiles_imported">Profile imported.</string>
     <string name="profiles_import_error">Could not read that file as a profile.</string>
@@ -406,11 +427,12 @@
     <string name="profiles_mode_keyboard_as_gamepad">Keyboard→Pad</string>
 
     <string name="saves_title">Save states</string>
-    <string name="saves_unavailable_title">Not available in this core yet</string>
-    <string name="saves_unavailable_short">Unavailable</string>
-    <string name="saves_unavailable_body">The emu-state crate is a skeleton and Machine does not serialize yet. There is no save button that works today.</string>
-    <string name="saves_why_title">Why is there no button?</string>
-    <string name="saves_why_body">A button pretending to save would be worse than none. When the core exposes snapshots, this screen gets the state list and import/export actions.</string>
+    <string name="saves_empty_title">No save states yet</string>
+    <string name="saves_available_short">Slot 1</string>
+    <string name="saves_available_body">Save and load from the in-game menu (slot 1).</string>
+    <string name="saves_empty_body">In game, open the menu and tap Save state. Files show up here.</string>
+    <string name="saves_why_title">How does it work?</string>
+    <string name="saves_why_body">A state stores memory, CPU, clock, threads, open files, video and audio. Loading happens from the in-game menu, with the game open.</string>
 
     <string name="game_preparing">Preparing the game</string>
     <string name="game_preparing_body">Handing the surface to the native core and applying the configuration.</string>
@@ -426,11 +448,9 @@
     <string name="game_finished_body">The core returned. Go back to the library whenever you want.</string>
     <string name="game_native_missing_title">Native core missing</string>
     <string name="game_native_missing_body">This APK has no libemu.so. Build it with the android.yml workflow, which packages the Rust library.</string>
-    <string name="overlay_pause">Pause</string>
-    <string name="overlay_stats">Stats</string>
     <string name="overlay_fps_format">FPS %1$d</string>
+    <string name="overlay_fps_resolution_format">FPS %1$d · %2$dx%3$d</string>
     <string name="overlay_detail_format">inst %1$s · %2$s</string>
-    <string name="pause_quick_settings">Quick settings</string>
     <string name="stats_mode_jit">JIT</string>
     <string name="stats_mode_interp">Interp</string>
 
@@ -451,6 +471,7 @@
     <string name="about_abis">Device ABIs</string>
     <string name="about_device">%1$s %2$s</string>
     <string name="about_android">Android</string>
+    <string name="about_api_level">API %1$d</string>
     <string name="about_core_caps">What the core does today</string>
     <string name="about_core_caps_body">JIT/interpreter, internal resolution, instruction counter and loop limiting. The Android GPU and input backend is still in development.</string>
     <string name="about_limitations_body">Limitations: no Android video presentation, no save states, muted audio and guest input not forwarded yet. No fake option is shown as functional.</string>
@@ -505,4 +526,57 @@
     <string name="update_check">Check for updates</string>
     <string name="update_up_to_date">You are on the latest version.</string>
     <string name="update_check_failed">Could not check right now. Check your connection and try again.</string>
+
+    <!-- Controls editor v2 (Winlator-level mission; E-03..E-17) -->
+    <string name="action_remove">Remove</string>
+    <string name="control_editor_undo">Undo</string>
+    <string name="control_editor_redo">Redo</string>
+    <string name="control_editor_test_enter">Test</string>
+    <string name="control_editor_test_exit">Exit test mode</string>
+    <string name="control_editor_test_hint">Tap the elements to test their bindings.</string>
+    <string name="control_editor_test_hit">Triggered: %1$s (%2$s)</string>
+    <string name="control_editor_element_list">Element list</string>
+    <string name="control_editor_duplicate">Duplicate element</string>
+    <string name="control_editor_edit_details">Edit details…</string>
+    <string name="control_editor_selected_menu">Selected element</string>
+    <string name="control_editor_open_full">Open full editor</string>
+    <string name="control_type_range">Range button</string>
+    <string name="control_type_trackpad">Trackpad</string>
+    <string name="control_type_trigger">Trigger</string>
+    <string name="control_shape_circle">Circle</string>
+    <string name="control_shape_round">Rounded</string>
+    <string name="control_shape_square">Square</string>
+    <string name="control_shape_rect">Rectangle</string>
+    <string name="control_prop_x">X position</string>
+    <string name="control_prop_y">Y position</string>
+    <string name="control_prop_scale">Scale</string>
+    <string name="control_prop_opacity">Opacity</string>
+    <string name="control_prop_toggle">Toggle</string>
+    <string name="control_prop_hold">Hold for</string>
+    <string name="control_prop_eight_dir">8 directions (diagonals)</string>
+    <string name="control_prop_floating">Floating stick</string>
+    <string name="control_prop_digital">Digital output (keys)</string>
+    <string name="control_prop_deadzone">Deadzone</string>
+    <string name="control_prop_curve">Curve</string>
+    <string name="control_prop_tap_click">Tap = click</string>
+    <string name="control_prop_two_finger">2 fingers = right click</string>
+    <string name="control_prop_sensitivity">Sensitivity</string>
+    <string name="control_prop_bindings">Bindings</string>
+    <string name="control_binding_add">Add binding</string>
+    <string name="control_binding_combo_hint">Bindings fire together (combo). Up to 8 per element.</string>
+    <string name="control_binding_pick">Pick binding</string>
+    <string name="binding_cat_keyboard">Keyboard</string>
+    <string name="binding_cat_mouse">Mouse</string>
+    <string name="binding_cat_gamepad">Gamepad</string>
+    <string name="binding_cat_recent">Recent</string>
+    <string name="binding_search">Search…</string>
+    <string name="binding_capture">Capture from keyboard/controller</string>
+    <string name="binding_capture_on">Press a key or button…</string>
+    <string name="profiles_template_xbox">Template: Xbox-style gamepad</string>
+    <string name="profiles_template_fps">Template: FPS (keyboard + mouse)</string>
+    <string name="profiles_template_rts">Template: RTS (camera + groups)</string>
+    <string name="profiles_template_platformer">Template: 2D platformer</string>
+    <string name="profiles_template_dpad">Template: D-pad + 2 buttons only</string>
+    <string name="control_editor_mixed_profile">Mixed profile (gamepad + explicit keyboard/mouse)</string>
+    <string name="control_prop_right_axis">Right stick (axis 2)</string>
 </resources>

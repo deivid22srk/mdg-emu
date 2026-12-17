@@ -20,7 +20,7 @@ name: Android APK
 
 on:
   push:
-    branches: [master, main, redesign/material3-expressive]
+    branches: [master, main, redesign/material3-expressive, feat/directinput-real]
     paths:
       - "android/**"
       - "crates/**"

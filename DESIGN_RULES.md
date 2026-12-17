@@ -59,10 +59,24 @@ Exceções documentadas (não são valores arbitrários, têm comentário no loc
 - `widthIn(max = 156.dp)` em `ValueRow` (limite de leitura da coluna de
   valor, não espaçamento) e mínimos de célula do grid adaptativo da
   biblioteca (154/190dp) e geometria do carrossel (132/184/196dp).
-- Breakpoints de layout adaptativo (`maxWidth >= 600.dp / 840.dp`), folga
-  inferior do grid para o FAB (`bottom = 120.dp`), largura do indicador de
-  boot (160dp), logo do rail (56dp) e preview de capa na conversão (120dp) —
-  dimensões de layout/componente, não espaçamento.
+- Breakpoints de layout adaptativo (`maxWidth >= 600.dp / 840.dp`) e
+  `widthIn(max = 840.dp)` na largura de conteúdo (a regra vive na
+  primitiva `Modifier.mdgContentWidth()`/`MdgContentColumn`, em
+  `ui/layout/Layout.kt`; telas com layout próprio — ex.: pager do
+  onboarding — reusam a extensão), largura do indicador de boot
+  (160dp), logo do rail (56dp) e preview de capa na conversão (120dp) —
+  dimensões de layout/componente, não espaçamento. A folga inferior de
+  conteúdo (barra/FAB) é o token `sectionXl` aplicado por
+  `MdgContentColumn`/contentPadding — nunca um `bottom` literal de
+  grade (o `120.dp` que existia na biblioteca morreu na rodada 4).
+  Topo de conteúdo usa `lg` (não `sectionXl`, que é folga INFERIOR por
+  definição).
+- Pontos do indicador de páginas do onboarding (7/10dp) e altura dos
+  botões do onboarding (56dp — botão *large* da especificação do
+  Material 3).
+- `AppLogo` (96dp), larguras de componente em `DetailsScreen` (320dp e
+  220dp) e o cap da prévia do gamepad (`maxWidth / 9`, geometria calculada
+  — ver exceção do overlay).
 - Gradiente determinístico do `GameCover`: o matiz vem do `hashCode()` do
   nome do jogo (`Color.hsv`, saturação 0.42–0.55, valor 0.35–0.62) e serve
   como placeholder/fallback visual da capa quando não há imagem — não é
@@ -147,12 +161,11 @@ aplica os regexes de `config/detekt/detekt.yml` sobre `src/main/java` (fora
 contagem). O plugin detekt em si NÃO está ligado: a linha 1.23.x é compilada
 contra Gradle 8/AGP 8 e o projeto usa Gradle 9.8.2/AGP 9.5.3; a linha 2.0,
 que suporta Gradle 9, ainda é alpha — reavaliar quando sair estável (ver o
-cabeçalho do `detekt.yml`). O workflow de CI roda `lintDebug testDebugUnitTest`
-e não `check`: para a verificação valer no CI, o workflow precisa rodar
-`./gradlew detektDesign`. Nada disso foi verificado localmente com Gradle
-porque não há JDK/SDK nesta máquina — a task foi revisada por leitura e o
-inventário que gerou a baseline foi rodado por grep (ver
-`out/ui-reform-settings-REPORT.md`).
+cabeçalho do `detekt.yml`). O workflow de CI (`android.yml`) roda
+`lintDebug testDebugUnitTest detektDesign` desde a rodada 3 do redesign
+(2026-12), então a verificação vale no CI. A baseline é regenerada com
+`python3 android/tools/detekt-inventory.py baseline >
+config/detekt/detektDesign-baseline.txt` depois de corrigir violações.
 
 ## Anatomia de componentes
 

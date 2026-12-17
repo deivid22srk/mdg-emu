@@ -60,8 +60,6 @@
     <string name="library_scanning">Procurando jogos…</string>
     <string name="library_scanning_hint">Varrendo a pasta escolhida em segundo plano.</string>
     <string name="library_search_hint">Buscar jogos</string>
-    <string name="library_search_hint_long">Buscar por nome do jogo ou caminho do .exe.</string>
-    <string name="library_recent">Jogados recentemente</string>
     <string name="library_empty_title">Sua biblioteca está vazia</string>
     <string name="library_empty_body">Escolha a pasta que contém o .exe do jogo para começar.</string>
     <string name="library_empty_folder">Nenhum .exe encontrado em %1$s.</string>
@@ -70,6 +68,8 @@
     <string name="library_error_title">Não foi possível ler a pasta</string>
     <string name="library_error_body">A permissão pode ter sido revogada. Escolha a pasta outra vez.</string>
     <string name="library_fab_add_folder">Adicionar pasta</string>
+    <string name="library_continue_playing">Continuar jogando</string>
+    <string name="library_all_games">Todos os jogos</string>
     <string name="filter_all">Todos</string>
 
     <!-- Instalação de jogos -->
@@ -90,12 +90,14 @@
     <string name="install_phase_finishing">Finalizando…</string>
     <string name="install_progress_bytes">%1$s de %2$s</string>
     <string name="install_progress_files">arquivos</string>
+    <string name="install_progress_summary">%1$s · %2$d/%3$d %4$s</string>
     <string name="install_done">%1$s instalado</string>
     <string name="install_failed_title">A instalação falhou</string>
 
     <!-- Conversão CUE/BIN para ISO -->
     <string name="convert_title">Converter para ISO</string>
     <string name="convert_button">Converter para ISO</string>
+    <string name="convert_button_iso">Recriar ISO (nome e capa)</string>
     <string name="convert_source_detected">Detectado: %1$s</string>
     <string name="convert_name_label">Nome do jogo</string>
     <string name="convert_name_hint">O nome vai dentro do ISO e aparece na biblioteca.</string>
@@ -117,6 +119,8 @@
     <string name="convert_discard_confirm_title">Descartar as alterações?</string>
     <string name="convert_discard_confirm_body">O nome e a capa escolhidos serão perdidos.</string>
     <string name="filter_favorites">Favoritos</string>
+    <string name="state_favorite_on">Favoritado</string>
+    <string name="state_favorite_off">Não favoritado</string>
     <string name="sort_name">Nome</string>
     <string name="sort_recent">Recentes</string>
 
@@ -142,6 +146,16 @@
     <string name="drawer_open_menu">Abrir menu do jogo</string>
     <string name="drawer_category_game">Jogo</string>
     <string name="drawer_restart_game">Reiniciar</string>
+    <string name="drawer_save_state">Salvar estado</string>
+    <string name="drawer_load_state">Carregar estado</string>
+    <string name="drawer_save_pending">Salvando estado…</string>
+    <string name="drawer_load_pending">Carregando estado…</string>
+    <string name="drawer_save_done">Estado salvo</string>
+    <string name="drawer_load_done">Estado carregado</string>
+    <string name="drawer_save_failed">Falha ao salvar estado</string>
+    <string name="drawer_load_failed">Falha ao carregar estado</string>
+    <string name="drawer_load_missing">Nenhum estado salvo ainda</string>
+    <string name="drawer_save_refused">Não foi possível enfileirar (jogo parado?)</string>
     <string name="drawer_category_performance">Desempenho</string>
     <string name="drawer_category_controls">Controles</string>
     <string name="drawer_category_video">Vídeo</string>
@@ -192,7 +206,6 @@
     <string name="control_element_type">Tipo</string>
     <string name="control_element_type_locked">O tipo não muda depois de criado.</string>
     <string name="control_element_shape">Forma</string>
-    <string name="control_shape_circle">Círculo</string>
     <string name="control_shape_round_rect">Retângulo arredondado</string>
     <string name="control_element_scale">Escala</string>
     <string name="control_element_scale_value">Escala: %1$d%%</string>
@@ -223,6 +236,9 @@
     <!-- Configurações -->
     <string name="settings_title">Configurações</string>
     <string name="settings_subtitle">Ajustes globais do app e do núcleo</string>
+    <string name="settings_section_look">Como o app parece</string>
+    <string name="settings_section_play">Como o jogo roda</string>
+    <string name="settings_section_system">Manutenção e dados</string>
     <string name="settings_appearance">Aparência</string>
     <string name="settings_appearance_summary">Tema e cor dinâmica.</string>
     <string name="settings_theme">Tema</string>
@@ -309,6 +325,11 @@
     <string name="game_settings_reset_confirm_title">Redefinir os ajustes deste jogo?</string>
     <string name="game_settings_reset_confirm_body">Os ajustes deste jogo voltam a seguir o global. Os ajustes globais não mudam.</string>
     <string name="game_settings_autosave">Salvo automaticamente.</string>
+    <string name="game_settings_missing_body">Nenhum jogo selecionado. Volte para a biblioteca e escolha um jogo para abrir os ajustes dele.</string>
+    <string name="pad_output_title">Modo de saída do gamepad</string>
+    <string name="pad_output_gamepad">Gamepad (DirectInput)</string>
+    <string name="pad_output_keyboard_mouse">Teclado/Mouse</string>
+    <string name="pad_output_summary">No modo Gamepad o jogo enxerga um dispositivo DirectInput de verdade (6 eixos, POV e 32 botões) e NENHUMA tecla é gerada. O modo Teclado/Mouse é o caminho antigo, para jogos que só respondem a teclado (ex.: menu do Antz) — o gamepad vira teclas, como antes.</string>
     <string name="game_settings_cmdline">Linha de comando</string>
     <string name="game_settings_cmdline_summary">Argumentos passados ao jogo na largada. Ex.: Antz Extreme Racing precisa de -C2. Vazio = nenhum.</string>
     <string name="game_settings_cmdline_label">Argumentos</string>
@@ -353,7 +374,6 @@
     <string name="physical_gamepad_unbound">Não vinculado</string>
     <string name="physical_gamepad_listening">Aperte um botão do controle…</string>
     <string name="physical_gamepad_listening_axis">Mova um eixo do controle…</string>
-    <string name="physical_gamepad_cancel">Cancelar</string>
     <string name="physical_gamepad_reset">Restaurar padrão</string>
     <string name="physical_gamepad_test">Teste de entrada</string>
     <string name="physical_gamepad_test_hint">Aperte um botão ou mova um eixo para ver aqui.</string>
@@ -409,6 +429,7 @@
     <string name="profiles_delete_title">Apagar perfil?</string>
     <string name="profiles_delete_body">O perfil %1$s será apagado. Se ele era o ativo, o Padrão volta a valer.</string>
     <string name="profiles_import">Importar</string>
+    <string name="profiles_export_default_name">perfil</string>
     <string name="profiles_export">Exportar</string>
     <string name="profiles_imported">Perfil importado.</string>
     <string name="profiles_import_error">Não consegui ler esse arquivo como perfil.</string>
@@ -420,11 +441,12 @@
 
     <!-- Estados salvos -->
     <string name="saves_title">Estados salvos</string>
-    <string name="saves_unavailable_title">Ainda não disponível neste núcleo</string>
-    <string name="saves_unavailable_short">Indisponível</string>
-    <string name="saves_unavailable_body">O crate emu-state é um esqueleto e o Machine ainda não serializa. Não existe botão de salvar que funcione hoje.</string>
-    <string name="saves_why_title">Por que não tem um botão?</string>
-    <string name="saves_why_body">Um botão que finge salvar seria pior do que a ausência. Quando o núcleo expuser snapshots, esta tela ganha a lista de estados e as ações de importar/exportar.</string>
+    <string name="saves_empty_title">Nenhum estado salvo ainda</string>
+    <string name="saves_available_short">Slot 1</string>
+    <string name="saves_available_body">Salvar e carregar pelo menu do jogo (slot 1).</string>
+    <string name="saves_empty_body">Durante o jogo, abra o menu e toque em Salvar estado. Os arquivos aparecem aqui.</string>
+    <string name="saves_why_title">Como funciona?</string>
+    <string name="saves_why_body">O estado guarda memória, CPU, relógio, threads, arquivos abertos, vídeo e áudio. Carregar é pelo menu do jogo, com o jogo aberto.</string>
 
     <!-- Jogo / overlay -->
     <string name="game_preparing">Preparando o jogo</string>
@@ -441,11 +463,9 @@
     <string name="game_finished_body">O núcleo retornou. Volte para a biblioteca quando quiser.</string>
     <string name="game_native_missing_title">Núcleo nativo ausente</string>
     <string name="game_native_missing_body">Este APK não tem libemu.so. Compile pelo workflow android.yml, que empacota a biblioteca Rust.</string>
-    <string name="overlay_pause">Pausar</string>
-    <string name="overlay_stats">Estatísticas</string>
     <string name="overlay_fps_format">FPS %1$d</string>
+    <string name="overlay_fps_resolution_format">FPS %1$d · %2$dx%3$d</string>
     <string name="overlay_detail_format">inst %1$s · %2$s</string>
-    <string name="pause_quick_settings">Ajustes rápidos</string>
     <string name="stats_mode_jit">JIT</string>
     <string name="stats_mode_interp">Interp</string>
 
@@ -468,6 +488,7 @@
     <string name="about_abis">ABIs do aparelho</string>
     <string name="about_device">%1$s %2$s</string>
     <string name="about_android">Android</string>
+    <string name="about_api_level">API %1$d</string>
     <string name="about_core_caps">O que o núcleo faz hoje</string>
     <string name="about_core_caps_body">JIT/interpretador, resolução interna, contador de instruções e limitação do laço. O backend Android de GPU e input ainda está em desenvolvimento.</string>
     <string name="about_limitations_body">Limitações: sem apresentação de vídeo Android, sem save states, áudio mudo e entrada do guest ainda não encaminhada. Nenhuma opção falsa é mostrada como funcional.</string>
@@ -523,4 +544,57 @@
     <string name="update_check">Verificar atualizações</string>
     <string name="update_up_to_date">Você já está na versão mais recente.</string>
     <string name="update_check_failed">Não foi possível verificar agora. Confira a conexão e tente de novo.</string>
+
+    <!-- Editor de controles v2 (missão Winlator; E-03..E-17) -->
+    <string name="action_remove">Remover</string>
+    <string name="control_editor_undo">Desfazer</string>
+    <string name="control_editor_redo">Refazer</string>
+    <string name="control_editor_test_enter">Testar</string>
+    <string name="control_editor_test_exit">Sair do modo Testar</string>
+    <string name="control_editor_test_hint">Toque nos elementos para testar as ligações.</string>
+    <string name="control_editor_test_hit">Acionado: %1$s (%2$s)</string>
+    <string name="control_editor_element_list">Lista de elementos</string>
+    <string name="control_editor_duplicate">Duplicar elemento</string>
+    <string name="control_editor_edit_details">Editar detalhes…</string>
+    <string name="control_editor_selected_menu">Elemento selecionado</string>
+    <string name="control_editor_open_full">Abrir editor completo</string>
+    <string name="control_type_range">Botão de faixa</string>
+    <string name="control_type_trackpad">Trackpad</string>
+    <string name="control_type_trigger">Gatilho</string>
+    <string name="control_shape_circle">Círculo</string>
+    <string name="control_shape_round">Arredondado</string>
+    <string name="control_shape_square">Quadrado</string>
+    <string name="control_shape_rect">Retângulo</string>
+    <string name="control_prop_x">Posição X</string>
+    <string name="control_prop_y">Posição Y</string>
+    <string name="control_prop_scale">Escala</string>
+    <string name="control_prop_opacity">Opacidade</string>
+    <string name="control_prop_toggle">Alternar (toggle)</string>
+    <string name="control_prop_hold">Segurar por</string>
+    <string name="control_prop_eight_dir">8 direções (diagonais)</string>
+    <string name="control_prop_floating">Analógico flutuante</string>
+    <string name="control_prop_digital">Saída digital (teclas)</string>
+    <string name="control_prop_deadzone">Zona morta</string>
+    <string name="control_prop_curve">Curva</string>
+    <string name="control_prop_tap_click">Toque = clique</string>
+    <string name="control_prop_two_finger">2 dedos = clique direito</string>
+    <string name="control_prop_sensitivity">Sensibilidade</string>
+    <string name="control_prop_bindings">Ligações</string>
+    <string name="control_binding_add">Adicionar ligação</string>
+    <string name="control_binding_combo_hint">Ligações disparam juntas (combo). Máximo de 8 por elemento.</string>
+    <string name="control_binding_pick">Escolher ligação</string>
+    <string name="binding_cat_keyboard">Teclado</string>
+    <string name="binding_cat_mouse">Mouse</string>
+    <string name="binding_cat_gamepad">Gamepad</string>
+    <string name="binding_cat_recent">Recentes</string>
+    <string name="binding_search">Buscar…</string>
+    <string name="binding_capture">Capturar do teclado/controle</string>
+    <string name="binding_capture_on">Aperte uma tecla ou botão…</string>
+    <string name="profiles_template_xbox">Modelo: Gamepad estilo Xbox</string>
+    <string name="profiles_template_fps">Modelo: FPS (teclado + mouse)</string>
+    <string name="profiles_template_rts">Modelo: RTS (câmera + grupos)</string>
+    <string name="profiles_template_platformer">Modelo: Plataforma 2D</string>
+    <string name="profiles_template_dpad">Modelo: Só D-pad + 2 botões</string>
+    <string name="control_editor_mixed_profile">Perfil misto (gamepad + teclado/mouse explícitos)</string>
+    <string name="control_prop_right_axis">Stick direito (eixo 2)</string>
 </resources>

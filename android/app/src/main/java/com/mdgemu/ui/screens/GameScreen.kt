@@ -64,11 +64,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
+import com.mdgemu.NativeBridge
 import com.mdgemu.EmuInput
 import com.mdgemu.GameRuntimeState
 import com.mdgemu.GameErrorKind
 import com.mdgemu.R
 import com.mdgemu.data.ControlMode
+import com.mdgemu.data.PadOutputMode
 import com.mdgemu.data.Dik
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.StickKeyMap
@@ -78,6 +80,9 @@ import com.mdgemu.ui.components.KeyboardAsGamepadMapper
 import com.mdgemu.ui.components.KeyboardAsGamepadOverlay
 import com.mdgemu.ui.components.TouchMouseOverlay
 import com.mdgemu.ui.components.VirtualKeyboardOverlay
+import com.mdgemu.ui.controls.ControlElementsLayer
+import com.mdgemu.ui.controls.ControlsEngine
+import com.mdgemu.ui.controls.EngineListener
 import com.mdgemu.ui.theme.spacing
 import com.mdgemu.ui.theme.warning
 import kotlinx.coroutines.delay
@@ -143,6 +148,20 @@ fun GameScreen(
     }
     LaunchedEffect(effective.leftStickKeys) {
         stickMapper.setMap(effective.leftStickKeys)
+    }
+    // DirectInput real (A7/A8/A11): o modo de saída alimenta o núcleo; no
+    // modo GAMEPAD (padrão) a ponte analógico→teclas fica DESLIGADA — o
+    // stick só existe no dispositivo DirectInput, nenhum teclado é gerado.
+    // A presença segue o toggle do Virtual Gamepad (hot-plug A8).
+    LaunchedEffect(effective.padOutputMode, effective.leftStickKeys) {
+        NativeBridge.nativeSetPadOutputMode(effective.padOutputMode.wire)
+        stickMapper.setMap(
+            if (effective.padOutputMode == PadOutputMode.KEYBOARD_MOUSE) {
+                effective.leftStickKeys
+            } else {
+                StickKeyMap.OFF
+            },
+        )
     }
     LaunchedEffect(state) {
         if (state !is GameRuntimeState.Running) stickMapper.releaseAll()
@@ -349,7 +368,59 @@ fun GameScreen(
             if (settings.touchControlsEnabled &&
                 (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
             ) {
-                if (effective.controlMode == ControlMode.KEYBOARD) {
+                // Renderer único (E-01, ADR D4): o MESMO composable do
+                // editor desenha QUALQUER perfil com elementos visíveis
+                // (padrões incluídos — C1-01 da rodada 1 do Crítico).
+                // C1-01 (rodada 1 do Crítico): TODOS os perfis com
+                // elementos visíveis — inclusive os padrão — passam a
+                // usar o renderer único; editar o perfil padrão agora
+                // afeta o jogo de verdade. Sem elementos visíveis,
+                // cai no overlay legado.
+                val profileElements = run {
+                    val p = effective.controlProfile
+                    if (p.elements.any { it.visible }) p.elements else null
+                }
+                if (profileElements != null) {
+                    val engineListener = remember(viewModel) {
+                        object : EngineListener {
+                            override fun onPadButton(code: Int, pressed: Boolean) =
+                                viewModel.sendTouchInput(code, pressed)
+
+                            override fun onPadAxis(stick: Int, x: Float, y: Float) =
+                                viewModel.sendTouchAxis(stick, x, y)
+
+                            override fun onKey(dik: Int, pressed: Boolean) =
+                                viewModel.sendKey(dik, pressed)
+
+                            override fun onMouseButton(code: Int, pressed: Boolean) =
+                                viewModel.sendTouchMouseButton(code, pressed)
+
+                            override fun onMouseMove(dx: Int, dy: Int) =
+                                viewModel.sendTouchMouseMove(dx, dy)
+
+                            override fun onMouseWheel(notches: Int) =
+                                viewModel.sendTouchMouseWheel(notches)
+                        }
+                    }
+                    val engine = remember(profileElements) {
+                        ControlsEngine(profileElements, engineListener)
+                    }
+                    DisposableEffect(engine) { onDispose { engine.releaseAll() } }
+                    // Holds agendados (holdMs > 0): tick leve a cada 50 ms.
+                    LaunchedEffect(engine) {
+                        while (true) {
+                            kotlinx.coroutines.delay(50)
+                            engine.tick()
+                        }
+                    }
+                    ControlElementsLayer(
+                        elements = profileElements,
+                        engine = engine,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.displayCutout),
+                    )
+                } else if (effective.controlMode == ControlMode.KEYBOARD) {
                     // Teclado virtual fica: o gamepad físico não digita.
                     VirtualKeyboardOverlay(
                         layout = effective.keyboardLayout,
@@ -536,7 +607,9 @@ private fun StatsPill(
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.large,
-        color = Color.Black.copy(alpha = 0.55f),
+        // Achado V-06 do crítico (rodada 5): a 55% o chip sumia no fundo
+        // preto do jogo; a 75% fica legível sem dominar a cena.
+        color = Color.Black.copy(alpha = 0.75f),
         contentColor = Color.White,
     ) {
         Column(Modifier.padding(horizontal = MaterialTheme.spacing.md, vertical = MaterialTheme.spacing.sm)) {
@@ -556,7 +629,7 @@ private fun StatsPill(
                     },
                 ),
                 style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.8f),
+                color = Color.White.copy(alpha = 0.92f),
             )
             if (state is GameRuntimeState.Paused) {
                 Text(
@@ -640,7 +713,7 @@ private fun GameErrorOverlay(
             contentColor = MaterialTheme.colorScheme.onErrorContainer,
         ) {
             Column(Modifier.padding(MaterialTheme.spacing.xxl), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Filled.Error, contentDescription = null, modifier = Modifier.size(40.dp))
+                Icon(Icons.Filled.Error, contentDescription = null, modifier = Modifier.size(48.dp)) // Ícone de estado de erro (48dp — dimensão de componente, não espaçamento).
                 Spacer(Modifier.height(MaterialTheme.spacing.md))
                 Text(text = title, style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(MaterialTheme.spacing.sm))

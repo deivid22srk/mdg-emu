@@ -1,0 +1,136 @@
+key	1	27	1	0	ESC
+key	2	49	2	0	1
+key	3	50	3	0	2
+key	4	51	4	0	3
+key	5	52	5	0	4
+key	6	53	6	0	5
+key	7	54	7	0	6
+key	8	55	8	0	7
+key	9	56	9	0	8
+key	10	57	10	0	9
+key	11	48	11	0	0
+key	12	189	12	0	-
+key	13	187	13	0	=
+key	14	8	14	0	BACKSPACE
+key	15	9	15	0	TAB
+key	16	81	16	0	Q
+key	17	87	17	0	W
+key	18	69	18	0	E
+key	19	82	19	0	R
+key	20	84	20	0	T
+key	21	89	21	0	Y
+key	22	85	22	0	U
+key	23	73	23	0	I
+key	24	79	24	0	O
+key	25	80	25	0	P
+key	26	219	26	0	[
+key	27	221	27	0	]
+key	28	13	28	0	ENTER
+key	29	162	29	0	LCTRL
+key	30	65	30	0	A
+key	31	83	31	0	S
+key	32	68	32	0	D
+key	33	70	33	0	F
+key	34	71	34	0	G
+key	35	72	35	0	H
+key	36	74	36	0	J
+key	37	75	37	0	K
+key	38	76	38	0	L
+key	39	186	39	0	;
+key	40	222	40	0	'
+key	41	192	41	0	`
+key	42	160	42	0	LSHIFT
+key	43	220	43	0	\
+key	44	90	44	0	Z
+key	45	88	45	0	X
+key	46	67	46	0	C
+key	47	86	47	0	V
+key	48	66	48	0	B
+key	49	78	49	0	N
+key	50	77	50	0	M
+key	51	188	51	0	,
+key	52	190	52	0	.
+key	53	191	53	0	/
+key	54	161	54	0	RSHIFT
+key	55	106	55	0	NUM*
+key	56	164	56	0	LALT
+key	57	32	57	0	SPACE
+key	58	20	58	0	CAPSLOCK
+key	59	112	59	0	F1
+key	60	113	60	0	F2
+key	61	114	61	0	F3
+key	62	115	62	0	F4
+key	63	116	63	0	F5
+key	64	117	64	0	F6
+key	65	118	65	0	F7
+key	66	119	66	0	F8
+key	67	120	67	0	F9
+key	68	121	68	0	F10
+key	69	144	69	0	NUMLOCK
+key	70	145	70	0	SCROLL
+key	71	103	71	0	NUM7
+key	72	38	72	0	NUM8
+key	73	105	73	0	NUM9
+key	74	109	74	0	NUM-
+key	75	37	75	0	NUM4
+key	76	101	76	0	NUM5
+key	77	39	77	0	NUM6
+key	78	107	78	0	NUM+
+key	79	97	79	0	NUM1
+key	80	40	80	0	NUM2
+key	81	99	81	0	NUM3
+key	82	96	82	0	NUM0
+key	83	110	83	0	NUM.
+key	86	226	86	0	OEM_102
+key	87	122	87	0	F11
+key	88	123	88	0	F12
+key	156	13	28	1	NUMENTER
+key	157	163	29	1	RCTRL
+key	174	174	174	0	VOL-
+key	176	175	176	0	VOL+
+key	179	188	179	0	NUM,
+key	181	111	53	1	NUM/
+key	183	44	55	1	PRTSCN
+key	184	165	56	1	RALT
+key	197	19	197	0	PAUSE
+key	199	36	71	1	HOME
+key	200	38	72	1	UP
+key	201	33	73	1	PGUP
+key	203	37	75	1	LEFT
+key	205	39	77	1	RIGHT
+key	207	35	79	1	END
+key	208	40	80	1	DOWN
+key	209	34	81	1	PGDN
+key	210	45	82	1	INSERT
+key	211	46	83	1	DELETE
+key	219	91	219	1	LWIN
+key	220	92	220	1	RWIN
+key	221	93	221	1	APPS
+mouse	0				MOUSE_L	button
+mouse	1				MOUSE_R	button
+mouse	2				MOUSE_M	button
+mouse	3				MOUSE_X1	button
+mouse	4				MOUSE_X2	button
+mouse	5				WHEEL_UP	wheel
+mouse	6				WHEEL_DOWN	wheel
+mouse	7				MOVE_UP	move
+mouse	8				MOVE_DOWN	move
+mouse	9				MOVE_LEFT	move
+mouse	10				MOVE_RIGHT	move
+pad	1				DPAD_UP	axis
+pad	2				DPAD_DOWN	axis
+pad	3				DPAD_LEFT	axis
+pad	4				DPAD_RIGHT	axis
+pad	5				A	button
+pad	6				B	button
+pad	7				X	button
+pad	8				Y	button
+pad	9				START	button
+pad	10				BACK	button
+pad	17				GUIDE	button
+pad	11				LB	button
+pad	12				RB	button
+pad	15				LT	button
+pad	16				RT	button
+pad	13				L3	button
+pad	14				R3	button

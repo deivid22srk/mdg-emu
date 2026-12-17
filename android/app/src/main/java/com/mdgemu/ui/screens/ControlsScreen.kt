@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,18 +16,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -38,6 +36,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import com.mdgemu.ui.layout.MdgContentColumn
+import com.mdgemu.ui.layout.MdgScreenScaffold
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.tooling.preview.Preview
@@ -45,7 +45,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mdgemu.AppViewModel
 import com.mdgemu.R
 import com.mdgemu.data.AppSettings
+import com.mdgemu.data.PadOutputMode
 import com.mdgemu.ui.components.GamepadOverlay
+import com.mdgemu.ui.components.OptionPillRow
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SwitchRow
 import com.mdgemu.ui.components.ValueRow
@@ -69,29 +71,21 @@ fun ControlsScreen(
     val gameKey = viewModel.selectedGame?.key
     val effective = remember(settings, gameKey) { settings.effectiveFor(gameKey) }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        stringResource(R.string.controls_title),
-                        modifier = Modifier.semantics { heading() },
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
-                    }
-                },
-            )
-        },
+    // Rodada 7 (C3-06 do crítico): esqueleto migrado para a receita —
+    // MdgScreenScaffold com barra PINNED (a seta de voltar nunca sai da
+    // tela ao rolar), em vez de Scaffold/TopAppBar próprios.
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
+
+    MdgScreenScaffold(
+        title = stringResource(R.string.controls_title),
+        onBack = onBack,
+        scrollBehavior = scrollBehavior,
     ) { inner ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(inner)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 840.dp
             if (wide) {
                 Row(
-                    modifier = Modifier.fillMaxSize().padding(MaterialTheme.spacing.xl),
+                    modifier = Modifier.fillMaxSize().padding(inner).padding(MaterialTheme.spacing.xl),
                     horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xxl),
                 ) {
                     Column(Modifier.weight(1.1f)) {
@@ -107,21 +101,18 @@ fun ControlsScreen(
                     }
                 }
             } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(MaterialTheme.spacing.xl),
+                MdgContentColumn(
+                    inner = inner,
+                    scrollBehavior = scrollBehavior,
+                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
                 ) {
                     ControlsPreview(effective)
-                    Spacer(Modifier.height(MaterialTheme.spacing.xl))
                     ControlsSettings(
                         settings,
                         viewModel,
                         onOpenControlProfiles,
                         onOpenPhysicalGamepad,
                     )
-                    Spacer(Modifier.height(MaterialTheme.spacing.sectionLg))
                 }
             }
         }
@@ -215,10 +206,34 @@ private fun ControlsSettings(
                 onCheckedChange = viewModel::setAnalogSticksEnabled,
             )
         }
+        // DirectInput real (A11): modo de saída do gamepad virtual —
+        // Gamepad (DirectInput, padrão, zero teclado) ou Teclado/Mouse
+        // (legado explícito, para jogos dirigidos a teclado).
+        SectionCard(title = stringResource(R.string.pad_output_title)) {
+            OptionPillRow(
+                options = listOf(
+                    stringResource(R.string.pad_output_gamepad),
+                    stringResource(R.string.pad_output_keyboard_mouse),
+                ),
+                selectedIndex = if (settings.padOutputMode == PadOutputMode.KEYBOARD_MOUSE) 1 else 0,
+                onSelected = { index ->
+                    viewModel.setPadOutputMode(
+                        if (index == 1) PadOutputMode.KEYBOARD_MOUSE else PadOutputMode.GAMEPAD,
+                    )
+                },
+            )
+            Text(
+                text = stringResource(R.string.pad_output_summary),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(MaterialTheme.spacing.lg),
+            )
+        }
         SectionCard(title = stringResource(R.string.drawer_control_touch_mouse)) {
             Text(
                 text = stringResource(R.string.touch_mouse_section_summary),
-                style = MaterialTheme.typography.bodySmall,
+                // C3-05 (rodada 7): texto de apoio longo em bodyMedium.
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(MaterialTheme.spacing.lg),
             )
@@ -278,7 +293,8 @@ private fun ControlsSettings(
                 Spacer(Modifier.width(MaterialTheme.spacing.lg))
                 Text(
                     text = stringResource(R.string.controls_input_limitation),
-                    style = MaterialTheme.typography.bodySmall,
+                    // C3-05 (rodada 7): texto longo de limitação em bodyMedium.
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
         }

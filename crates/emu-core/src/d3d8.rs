@@ -1694,13 +1694,49 @@ fn submit_texture_upload_region(
     // Compacta linhas × fatias: o backend recebe `extent_depth` fatias
     // de `rh` linhas com `row_pitch = rw * bpp`.
     let row_bytes = (rw as usize).saturating_mul(bpp as usize);
-    let mut buf = vec![
-        0u8;
-        row_bytes
+    let total = row_bytes
             .saturating_mul(rh as usize)
-            .saturating_mul(rd as usize)
-    ];
+        .saturating_mul(rd as usize);
     let slice_pitch = src_pitch.saturating_mul(mh);
+    // Zero-copy (Fase 4, ACHADO-051): região já contígua na memória do
+    // guest (linha cheia, sem padding, fatias coladas) vai direto como
+    // fatia emprestada — sem alocar nem copiar p/ um Vec intermediário.
+    let contiguous = x0 == 0
+        && y0 == 0
+        && src_pitch as usize == row_bytes
+        && rh == mh
+        && (rd <= 1 || slice_pitch as usize == row_bytes * rh as usize);
+    if contiguous {
+        let src = src_bits.wrapping_add(z0.saturating_mul(slice_pitch));
+        if let Ok(data) = m.mem.slice(src, total) {
+            if let Some(gpu) = m.gpu.as_mut() {
+                let _ = gpu.update_texture_ref(
+                    GpuResource(gpu_id),
+                    level,
+                    (x0, y0),
+                    Extent2D {
+                        width: rw,
+                        height: rh,
+                    },
+                    data,
+                    rw.saturating_mul(bpp),
+                    layer,
+                    z0,
+                    rd,
+                );
+                m.counters.tex_uploads += 1;
+                m.counters.upload_zero_copy += 1;
+                m.counters.upload_zero_copy_bytes += total as u64;
+            }
+            return;
+        }
+        // Fatia inválida: cai p/ o caminho com cópia (que falha igual).
+    }
+    // Não contígua: compacta no scratch reutilizável da Machine (sem
+    // alocação por upload depois do primeiro; capacidade capada).
+    let mut buf = std::mem::take(&mut m.upload_scratch);
+    buf.clear();
+    buf.resize(total, 0);
     for z in 0..rd as usize {
         for row in 0..rh as usize {
             let src = src_bits
@@ -1709,26 +1745,31 @@ fn submit_texture_upload_region(
                 .wrapping_add(x0.saturating_mul(bpp));
             let dst = (z * rh as usize + row) * row_bytes;
             if m.mem.read(src, &mut buf[dst..dst + row_bytes]).is_err() {
+                m.upload_scratch = buf;
                 return;
             }
         }
     }
     if let Some(gpu) = m.gpu.as_mut() {
-        let _ = gpu.submit(GpuCommand::UpdateTexture {
-            texture: GpuResource(gpu_id),
-            mip: level,
-            offset: (x0, y0),
-            extent: Extent2D {
+        let _ = gpu.update_texture_ref(
+            GpuResource(gpu_id),
+            level,
+            (x0, y0),
+            Extent2D {
                 width: rw,
                 height: rh,
             },
-            data: buf,
-            row_pitch: rw.saturating_mul(bpp),
+            &buf,
+            rw.saturating_mul(bpp),
             layer,
-            offset_z: z0,
-            extent_depth: rd,
-        });
+            z0,
+            rd,
+        );
         m.counters.tex_uploads += 1;
+    }
+    // Devolve o scratch, mas não retém capacidade gigante p/ sempre.
+    if buf.capacity() <= 16 * 1024 * 1024 {
+        m.upload_scratch = buf;
     }
 }
 
@@ -2253,6 +2294,101 @@ fn ensure_texture_surface_bits(m: &mut Machine, surf: Address) {
 /// Devolve `(valor_em_eax, número_de_argumentos_explícitos)`, **sem contar o
 /// `this`**. É a contagem que o `call_com` usa para limpar a pilha (a ABI real
 /// do D3D8 empilha o `this` como primeiro argumento).
+/// Trace de diagnóstico das chamadas DirectInput do jogo (rodada 3 —
+/// Madagascar): anel limitado de linhas legíveis. O lado Android drena
+/// com `di_trace_drain()` no `nativeFrameTick`/`nativeStats` e imprime
+/// no logcat (tag `emu-di`) — sem isso, o logcat do aparelho não tem
+/// UMA linha do emulador e o teste do usuário não produz evidência.
+/// `GetDeviceState`/`GetDeviceData` são polados por frame: só os 8
+/// primeiros e depois 1 a cada 128 (com o total acumulado) para o anel
+/// não afogar de polls.
+static DI_TRACE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::VecDeque<String>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Default::default()));
+static DI_GDS_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DI_GDD_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Empurra uma linha no anel (cap 96; o mais antigo sai).
+pub fn di_trace_push(line: String) {
+    let mut q = DI_TRACE.lock().unwrap();
+    if q.len() >= 96 {
+        q.pop_front();
+    }
+    q.push_back(line);
+}
+
+/// Drena o anel (as linhas saem — cada chamada entrega uma vez só).
+pub fn di_trace_drain() -> Vec<String> {
+    let mut q = DI_TRACE.lock().unwrap();
+    q.drain(..).collect()
+}
+
+/// Nome dos métodos de `IDirectInputDevice8` conforme o índice do
+/// dispatch deste HLE (a vtable aqui não é a ordem canônica do
+/// `dinput.h` — é a ordem que o `idirect_input_device8` implementa).
+fn di_dev_method(index: usize) -> &'static str {
+    match index {
+        3 => "GetCapabilities",
+        4 => "EnumObjects",
+        5 => "GetProperty",
+        6 => "SetProperty",
+        7 => "Acquire",
+        8 => "Unacquire",
+        9 => "GetDeviceState",
+        10 => "GetDeviceData",
+        11 => "SetDataFormat",
+        12 => "SetEventNotification",
+        13 => "SetCooperativeLevel",
+        14 => "GetObjectInfo",
+        15 => "GetDeviceInfo",
+        _ => "idx?",
+    }
+}
+
+/// Linha de trace para uma chamada dinput que acabou de retornar.
+fn di_trace_call(iface: &str, index: usize, this: Address, args: &[u32; 8], ret: u32) {
+    use std::sync::atomic::Ordering;
+    let name = if iface == "DI8" {
+        if index == 3 {
+            "CreateDevice"
+        } else {
+            return; // CreateDevice é o que interessa do DI8 (o resto é init de runtime)
+        }
+    } else {
+        di_dev_method(index)
+    };
+    // Throttle dos polados por frame: primeiros 8 + 1 a cada 128.
+    let n;
+    if index == 9 {
+        n = DI_GDS_N.fetch_add(1, Ordering::Relaxed) + 1;
+        if n > 8 && n % 128 != 1 {
+            return;
+        }
+    } else if index == 10 {
+        n = DI_GDD_N.fetch_add(1, Ordering::Relaxed) + 1;
+        if n > 8 && n % 128 != 1 {
+            return;
+        }
+    } else {
+        n = 0;
+    }
+    let total = if n > 0 {
+        format!(" (n={})", n)
+    } else {
+        String::new()
+    };
+    let extra = match index {
+        9 | 11 => format!(" a0={}", args[0]), // tamanho / ponteiro do formato
+        13 => format!(" hwnd=0x{:x} flags=0x{:x}", args[0], args[1]),
+        7 | 8 | 12 => format!(" h=0x{:x}", args[0]),
+        _ => String::new(),
+    };
+    di_trace_push(format!(
+        "{} dev0x{:x} {}{} ret=0x{:x}{}",
+        iface, this, name, extra, ret, total
+    ));
+}
+
 pub fn dispatch(
     m: &mut Machine,
     kind: &str,
@@ -2345,8 +2481,16 @@ pub fn dispatch(
         | "IVideoWindow" | "IBasicVideo" | "IBasicAudio" | "IMediaSeeking" => {
             crate::directshow::dispatch(m, kind, index, this, args)
         }
-        "IDirectInput8" | "IDirectInput" => idirect_input8(m, index, this, args),
-        "IDirectInputDevice8" => idirect_input_device8(m, index, this, args),
+        "IDirectInput8" | "IDirectInput" => {
+            let (ret, n) = idirect_input8(m, index, this, args)?;
+            di_trace_call("DI8", index, this, args, ret);
+            Ok((ret, n))
+        }
+        "IDirectInputDevice8" => {
+            let (ret, n) = idirect_input_device8(m, index, this, args)?;
+            di_trace_call("DEV", index, this, args, ret);
+            Ok((ret, n))
+        }
         "ID3DXBuffer" => d3dx_buffer(m, index, this, args),
         _ => Ok((0, 0)),
     }
@@ -2474,16 +2618,23 @@ fn did_instance(
     product_name: &str,
 ) -> [u8; 580] {
     let mut buf = [0u8; 580];
+    // Layout REAL do `DIDEVICEINSTANCEA` (`dinput.h`, 32 bits): dwSize(0),
+    // guidInstance(4), dwDevType(20), tszInstanceName[260](24), guidProduct
+    // (284), tszProductName[260](300), guidFFDriver(560), wUsagePage(576),
+    // wUsage(578) = 580. Antes o dwDevType ficava em +36 com o guidProduct
+    // em +20 (layout invertido) — o Madagascar lia só o guidInstance (+4,
+    // que já estava certo) e funcionava por sorte; o dinput_probe (A1) e
+    // qualquer jogo que leia dwDevType/nome quebrariam.
     buf[0..4].copy_from_slice(&DIDEVICEINSTANCE_SIZE.to_le_bytes());
-    buf[4..20].copy_from_slice(&guid);
-    buf[20..36].copy_from_slice(&guid); // guidProduct = guidInstance
-    buf[36..40].copy_from_slice(&dev_type.to_le_bytes());
+    buf[4..20].copy_from_slice(&guid); // guidInstance
+    buf[20..24].copy_from_slice(&dev_type.to_le_bytes()); // dwDevType
     let inst = instance_name.as_bytes();
     let n = inst.len().min(259);
-    buf[40..40 + n].copy_from_slice(&inst[..n]);
+    buf[24..24 + n].copy_from_slice(&inst[..n]); // tszInstanceName[260]
+    buf[284..300].copy_from_slice(&guid); // guidProduct = guidInstance
     let prod = product_name.as_bytes();
     let n = prod.len().min(259);
-    buf[300..300 + n].copy_from_slice(&prod[..n]);
+    buf[300..300 + n].copy_from_slice(&prod[..n]); // tszProductName[260]
     // guidFFDriver (0x230) fica zero (sem force feedback); wUsagePage/wUsage
     // (0x240/0x242) ficam zero.
     buf
@@ -2516,12 +2667,29 @@ static ACQUIRED_DEVS: std::sync::LazyLock<std::sync::Mutex<std::collections::Has
 /// `dwAxes`, `dwButtons`, `dwPOVs`, resto zero. Antes escrevia 44 bytes
 /// zerados — o jogo (RenderWare) lê `dwAxes`/`dwButtons` para decidir o
 /// formato do estado.
+/// `DIERR_*` de ciclo de vida do dispositivo (`dinput.h` do mingw/zig):
+/// `INPUTLOST` = `MAKE_HRESULT(SEVERITY_ERROR, FACILITY_WIN32,
+/// ERROR_READ_FAULT)` (ERROR_READ_FAULT = 30, `error.h:35`) = 0x8007001E;
+/// `NOTACQUIRED` = ERROR_INVALID_ACCESS (12) = 0x8007000C;
+/// `ACQUIRED` = ERROR_BUSY (170) = 0x800700AA.
+/// `DEVICENOTCONNECTED` não existe no header do mingw, mas o MSDN
+/// (`IDirectInput8::CreateDevice` return values) e o Wine (`dinput.h`)
+/// o definem como `FACILITY_WIN32 | ERROR_DEVICE_NOT_CONNECTED` (1167,
+/// winerror.h do SDK) = 0x8007048F — usado no hot-plug (A8).
+const DIERR_INPUTLOST: u32 = 0x8007_001E;
+const DIERR_NOTACQUIRED: u32 = 0x8007_000C;
+const DIERR_ACQUIRED: u32 = 0x8007_00AA;
+const DIERR_DEVICENOTCONNECTED: u32 = 0x8007_048F;
+
 fn didevcaps(kind: u32) -> [u8; 44] {
     let mut buf = [0u8; 44];
     let (dev_type, axes, buttons, povs) = match kind {
         INPUT_DEV_KEYBOARD => (DI8DEVTYPE_KEYBOARD, 0, 0, 0),
         INPUT_DEV_MOUSE => (DI8DEVTYPE_MOUSE, 3, 8, 0),
-        INPUT_DEV_GAMEPAD => (DI8DEVTYPE_GAMEPAD, 6, 12, 0),
+        // A2 (missão): ≥6 eixos, ≥1 POV, ≥16 botões (alvo 32). O estado
+        // canônico expõe 32 slots de botão (`JOY_BUTTON_MAP`, os 16
+        // primeiros com produtor) e 1 POV real a partir do D-pad.
+        INPUT_DEV_GAMEPAD => (DI8DEVTYPE_GAMEPAD, 6, 32, 1),
         _ => (0, 0, 0, 0),
     };
     let mut put = |off: usize, v: u32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
@@ -2647,6 +2815,11 @@ const GUID_RZ_AXIS: [u8; 16] = [
 ];
 const GUID_BUTTON: [u8; 16] = [
     0xf0, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
+];
+/// `DEFINE_GUID(GUID_POV, 0xA36D02F2,0xC9F3,0x11CF,...)` — `dinput.h:67`
+/// do header do zig (mingw-w64).
+const GUID_POV: [u8; 16] = [
+    0xf2, 0x02, 0x6d, 0xa3, 0xf3, 0xc9, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
 ];
 const GUID_KEY: [u8; 16] = [
     0x20, 0x82, 0x72, 0x55, 0x3c, 0xd3, 0xcf, 0x11, 0xbf, 0xc7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00,
@@ -2870,7 +3043,7 @@ fn di_objects(kind: u32) -> Vec<DiObject> {
                     name,
                 });
             }
-            for b in 0..12u32 {
+            for b in 0..32u32 {
                 objs.push(DiObject {
                     guid_type: GUID_BUTTON,
                     ofs: 48 + b,
@@ -2887,10 +3060,20 @@ fn di_objects(kind: u32) -> Vec<DiObject> {
                         8 => "Button 8",
                         9 => "Button 9",
                         10 => "Button 10",
-                        _ => "Button 11",
+                        11 => "Button 11",
+                        _ => "Button 12+",
                     },
                 });
             }
+            // A2 (missão): 1 POV hat — o D-pad já alimenta `rgdwPOV[0..4]`
+            // no estado canônico (`emu_input::joy_state_bytes`); o objeto
+            // é o slot 0 (dwOfs 32), como um joystick real de 1 POV.
+            objs.push(DiObject {
+                guid_type: GUID_POV,
+                ofs: 32,
+                dw_type: DIDFT_POV,
+                name: "POV Hat",
+            });
         }
         _ => {}
     }
@@ -2937,6 +3120,20 @@ fn diprop_id(guid: &[u8; 16]) -> Option<u32> {
         if (1..=26).contains(&n) {
             return Some(n);
         }
+    }
+    None
+}
+
+/// Identifica a propriedade do `SetProperty`/`GetProperty` no ABI REAL:
+/// `DIPROP_*` é `MAKEDIPROP(n)` = `(REFGUID)n` — o VALOR do ponteiro é o
+/// discriminante (Wine `dinput.h`: `#define DIPROP_RANGE MAKEDIPROP(4)`,
+/// comparado por identidade de ponteiro, nunca desreferenciado). Um jogo
+/// real passa o literal `4` e o emulador, se desreferenciar, lê memória
+/// no endereço 4 e faulta. Forma alternativa tolerada: ponteiro para uma
+/// struct GUID cujo primeiro DWORD é o id (1..26) e o resto zero.
+fn diprop_id_from_ptr(rguid: u32) -> Option<u32> {
+    if (1..=26).contains(&rguid) {
+        return Some(rguid);
     }
     None
 }
@@ -3001,6 +3198,16 @@ static DI_BUFFERS: std::sync::LazyLock<std::sync::Mutex<HashMap<Address, DiBuffe
 static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(1);
 
+/// Um objeto do formato de dados (`DIOBJECTDATAFORMAT` parseado): offset
+/// no buffer de estado + família (botão / eixo relativo / POV / eixo ABS).
+#[derive(Debug, Clone, Copy)]
+struct DiFormatObj {
+    ofs: u32,
+    is_button: bool,
+    is_rel: bool,
+    is_pov: bool,
+}
+
 /// Formato de dados guardado por `SetDataFormat`: `(dwDataSize, objetos)`,
 /// onde cada objeto é `(dwOfs, é botão, é eixo relativo)` — botão lê 1 byte,
 /// eixo/POV lê 4 bytes LE no offset; eixo relativo (`DIDFT_RELAXIS`) tem a
@@ -3011,7 +3218,7 @@ static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
 /// da `dinput8.dll` não são exportados como dados — ver
 /// `di_parse_data_format`).
 static DI_DATA_FORMATS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<Address, (u32, Vec<(u32, bool, bool)>)>>,
+    std::sync::Mutex<HashMap<Address, (u32, Vec<DiFormatObj>)>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Lê o valor de um objeto do formato no buffer de estado vivo: botão =
@@ -3029,7 +3236,8 @@ fn di_format_value(state: &[u8], ofs: u32, is_button: bool) -> u32 {
 }
 
 /// Estado vivo do dispositivo pelo TAMANHO do formato (`dwDataSize`): 256
-/// = teclado, 20 = mouse (`DIMOUSESTATE2`), 272 = gamepad (`DIJOYSTATE2`).
+/// = teclado, 20 = mouse (`DIMOUSESTATE2`), 272 = gamepad (`DIJOYSTATE2`),
+/// 80 = gamepad v7 (`DIJOYSTATE`, prefixo do 272).
 /// É o mesmo estado do `GetDeviceState`, mas SEM o pulso do
 /// `EMU_AUTOENTER` (o pulso é injeção de teste no `GetDeviceState`, não
 /// input real — não entra no buffer).
@@ -3038,13 +3246,90 @@ fn di_live_state_by_size(size: u32) -> Vec<u8> {
         256 => emu_input::keyboard_state_bytes().to_vec(),
         20 => emu_input::mouse_state_bytes().to_vec(),
         272 => emu_input::joy_state_bytes().to_vec(),
+        // A3 (missão): `c_dfDIJoystick` (v7) = 80 bytes (`sizeof`
+        // confirmado no header: 12 membros de 4 bytes + rgbButtons[32]) —
+        // é o PREFIXO do `DIJOYSTATE2` (mesmos offsets de lX..lRz,
+        // sliders, POVs e dos 32 primeiros botões).
+        80 => emu_input::joy_state_bytes()[0..80].to_vec(),
         _ => vec![0u8; size as usize],
     }
 }
 
+/// A4 (missão): aplica as props efetivamente SETADAS pelo jogo
+/// (`DIPROP_RANGE`/`DEADZONE`/`SATURATION`, `di_set_property`) aos eixos
+/// ABS do buffer vivo do gamepad. Pipeline por eixo (norm em [-1,1],
+/// estado canônico é [-1000,1000]):
+/// 1. DEADZONE (0..10000): |norm| < dz → 0; acima, remapeia a janela
+///    restante para [-1,1] (sem pulo no fim da zona morta);
+/// 2. SATURATION (0..10000, default 10000): |norm| ≥ sat → satura;
+/// 3. RANGE (lMin,lMax): min + (norm+1)/2 · (max-min).
+/// Sem props setadas (default do Wine): identidade — o buffer sai
+/// exatamente como o estado canônico (R-02: o Madagascar lê
+/// [-1000,1000] e nada muda). Só age sobre objetos ABSAXIS do formato
+/// declarado por `SetDataFormat` (o que define quais offsets são eixos).
+fn di_apply_axis_props(this: Address, buf: &mut [u8]) {
+    let objs = match DI_DATA_FORMATS.lock().unwrap().get(&this) {
+        Some((_, objs)) => objs.clone(),
+        None => return,
+    };
+    for &obj in objs.iter() {
+        let DiFormatObj { ofs, is_button, is_rel, is_pov } = obj;
+        let o = ofs as usize;
+        if is_button || is_rel || is_pov || o + 4 > buf.len() {
+            continue;
+        }
+        let dz = di_prop_set_dword(this, DIPROP_DEADZONE, ofs);
+        let sat = di_prop_set_dword(this, DIPROP_SATURATION, ofs);
+        // RANGE por objeto (DIPH_BYOFFSET) ou por dispositivo (DIPH_DEVICE,
+        // key 0) — busca dentro de um lock só (o guard é temporário).
+        let range = {
+            let ranges = DI_PROPS_RANGE.lock().unwrap();
+            ranges
+                .get(&(this, DIPROP_RANGE, ofs))
+                .or_else(|| ranges.get(&(this, DIPROP_RANGE, 0)))
+                .copied()
+        };
+        if dz.is_none() && sat.is_none() && range.is_none() {
+            continue; // nada setado para este eixo: identidade (R-02)
+        }
+        let v = i32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
+        let mut norm = (v as f64 / 1000.0).clamp(-1.0, 1.0);
+        if let Some(dz) = dz {
+            let d = (dz as f64 / 10000.0).clamp(0.0, 0.999);
+            if norm.abs() < d {
+                norm = 0.0;
+            } else {
+                norm = norm.signum() * (norm.abs() - d) / (1.0 - d);
+            }
+        }
+        if let Some(sat) = sat {
+            let s = (sat as f64 / 10000.0).clamp(0.01, 1.0);
+            if norm.abs() > s {
+                norm = norm.signum() * s;
+            }
+            if s < 1.0 {
+                norm /= s; // reescala: saturação atinge o range completo
+            }
+        }
+        let out = match range {
+            Some((lmin, lmax)) => {
+                lmin as f64 + (norm + 1.0) / 2.0 * (lmax - lmin) as f64
+            }
+            None => norm * 1000.0,
+        };
+        let out = out.round() as i32;
+        buf[o..o + 4].copy_from_slice(&out.to_le_bytes());
+    }
+}
+
+/// Lê uma propriedade DWORD guardada (`SetProperty`) — `None` quando NÃO
+/// setada (o default do Wine vale e o fill é identidade, R-02).
+fn di_prop_set_dword(this: Address, id: u32, obj: u32) -> Option<u32> {
+    DI_PROPS_DWORD.lock().unwrap().get(&(this, id, obj)).copied()
+}
+
 /// Lê uma propriedade DWORD guardada (`SetProperty`) ou o default real.
-fn di_prop_dword(this: Address, id: u32, obj: u32) -> u32 {
-    if let Some(v) = DI_PROPS_DWORD
+fn di_prop_dword(this: Address, id: u32, obj: u32) -> u32 {    if let Some(v) = DI_PROPS_DWORD
         .lock()
         .unwrap()
         .get(&(this, id, obj))
@@ -3189,7 +3474,7 @@ fn di_collect_buffered_from_state(m: &mut Machine, this: Address, state: &[u8]) 
     }
     let mapped: Vec<(u32, u32, bool, bool)> = objects
         .iter()
-        .map(|&(ofs, is_button, is_rel)| (ofs, ofs, is_button, is_rel))
+        .map(|&o| (o.ofs, o.ofs, o.is_button, o.is_rel))
         .collect();
     di_collect_from_state(m, this, state, &mapped);
 }
@@ -3259,7 +3544,7 @@ fn di_deliver_mouse_edges(m: &mut Machine, this: Address) {
             match DI_DATA_FORMATS.lock().unwrap().get(&this) {
                 Some((_, objs)) => objs
                     .iter()
-                    .map(|&(ofs, b, r)| (ofs, ofs, b, r))
+                    .map(|&o| (o.ofs, o.ofs, o.is_button, o.is_rel))
                     .collect(),
                 None => return,
             }
@@ -3331,7 +3616,10 @@ pub fn di_poll_buffered_devices(m: &mut Machine) {
 /// `dwSize` >= 24, `dwObjSize` == 16 (`DIOBJECTDATAFORMAT`), `dwNumObjs`
 /// <= 1024, `rgodf` legível. Devolve `(dwDataSize, objetos)` ou `None` se
 /// inválido (`DIERR_INVALIDPARAM` no chamador).
-fn di_parse_data_format(m: &mut Machine, fmt: Address) -> Option<(u32, Vec<(u32, bool, bool)>)> {
+fn di_parse_data_format(
+    m: &mut Machine,
+    fmt: Address,
+) -> Option<(u32, Vec<DiFormatObj>)> {
     let mut head = [0u8; 24];
     if m.memory_read_buf(fmt, &mut head).is_err() {
         return None;
@@ -3363,7 +3651,10 @@ fn di_parse_data_format(m: &mut Machine, fmt: Address) -> Option<(u32, Vec<(u32,
         let family = dw_type & 0xFF;
         let is_button = matches!(family, 0x04 | 0x08 | 0x0C);
         let is_rel = family == 0x01;
-        objects.push((ofs, is_button, is_rel));
+        // POV (`DIDFT_POV` 0x10): valor de 4 bytes como os eixos, mas NÃO
+        // é eixo — props de RANGE/DEADZONE/SATURATION não se aplicam.
+        let is_pov = family == 0x10;
+        objects.push(DiFormatObj { ofs, is_button, is_rel, is_pov });
     }
     Some((dw_data_size, objects))
 }
@@ -3563,13 +3854,20 @@ fn di_get_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Addres
     if rguid == 0 || pdiph == 0 {
         return DIERR_INVALIDPARAM;
     }
-    let mut guid = [0u8; 16];
-    if m.memory_read_buf(rguid, &mut guid).is_err() {
-        return DIERR_INVALIDPARAM;
-    }
-    let id = match diprop_id(&guid) {
+    // ABI real primeiro: o VALOR do ponteiro é o discriminante
+    // (`DIPROP_RANGE` = (REFGUID)4 — ver `diprop_id_from_ptr`).
+    let id = match diprop_id_from_ptr(rguid) {
         Some(id) => id,
-        None => return DIERR_UNSUPPORTED,
+        None => {
+            let mut guid = [0u8; 16];
+            if m.memory_read_buf(rguid, &mut guid).is_err() {
+                return DIERR_INVALIDPARAM;
+            }
+            match diprop_id(&guid) {
+                Some(id) => id,
+                None => return DIERR_UNSUPPORTED,
+            }
+        }
     };
     let dw_size = match m.memory_read_u32(pdiph) {
         Ok(v) => v,
@@ -3626,13 +3924,20 @@ fn di_set_property(m: &mut Machine, this: Address, rguid: Address, pdiph: Addres
     if rguid == 0 || pdiph == 0 {
         return DIERR_INVALIDPARAM;
     }
-    let mut guid = [0u8; 16];
-    if m.memory_read_buf(rguid, &mut guid).is_err() {
-        return DIERR_INVALIDPARAM;
-    }
-    let id = match diprop_id(&guid) {
+    // ABI real primeiro: o VALOR do ponteiro é o discriminante
+    // (`DIPROP_RANGE` = (REFGUID)4 — ver `diprop_id_from_ptr`).
+    let id = match diprop_id_from_ptr(rguid) {
         Some(id) => id,
-        None => return DIERR_UNSUPPORTED,
+        None => {
+            let mut guid = [0u8; 16];
+            if m.memory_read_buf(rguid, &mut guid).is_err() {
+                return DIERR_INVALIDPARAM;
+            }
+            match diprop_id(&guid) {
+                Some(id) => id,
+                None => return DIERR_UNSUPPORTED,
+            }
+        }
     };
     let dw_size = match m.memory_read_u32(pdiph) {
         Ok(v) => v,
@@ -3783,6 +4088,13 @@ fn idirect_input8(
                     };
                 }
             }
+            // A8 (hot-plug): criar o device do gamepad com o Virtual
+            // Gamepad desligado falha como num joystick desconectado
+            // (MSDN `CreateDevice`: DIERR_DEVICENOTCONNECTED; verificado
+            // como FACILITY_WIN32 | ERROR_DEVICE_NOT_CONNECTED = 1167).
+            if kind == INPUT_DEV_GAMEPAD && !emu_input::pad_present() {
+                return Ok((DIERR_DEVICENOTCONNECTED, 3));
+            }
             let dev = m.create_com_object(
                 "IDirectInputDevice8",
                 crate::IDIRECTINPUTDEVICE8,
@@ -3824,7 +4136,11 @@ fn idirect_input8(
             // dispositivos são "attached", então não há nada a filtrar.
             let want_keyboard = matches!(dev_class, 0 | 1 | 3);
             let want_mouse = matches!(dev_class, 0 | 1 | 2);
-            let want_gamepad = matches!(dev_class, 0 | 1 | 4);
+            let want_gamepad = matches!(dev_class, 0 | 1 | 4)
+                // A8 (hot-plug): o gamepad só é enumerado com o Virtual
+                // Gamepad ligado na UI — como um joystick real, que some
+                // da enumeração quando desconectado. O jogo re-enumera.
+                && emu_input::pad_present();
             if callback != 0 {
                 // A versão do DirectInput do cliente (guardada em
                 // `data[0]` do objeto na criação) decide o esquema de
@@ -3870,7 +4186,10 @@ fn idirect_input8(
             let mut guid = [0u8; 16];
             let found = rguid != 0
                 && m.memory_read_buf(rguid, &mut guid).is_ok()
-                && di_device_by_guid(&guid).is_some();
+                // A8: o gamepad "sumido" (Virtual Gamepad off) não existe
+                // para o `GetDeviceStatus` (como um joystick desconectado).
+                && di_device_by_guid(&guid).is_some()
+                && (guid != GUID_EMU_GAMEPAD || emu_input::pad_present());
             if found {
                 Ok((0, 1))
             } else {
@@ -4095,6 +4414,15 @@ fn idirect_input_device8(
         9 => {
             let size = args[0];
             let out = args[1];
+            // A8 (hot-plug): com o Virtual Gamepad desligado, as leituras
+            // de JOYSTICK (272 = DIJOYSTATE2, 80 = DIJOYSTATE v7) perdem o
+            // dispositivo (`DIERR_INPUTLOST` — `dinput.h`: FACILITY_WIN32
+            // | ERROR_READ_FAULT). Teclado/mouse (256/20) não mudam: os
+            // slots cruzados do Madagascar são por TAMANHO (ver acima) e
+            // nunca são gamepad.
+            if (size == 272 || size == 80) && !emu_input::pad_present() {
+                return Ok((DIERR_INPUTLOST, 2));
+            }
             if di_stats_on() {
                 use std::sync::atomic::Ordering::Relaxed;
                 match size {
@@ -4115,8 +4443,19 @@ fn idirect_input_device8(
                     256 => emu_input::keyboard_state_bytes().to_vec(),
                     20 => emu_input::mouse_state_bytes().to_vec(),
                     272 => emu_input::joy_state_bytes().to_vec(),
+                    // A3: `c_dfDIJoystick` (v7, 80 bytes) = prefixo do
+                    // DIJOYSTATE2 (mesmos offsets até rgbButtons[31]).
+                    80 => emu_input::joy_state_bytes()[0..80].to_vec(),
                     _ => vec![0u8; size as usize],
                 };
+                // A4 (missão): aplicar as props efetivamente SETADAS pelo
+                // jogo (RANGE/DEADZONE/SATURATION) aos eixos ABS do buffer
+                // vivo — só nos tamanhos de joystick e só com formato
+                // declarado (`SetDataFormat` define quais offsets são
+                // eixos). Default sem props: inalterado (R-02).
+                if size == 272 || size == 80 {
+                    di_apply_axis_props(this, &mut buf);
+                }
                 if size == 256 {
                     m.apply_fake_keys(&mut buf);
                 }
@@ -4149,6 +4488,18 @@ fn idirect_input_device8(
             let rgdod = args[1];
             let pdw_in_out = args[2];
             let flags = args[3];
+            // A8 (hot-plug): gamepad desligado → dispositivo perdido para
+            // as leituras de joystick (mesmo gate do `GetDeviceState`).
+            if DI_DATA_FORMATS
+                .lock()
+                .unwrap()
+                .get(&this)
+                .map(|&(size, _)| size == 272 || size == 80)
+                .unwrap_or(false)
+                && !emu_input::pad_present()
+            {
+                return Ok((DIERR_INPUTLOST, 4));
+            }
             // Coleta os eventos novos antes de drenar (o mouse consome os
             // deltas aqui — quem usa `GetDeviceData` não usa
             // `GetDeviceState` para o mesmo device).
@@ -4373,6 +4724,11 @@ fn idirect_input_device8(
         25 => {
             if di_stats_on() {
                 DI_POLL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            // A8 (hot-plug): Poll do device de gamepad com o Virtual
+            // Gamepad desligado → dispositivo perdido (`DIERR_INPUTLOST`).
+            if m.com_data(this, 0) == INPUT_DEV_GAMEPAD && !emu_input::pad_present() {
+                return Ok((DIERR_INPUTLOST, 0));
             }
             Ok((0, 0))
         }
@@ -7140,15 +7496,31 @@ fn vb_upload_to_gpu_range(m: &mut Machine, vb: Address, off: u32, size: u32) {
         ((off as u64 + size as u64).min(len as u64)) as usize
     };
     if has_gpu && base != 0 && end > start {
-        let mut data = vec![0u8; end - start];
-        let _ = m.mem.read(base + start as u32, &mut data);
-        if let Some(backend) = m.gpu.as_mut() {
-            let _ = backend.submit(GpuCommand::UpdateBuffer {
-                buffer: GpuResource(gpu),
-                offset: start as u64,
-                data,
-            });
-            m.counters.draw_update_buf += 1;
+        // Zero-copy (Fase 4): fatia direta da memória do guest; o
+        // backend consome antes de retornar. Antes: `vec![0u8]` +
+        // cópia guest→Vec + cópia Vec→host-visible a cada Unlock.
+        if let Ok(data) = m.mem.slice(base + start as u32, end - start) {
+            if let Some(backend) = m.gpu.as_mut() {
+                let _ = backend.update_buffer_ref(GpuResource(gpu), start as u64, data);
+                m.counters.draw_update_buf += 1;
+                m.counters.upload_zero_copy += 1;
+                m.counters.upload_zero_copy_bytes += (end - start) as u64;
+            }
+        } else if m.gpu.is_some() {
+            // Fatia inválida (rodada 2): antes o `read` falhava e o
+            // Vec zerado era subido mesmo assim; manter a semântica
+            // (zeros via scratch reutilizável, sem contar zero-copy)
+            // em vez de pular o upload em silêncio.
+            let mut buf = std::mem::take(&mut m.upload_scratch);
+            buf.clear();
+            buf.resize(end - start, 0);
+            if let Some(backend) = m.gpu.as_mut() {
+                let _ = backend.update_buffer_ref(GpuResource(gpu), start as u64, &buf);
+                m.counters.draw_update_buf += 1;
+            }
+            if buf.capacity() <= 16 * 1024 * 1024 {
+                m.upload_scratch = buf;
+            }
         }
     }
 }
@@ -11273,8 +11645,8 @@ fn emit_draw_up(
         m.counters.draw_up_drop += 1;
         return;
     }
-    let mut data = vec![0u8; nbytes as usize];
-    if m.mem.read(p_vertex_data, &mut data).is_err() {
+    // Zero-copy (Fase 4): valida a fatia do guest e sobe direto dela.
+    if m.mem.slice(p_vertex_data, nbytes as usize).is_err() {
         m.counters.draw_up_drop += 1;
         return;
     }
@@ -11283,11 +11655,12 @@ fn emit_draw_up(
         return;
     };
     if let Some(gpu) = m.gpu.as_mut() {
-        let _ = gpu.submit(GpuCommand::UpdateBuffer {
-            buffer: vb,
-            offset: 0,
-            data,
-        });
+        // SAFETY do empréstimo: `mem` e `gpu` são campos disjuntos da
+        // Machine; a fatia vive só durante a chamada síncrona.
+        let data = m.mem.slice(p_vertex_data, nbytes as usize).unwrap_or(&[]);
+        let _ = gpu.update_buffer_ref(vb, 0, data);
+        m.counters.upload_zero_copy += 1;
+        m.counters.upload_zero_copy_bytes += nbytes;
     } else {
         m.counters.draw_drop_no_gpu += 1;
         return;
@@ -11308,8 +11681,7 @@ fn emit_draw_up(
             m.counters.draw_up_drop += 1;
             return;
         }
-        let mut idata = vec![0u8; ibytes as usize];
-        if m.mem.read(p_index_data, &mut idata).is_err() {
+        if m.mem.slice(p_index_data, ibytes as usize).is_err() {
             m.counters.draw_up_drop += 1;
             return;
         }
@@ -11318,11 +11690,10 @@ fn emit_draw_up(
             return;
         };
         if let Some(gpu) = m.gpu.as_mut() {
-            let _ = gpu.submit(GpuCommand::UpdateBuffer {
-                buffer: ib,
-                offset: 0,
-                data: idata,
-            });
+            let idata = m.mem.slice(p_index_data, ibytes as usize).unwrap_or(&[]);
+            let _ = gpu.update_buffer_ref(ib, 0, idata);
+            m.counters.upload_zero_copy += 1;
+            m.counters.upload_zero_copy_bytes += ibytes;
         } else {
             m.counters.draw_drop_no_gpu += 1;
             return;
@@ -12908,5 +13279,879 @@ mod tests {
             std::panic::resume_unwind(result.unwrap_err());
         }
         assert!(sink.frames_pushed() >= 8);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Savestate (ACHADO-045): estado global D3D8/DirectInput + re-upload GPU.
+//
+// `DEV_STATE`/`DI_*` são globais do processo (não cabem no `Machine`),
+// chaveados por id de device / `this` do objeto COM. O save filtra só
+// as entradas dos objetos DESTA máquina; o load substitui essas
+// entradas (e remove as que a máquina tinha e o arquivo não tem, p/
+// não vazar estado da trajetória anterior p/ a restaurada).
+// ---------------------------------------------------------------------------
+
+use emu_api::snapshot::{SnapshotReader, SnapshotWriter};
+use emu_state::{
+    read_bool, read_count, read_f32, read_i32, read_vec, write_bool, write_count, write_f32,
+    write_i32, write_vec,
+};
+
+fn dev_key(m: &Machine, device: Address) -> u32 {
+    let id = m.com_data(device, 13);
+    if id != 0 {
+        id
+    } else {
+        device
+    }
+}
+
+fn device_keys(m: &Machine) -> Vec<u32> {
+    m.com
+        .objects
+        .iter()
+        .filter(|o| o.kind == "IDirect3DDevice8")
+        .map(|o| dev_key(m, o.this))
+        .collect()
+}
+
+fn di_device_addrs(m: &Machine) -> Vec<Address> {
+    m.com
+        .objects
+        .iter()
+        .filter(|o| o.kind == "IDirectInputDevice8")
+        .map(|o| o.this)
+        .collect()
+}
+
+fn write_map_u32_u32(
+    w: &mut dyn SnapshotWriter,
+    map: &HashMap<u32, u32>,
+) -> EmuResult<()> {
+    let mut v: Vec<(&u32, &u32)> = map.iter().collect();
+    v.sort();
+    write_count(w, v.len())?;
+    for (k, val) in v {
+        w.write_u32(*k)?;
+        w.write_u32(*val)?;
+    }
+    Ok(())
+}
+
+fn read_map_u32_u32(r: &mut dyn SnapshotReader) -> EmuResult<HashMap<u32, u32>> {
+    let n = read_count(r, 1 << 20, "mapa u32")?;
+    let mut map = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let k = r.read_u32()?;
+        let v = r.read_u32()?;
+        map.insert(k, v);
+    }
+    Ok(map)
+}
+
+fn write_state_block(w: &mut dyn SnapshotWriter, b: &StateBlock) -> EmuResult<()> {
+    write_map_u32_u32(w, &b.render_states)?;
+    let mut tss: Vec<(&(u32, u32), &u32)> = b.tss.iter().collect();
+    tss.sort();
+    write_count(w, tss.len())?;
+    for ((stage, ty), v) in tss {
+        w.write_u32(*stage)?;
+        w.write_u32(*ty)?;
+        w.write_u32(*v)?;
+    }
+    write_map_u32_u32(w, &b.textures)?;
+    write_bool(w, b.material.is_some())?;
+    for v in b.material.unwrap_or([0; 17]) {
+        w.write_u32(v)?;
+    }
+    let mut lights: Vec<(&u32, &([u32; 26], bool))> = b.lights.iter().collect();
+    lights.sort_by_key(|(k, _)| **k);
+    write_count(w, lights.len())?;
+    for (idx, (light, enabled)) in lights {
+        w.write_u32(*idx)?;
+        for v in light {
+            w.write_u32(*v)?;
+        }
+        write_bool(w, *enabled)?;
+    }
+    let mut planes: Vec<(&u32, &[f32; 4])> = b.clip_planes.iter().collect();
+    planes.sort_by_key(|(k, _)| **k);
+    write_count(w, planes.len())?;
+    for (idx, plane) in planes {
+        w.write_u32(*idx)?;
+        for v in plane {
+            write_f32(w, *v)?;
+        }
+    }
+    w.write_u32(b.vs_handle)?;
+    w.write_u32(b.ps_handle)?;
+    for map in [&b.vs_constants, &b.ps_constants] {
+        let mut v: Vec<(&u32, &[f32; 4])> = map.iter().collect();
+        v.sort_by_key(|(k, _)| **k);
+        write_count(w, v.len())?;
+        for (reg, c) in v {
+            w.write_u32(*reg)?;
+            for x in c {
+                write_f32(w, *x)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_state_block(r: &mut dyn SnapshotReader) -> EmuResult<StateBlock> {
+    let render_states = read_map_u32_u32(r)?;
+    let n = read_count(r, 1 << 20, "tss")?;
+    let mut tss = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let stage = r.read_u32()?;
+        let ty = r.read_u32()?;
+        let v = r.read_u32()?;
+        tss.insert((stage, ty), v);
+    }
+    let textures = read_map_u32_u32(r)?;
+    let has_material = read_bool(r)?;
+    let mut material = [0u32; 17];
+    for v in &mut material {
+        *v = r.read_u32()?;
+    }
+    let n = read_count(r, 4096, "luzes")?;
+    let mut lights = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let idx = r.read_u32()?;
+        let mut light = [0u32; 26];
+        for v in &mut light {
+            *v = r.read_u32()?;
+        }
+        let enabled = read_bool(r)?;
+        lights.insert(idx, (light, enabled));
+    }
+    let n = read_count(r, 4096, "clip planes")?;
+    let mut clip_planes = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let idx = r.read_u32()?;
+        let mut plane = [0f32; 4];
+        for v in &mut plane {
+            *v = read_f32(r)?;
+        }
+        clip_planes.insert(idx, plane);
+    }
+    let vs_handle = r.read_u32()?;
+    let ps_handle = r.read_u32()?;
+    let mut consts = [HashMap::new(), HashMap::new()];
+    for map in &mut consts {
+        let n = read_count(r, 65536, "constantes de shader")?;
+        for _ in 0..n {
+            let reg = r.read_u32()?;
+            let mut c = [0f32; 4];
+            for x in &mut c {
+                *x = read_f32(r)?;
+            }
+            map.insert(reg, c);
+        }
+    }
+    let [vs_constants, ps_constants] = consts;
+    Ok(StateBlock {
+        render_states,
+        tss,
+        textures,
+        material: has_material.then_some(material),
+        lights,
+        clip_planes,
+        vs_handle,
+        ps_handle,
+        vs_constants,
+        ps_constants,
+    })
+}
+
+fn write_dev_state(w: &mut dyn SnapshotWriter, s: &DevState) -> EmuResult<()> {
+    // A parte "corrente" é um StateBlock + extras (paleta/gamma/
+    // shaders criados/blocos finalizados/gravação em curso).
+    let current = StateBlock {
+        render_states: s.render_states.clone(),
+        tss: s.tss.clone(),
+        textures: HashMap::new(),
+        material: s.material_set.then_some(s.material),
+        lights: s.lights.clone(),
+        clip_planes: s.clip_planes.clone(),
+        vs_handle: 0,
+        ps_handle: 0,
+        vs_constants: s.vs_constants.clone(),
+        ps_constants: s.ps_constants.clone(),
+    };
+    write_state_block(w, &current)?;
+    for v in &s.palette {
+        w.write_u32(*v)?;
+    }
+    for v in &s.gamma {
+        w.write_u16(*v)?;
+    }
+    write_bool(w, s.gamma_set)?;
+    let mut vs: Vec<(&u32, &VsShader)> = s.vs_shaders.iter().collect();
+    vs.sort_by_key(|(k, _)| **k);
+    write_count(w, vs.len())?;
+    for (handle, sh) in vs {
+        w.write_u32(*handle)?;
+        write_count(w, sh.decl.len())?;
+        for t in &sh.decl {
+            w.write_u32(*t)?;
+        }
+        write_count(w, sh.func.len())?;
+        for t in &sh.func {
+            w.write_u32(*t)?;
+        }
+        w.write_u32(sh.fvf)?;
+    }
+    let mut ps: Vec<(&u32, &Vec<u32>)> = s.ps_shaders.iter().collect();
+    ps.sort_by_key(|(k, _)| **k);
+    write_count(w, ps.len())?;
+    for (handle, func) in ps {
+        w.write_u32(*handle)?;
+        write_count(w, func.len())?;
+        for t in func {
+            w.write_u32(*t)?;
+        }
+    }
+    w.write_u32(s.next_shader_handle)?;
+    let mut blocks: Vec<(&u32, &StateBlock)> = s.state_blocks.iter().collect();
+    blocks.sort_by_key(|(k, _)| **k);
+    write_count(w, blocks.len())?;
+    for (token, block) in blocks {
+        w.write_u32(*token)?;
+        write_state_block(w, block)?;
+    }
+    write_bool(w, s.recording.is_some())?;
+    if let Some(block) = &s.recording {
+        write_state_block(w, block)?;
+    }
+    // Fase 3 (componente D3D8 v2): matrizes WORLD1..3 + TEXTURE0..7.
+    for mat in s.world_matrices.iter().chain(s.texture_matrices.iter()) {
+        write_bool(w, mat.is_some())?;
+        for v in mat.unwrap_or([0.0; 16]) {
+            write_f32(w, v)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_dev_state(r: &mut dyn SnapshotReader, version: u32) -> EmuResult<DevState> {
+    let current = read_state_block(r)?;
+    let mut palette = [0u32; 256];
+    for v in &mut palette {
+        *v = r.read_u32()?;
+    }
+    let mut gamma = [0u16; 768];
+    for v in &mut gamma {
+        *v = r.read_u16()?;
+    }
+    let gamma_set = read_bool(r)?;
+    let n = read_count(r, 65536, "vertex shaders")?;
+    let mut vs_shaders = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let handle = r.read_u32()?;
+        let nd = read_count(r, 1 << 20, "decl de VS")?;
+        let mut decl = Vec::with_capacity(nd);
+        for _ in 0..nd {
+            decl.push(r.read_u32()?);
+        }
+        let nf = read_count(r, 1 << 20, "func de VS")?;
+        let mut func = Vec::with_capacity(nf);
+        for _ in 0..nf {
+            func.push(r.read_u32()?);
+        }
+        let fvf = r.read_u32()?;
+        vs_shaders.insert(handle, VsShader { decl, func, fvf });
+    }
+    let n = read_count(r, 65536, "pixel shaders")?;
+    let mut ps_shaders = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let handle = r.read_u32()?;
+        let nf = read_count(r, 1 << 20, "func de PS")?;
+        let mut func = Vec::with_capacity(nf);
+        for _ in 0..nf {
+            func.push(r.read_u32()?);
+        }
+        ps_shaders.insert(handle, func);
+    }
+    let next_shader_handle = r.read_u32()?;
+    let n = read_count(r, 65536, "state blocks")?;
+    let mut state_blocks = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let token = r.read_u32()?;
+        state_blocks.insert(token, read_state_block(r)?);
+    }
+    let recording = if read_bool(r)? {
+        Some(read_state_block(r)?)
+    } else {
+        None
+    };
+    // D3D8 v2+: matrizes WORLD1..3 + TEXTURE0..7 (v1: ausentes).
+    let mut world_matrices = [None; 3];
+    let mut texture_matrices = [None; 8];
+    if version >= 2 {
+        for slot in world_matrices.iter_mut().chain(texture_matrices.iter_mut()) {
+            let some = read_bool(r)?;
+            let mut mat = [0.0f32; 16];
+            for v in &mut mat {
+                *v = read_f32(r)?;
+            }
+            *slot = some.then_some(mat);
+        }
+    }
+    Ok(DevState {
+        render_states: current.render_states,
+        tss: current.tss,
+        material: current.material.unwrap_or([0; 17]),
+        material_set: current.material.is_some(),
+        lights: current.lights,
+        clip_planes: current.clip_planes,
+        palette,
+        gamma,
+        gamma_set,
+        vs_constants: current.vs_constants,
+        ps_constants: current.ps_constants,
+        vs_shaders,
+        ps_shaders,
+        next_shader_handle,
+        world_matrices,
+        texture_matrices,
+        state_blocks,
+        recording,
+    })
+}
+
+/// Grava `DEV_STATE` (devices desta máquina) + estado DirectInput
+/// global dos dispositivos desta máquina.
+pub(crate) fn snapshot_globals_save(
+    m: &Machine,
+    w: &mut dyn SnapshotWriter,
+) -> EmuResult<()> {
+    let keys = device_keys(m);
+    w.write_u64(NEXT_DEV_ID.load(std::sync::atomic::Ordering::Relaxed) as u64)?;
+    w.write_u64(TEX_MEM_USED.load(std::sync::atomic::Ordering::Relaxed))?;
+    {
+        let map = DEV_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let present: Vec<u32> = keys
+            .iter()
+            .copied()
+            .filter(|k| map.contains_key(k))
+            .collect();
+        write_count(w, present.len())?;
+        for k in present {
+            w.write_u32(k)?;
+            write_dev_state(w, &map[&k])?;
+        }
+    }
+    let addrs = di_device_addrs(m);
+    {
+        let acquired = ACQUIRED_DEVS.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<Address> = addrs
+            .iter()
+            .copied()
+            .filter(|a| acquired.contains(a))
+            .collect();
+        write_count(w, mine.len())?;
+        for a in mine {
+            w.write_u32(a)?;
+        }
+    }
+    {
+        let props = DI_PROPS_DWORD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut mine: Vec<(&(Address, u32, u32), &u32)> = props
+            .iter()
+            .filter(|((this, _, _), _)| addrs.contains(this))
+            .collect();
+        mine.sort();
+        write_count(w, mine.len())?;
+        for ((this, id, obj), v) in mine {
+            w.write_u32(*this)?;
+            w.write_u32(*id)?;
+            w.write_u32(*obj)?;
+            w.write_u32(*v)?;
+        }
+    }
+    {
+        let props = DI_PROPS_RANGE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut mine: Vec<(&(Address, u32, u32), &(i32, i32))> = props
+            .iter()
+            .filter(|((this, _, _), _)| addrs.contains(this))
+            .collect();
+        mine.sort();
+        write_count(w, mine.len())?;
+        for ((this, id, obj), (lo, hi)) in mine {
+            w.write_u32(*this)?;
+            w.write_u32(*id)?;
+            w.write_u32(*obj)?;
+            write_i32(w, *lo)?;
+            write_i32(w, *hi)?;
+        }
+    }
+    w.write_u32(DI_EVENT_SEQUENCE.load(std::sync::atomic::Ordering::Relaxed))?;
+    {
+        let buffers = DI_BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<Address> = addrs
+            .iter()
+            .copied()
+            .filter(|a| buffers.contains_key(a))
+            .collect();
+        write_count(w, mine.len())?;
+        for a in mine {
+            let st = &buffers[&a];
+            w.write_u32(a)?;
+            write_bool(w, st.overflowed)?;
+            write_vec(w, &st.last)?;
+            write_count(w, st.queue.len())?;
+            for e in &st.queue {
+                w.write_u32(e.ofs)?;
+                w.write_u32(e.data)?;
+                w.write_u32(e.timestamp)?;
+                w.write_u32(e.sequence)?;
+            }
+        }
+    }
+    {
+        let formats = DI_DATA_FORMATS.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<Address> = addrs
+            .iter()
+            .copied()
+            .filter(|a| formats.contains_key(a))
+            .collect();
+        write_count(w, mine.len())?;
+        for a in mine {
+            let (size, objects) = &formats[&a];
+            w.write_u32(a)?;
+            w.write_u32(*size)?;
+            write_count(w, objects.len())?;
+            for obj in objects {
+                w.write_u32(obj.ofs)?;
+                write_bool(w, obj.is_button)?;
+                write_bool(w, obj.is_rel)?;
+                write_bool(w, obj.is_pov)?;
+            }
+        }
+    }
+    {
+        let remap = DI_ACTION_REMAP.lock().unwrap_or_else(|e| e.into_inner());
+        let mine: Vec<Address> = addrs
+            .iter()
+            .copied()
+            .filter(|a| remap.contains_key(a))
+            .collect();
+        write_count(w, mine.len())?;
+        for a in mine {
+            let objects = &remap[&a];
+            w.write_u32(a)?;
+            write_count(w, objects.len())?;
+            for (event_ofs, live_ofs, is_button, is_rel) in objects {
+                w.write_u32(*event_ofs)?;
+                w.write_u32(*live_ofs)?;
+                write_bool(w, *is_button)?;
+                write_bool(w, *is_rel)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Estado global decodificado (aplicado só depois que o componente
+/// inteiro validou — ver `savestate.rs`).
+pub(crate) struct GlobalsSnapshot {
+    next_dev_id: u64,
+    tex_mem_used: u64,
+    dev_states: Vec<(u32, DevState)>,
+    acquired: Vec<Address>,
+    props_dword: Vec<((Address, u32, u32), u32)>,
+    props_range: Vec<((Address, u32, u32), (i32, i32))>,
+    event_sequence: u32,
+    buffers: Vec<(Address, DiBufferState)>,
+    formats: Vec<(Address, (u32, Vec<DiFormatObj>))>,
+    remap: Vec<(Address, Vec<(u32, u32, bool, bool)>)>,
+}
+
+pub(crate) fn snapshot_globals_decode(
+    r: &mut dyn SnapshotReader,
+    version: u32,
+) -> EmuResult<GlobalsSnapshot> {
+    let next_dev_id = r.read_u64()?;
+    let tex_mem_used = r.read_u64()?;
+    let n = read_count(r, 4096, "dev states")?;
+    let mut dev_states = Vec::with_capacity(n);
+    for _ in 0..n {
+        let k = r.read_u32()?;
+        dev_states.push((k, read_dev_state(r, version)?));
+    }
+    let n = read_count(r, 4096, "dispositivos adquiridos")?;
+    let mut acquired = Vec::with_capacity(n);
+    for _ in 0..n {
+        acquired.push(r.read_u32()?);
+    }
+    let n = read_count(r, 1 << 20, "props DI dword")?;
+    let mut props_dword = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let id = r.read_u32()?;
+        let obj = r.read_u32()?;
+        let v = r.read_u32()?;
+        props_dword.push(((this, id, obj), v));
+    }
+    let n = read_count(r, 1 << 20, "props DI range")?;
+    let mut props_range = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let id = r.read_u32()?;
+        let obj = r.read_u32()?;
+        let lo = read_i32(r)?;
+        let hi = read_i32(r)?;
+        props_range.push(((this, id, obj), (lo, hi)));
+    }
+    let event_sequence = r.read_u32()?;
+    let n = read_count(r, 4096, "buffers DI")?;
+    let mut buffers = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let overflowed = read_bool(r)?;
+        let last = read_vec(r)?;
+        let nq = read_count(r, 1 << 20, "eventos DI")?;
+        let mut queue = std::collections::VecDeque::with_capacity(nq);
+        for _ in 0..nq {
+            queue.push_back(DiBufferedEvent {
+                ofs: r.read_u32()?,
+                data: r.read_u32()?,
+                timestamp: r.read_u32()?,
+                sequence: r.read_u32()?,
+            });
+        }
+        buffers.push((
+            this,
+            DiBufferState {
+                queue,
+                last,
+                overflowed,
+            },
+        ));
+    }
+    let n = read_count(r, 4096, "formatos DI")?;
+    let mut formats = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let size = r.read_u32()?;
+        let no = read_count(r, 65536, "objetos de formato DI")?;
+        let mut objects = Vec::with_capacity(no);
+        for _ in 0..no {
+            objects.push(DiFormatObj {
+                ofs: r.read_u32()?,
+                is_button: read_bool(r)?,
+                is_rel: read_bool(r)?,
+                is_pov: read_bool(r)?,
+            });
+        }
+        formats.push((this, (size, objects)));
+    }
+    let n = read_count(r, 4096, "remap DI")?;
+    let mut remap = Vec::with_capacity(n);
+    for _ in 0..n {
+        let this = r.read_u32()?;
+        let no = read_count(r, 65536, "objetos de remap DI")?;
+        let mut objects = Vec::with_capacity(no);
+        for _ in 0..no {
+            objects.push((
+                r.read_u32()?,
+                r.read_u32()?,
+                read_bool(r)?,
+                read_bool(r)?,
+            ));
+        }
+        remap.push((this, objects));
+    }
+    Ok(GlobalsSnapshot {
+        next_dev_id,
+        tex_mem_used,
+        dev_states,
+        acquired,
+        props_dword,
+        props_range,
+        event_sequence,
+        buffers,
+        formats,
+        remap,
+    })
+}
+
+/// Aplica o estado global decodificado. `old` é a máquina ANTES do
+/// load (p/ remover as entradas dela que o arquivo não traz).
+pub(crate) fn snapshot_globals_apply(old: &Machine, snap: GlobalsSnapshot) {
+    use std::sync::atomic::Ordering::Relaxed;
+    // NEXT_DEV_ID/TEX_MEM_USED são contadores do processo: nunca
+    // voltam (ids de device de outra máquina não podem colidir).
+    NEXT_DEV_ID.fetch_max(snap.next_dev_id as u32, Relaxed);
+    TEX_MEM_USED.store(snap.tex_mem_used, Relaxed);
+    DI_EVENT_SEQUENCE.fetch_max(snap.event_sequence, Relaxed);
+    let old_keys = device_keys(old);
+    let old_addrs = di_device_addrs(old);
+    {
+        let mut map = DEV_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        for k in &old_keys {
+            map.remove(k);
+        }
+        for (k, state) in snap.dev_states {
+            map.insert(k, state);
+        }
+    }
+    {
+        let mut acquired = ACQUIRED_DEVS.lock().unwrap_or_else(|e| e.into_inner());
+        for a in &old_addrs {
+            acquired.remove(a);
+        }
+        for a in snap.acquired {
+            acquired.insert(a);
+        }
+    }
+    {
+        let mut props = DI_PROPS_DWORD.lock().unwrap_or_else(|e| e.into_inner());
+        props.retain(|(this, _, _), _| !old_addrs.contains(this));
+        for (k, v) in snap.props_dword {
+            props.insert(k, v);
+        }
+    }
+    {
+        let mut props = DI_PROPS_RANGE.lock().unwrap_or_else(|e| e.into_inner());
+        props.retain(|(this, _, _), _| !old_addrs.contains(this));
+        for (k, v) in snap.props_range {
+            props.insert(k, v);
+        }
+    }
+    {
+        let mut buffers = DI_BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
+        for a in &old_addrs {
+            buffers.remove(a);
+        }
+        for (a, st) in snap.buffers {
+            buffers.insert(a, st);
+        }
+    }
+    {
+        let mut formats = DI_DATA_FORMATS.lock().unwrap_or_else(|e| e.into_inner());
+        for a in &old_addrs {
+            formats.remove(a);
+        }
+        for (a, f) in snap.formats {
+            formats.insert(a, f);
+        }
+    }
+    {
+        let mut remap = DI_ACTION_REMAP.lock().unwrap_or_else(|e| e.into_inner());
+        for a in &old_addrs {
+            remap.remove(a);
+        }
+        for (a, objects) in snap.remap {
+            remap.insert(a, objects);
+        }
+    }
+}
+
+/// Re-upload GPU pós-load (ACHADO-045): os `GpuResource` gravados nos
+/// slots COM são do backend da sessão do save. Recria cada textura/
+/// VB/IB no backend atual e re-envia o conteúdo a partir dos buffers
+/// do guest (pixels/vértices vivem na memória restaurada). O id
+/// gravado NUNCA é destruído neste backend: ele pode colidir com um
+/// recurso vivo daqui (sessões diferentes, ids monotônicos desde 1)
+/// — destruí-lo matava um recurso alheio (Fase 5, rodada 2). Os
+/// únicos destruídos são os ids que o restore anterior criou neste
+/// mesmo backend (`Machine::savestate_gpu_ids`); recursos da
+/// trajetória descartada criados pelo guest vazam até o fim da
+/// sessão (preço de não destruir id alheio). Sem GPU, zera os flags
+/// `has_gpu` — o caminho só-contadores segue.
+pub(crate) fn restore_gpu_resources(m: &mut Machine) {
+    // Destrói o que o restore anterior criou neste backend (ids
+    // nossos, nunca reusados) antes de recriar os do novo estado.
+    if let Some(gpu) = m.gpu.as_mut() {
+        for id in m.savestate_gpu_ids.drain(..) {
+            let _ = gpu.destroy(GpuResource(id));
+        }
+    } else {
+        m.savestate_gpu_ids.clear();
+    }
+    // Anéis UP: recursos temporários do backend antigo; recriados sob
+    // demanda no próximo draw UP.
+    m.up_vb_ring = [(None, 0); 4];
+    m.up_ib_ring = [(None, 0); 2];
+    m.up_vb_next = 0;
+    m.up_ib_next = 0;
+    if m.gpu.is_none() {
+        for obj in &mut m.com.objects {
+            match obj.kind {
+                "IDirect3DTexture8" | "IDirect3DCubeTexture8"
+                | "IDirect3DVolumeTexture8" => {
+                    if obj.data.len() > 5 {
+                        obj.data[4] = 0;
+                        obj.data[5] = 0;
+                    }
+                }
+                "IDirect3DVertexBuffer8" | "IDirect3DIndexBuffer8" => {
+                    if obj.data.len() > 4 {
+                        obj.data[3] = 0;
+                        obj.data[4] = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+    // Paleta P8 corrente (do DEV_STATE restaurado).
+    for key in device_keys(m) {
+        let palette = {
+            let map = DEV_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(&key).map(|s| s.palette)
+        };
+        if let (Some(palette), Some(gpu)) = (palette, m.gpu.as_mut()) {
+            gpu.set_palette(palette);
+        }
+    }
+    let thises: Vec<Address> = m.com.objects.iter().map(|o| o.this).collect();
+    for this in thises {
+        let Some(obj) = m.com.by_this(this).cloned() else {
+            continue;
+        };
+        match obj.kind {
+            "IDirect3DTexture8" | "IDirect3DCubeTexture8"
+            | "IDirect3DVolumeTexture8" => {
+                if obj.data.len() < 15 {
+                    continue;
+                }
+                let (w, h, levels, fmt) = (obj.data[0], obj.data[1], obj.data[2], obj.data[3]);
+                // `data[4]` é id do backend do save: não destruir
+                // aqui (colisão entre sessões) — só substituir.
+                let faces = if obj.kind == "IDirect3DCubeTexture8" {
+                    6
+                } else {
+                    1
+                };
+                let depth = if obj.kind == "IDirect3DVolumeTexture8" {
+                    obj.data[9].max(1)
+                } else {
+                    1
+                };
+                let created = d3d_fmt_to_texture_format(fmt).and_then(|tf| {
+                    m.gpu.as_mut().and_then(|g| {
+                        g.create_texture(TextureDesc {
+                            format: tf,
+                            extent: Extent2D {
+                                width: w,
+                                height: h,
+                            },
+                            levels,
+                            usage: TextureUsage::Sampled,
+                            faces,
+                            depth,
+                        })
+                        .ok()
+                    })
+                });
+                match created {
+                    Some(res) => {
+                        m.savestate_gpu_ids.push(res.0);
+                        m.com_set_data(this, 4, res.0);
+                        m.com_set_data(this, 5, 1);
+                        // Re-envia todos os níveis/faces do buffer guest.
+                        for face in 0..faces {
+                            for level in 0..levels.max(1) {
+                                if obj.kind == "IDirect3DCubeTexture8" {
+                                    let bpp = d3d_fmt_bpp(fmt).max(1);
+                                    let chain =
+                                        mip_chain_bytes(w, h, bpp, levels);
+                                    let src = obj.data[6]
+                                        .wrapping_add(chain.wrapping_mul(face))
+                                        .wrapping_add(mip_offset_bytes(
+                                            w, h, bpp, level,
+                                        ));
+                                    let (mw, _) = mip_dims(w, h, level);
+                                    submit_texture_upload_from(
+                                        m,
+                                        this,
+                                        level,
+                                        src,
+                                        mw.saturating_mul(bpp),
+                                        None,
+                                        face,
+                                    );
+                                } else if obj.kind
+                                    == "IDirect3DVolumeTexture8"
+                                {
+                                    let bpp = d3d_fmt_bpp(fmt).max(1);
+                                    let base = obj.data[6].wrapping_add(
+                                        mip_offset_bytes_3d(
+                                            w, h, depth, bpp, level,
+                                        ),
+                                    );
+                                    let (mw, mh) = mip_dims(w, h, level);
+                                    let md = mip_depth(depth, level);
+                                    submit_texture_upload_box(
+                                        m,
+                                        this,
+                                        level,
+                                        base,
+                                        mw.saturating_mul(bpp),
+                                        Some((0, 0, 0, mw, mh, md)),
+                                    );
+                                } else {
+                                    submit_texture_upload(m, this, level, None);
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        m.com_set_data(this, 4, 0);
+                        m.com_set_data(this, 5, 0);
+                    }
+                }
+            }
+            "IDirect3DVertexBuffer8" | "IDirect3DIndexBuffer8" => {
+                if obj.data.len() < 5 {
+                    continue;
+                }
+                let (addr, len) = (obj.data[0], obj.data[1]);
+                // Idem textura: id gravado não se destrói aqui.
+                let usage = if obj.kind == "IDirect3DVertexBuffer8" {
+                    BufferUsage::Vertex
+                } else {
+                    BufferUsage::Index
+                };
+                let created = m.gpu.as_mut().and_then(|g| {
+                    g.create_buffer(BufferDesc {
+                        size: len.max(4) as u64,
+                        usage,
+                        dynamic: false,
+                    })
+                    .ok()
+                });
+                match created {
+                    Some(res) => {
+                        m.savestate_gpu_ids.push(res.0);
+                        m.com_set_data(this, 3, res.0);
+                        m.com_set_data(this, 4, 1);
+                        if addr != 0 && len > 0 {
+                            if let Ok(bytes) = m.mem.slice(addr, len as usize) {
+                                let bytes = bytes.to_vec();
+                                if let Some(gpu) = m.gpu.as_mut() {
+                                    let _ =
+                                        gpu.update_buffer_ref(res, 0, &bytes);
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        m.com_set_data(this, 3, 0);
+                        m.com_set_data(this, 4, 0);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(gpu) = m.gpu.as_mut() {
+        let _ = gpu.flush();
     }
 }
