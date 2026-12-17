@@ -4155,7 +4155,7 @@ const DS8_HWND: usize = 1;
 const DS8_SPEAKER_CONFIG: usize = 2; // DSSPEAKER_STEREO|GEOMETRY_NARROW (0x12)
 
 /// Slots de dados do `IDirectSoundBuffer8` (criado com [`DSBUF_SLOTS`]).
-const DSBUF_SLOTS: usize = 25;
+const DSBUF_SLOTS: usize = 26;
 const DSBUF_VOLUME: usize = 0; // i32, default 0 (DSBVOLUME_MAX)
 const DSBUF_PAN: usize = 1; // i32, default 0 (centro)
 const DSBUF_FREQ: usize = 2; // u32, default = nSamplesPerSec do formato
@@ -4191,6 +4191,13 @@ const DSBUF_ANCHOR_HI: usize = 21; // now_micros() do último avanço, high
 // teto (streaming); Play sem pré-preenchimento assume buffer cheio.
 const DSBUF_WCAP_LO: usize = 23; // teto de bytes escritos, low
 const DSBUF_WCAP_HI: usize = 24; // teto de bytes escritos, high
+// Slot 25: 1 = buffer comprovadamente streaming nesta sessão de Play
+// (pré-preenchimento parcial ou Unlock com o buffer tocando). Só nesses
+// o teto de escrita limita o cursor: um buffer estático em loop
+// (pré-preenchido inteiro, sem refill) tem que girar para sempre —
+// com o teto cru ele travava no fim da 1ª volta (música do Antz,
+// notificações de loop e o re-push do sink morriam juntos).
+const DSBUF_STREAM_SEEN: usize = 25;
 const DSBUF_ANCHORED: usize = 22; // 1 = a âncora é válida (o `Play`
                                    // pode acontecer com `now_micros() == 0`
                                    // — no início da execução ou em testes —
@@ -4963,6 +4970,18 @@ fn dsbuf_set_wcap(m: &mut Machine, this: Address, cap: u64) {
     m.com_set_data(this, DSBUF_WCAP_HI, (cap >> 32) as u32);
 }
 
+/// Teto efetivo do cursor de reprodução em loop: o write cursor
+/// acumulado, mas só para buffer comprovadamente streaming
+/// (`DSBUF_STREAM_SEEN`). Buffer estático em loop não tem teto — o
+/// conteúdo inteiro já está lá e o DirectSound real gira sem parar.
+fn dsbuf_play_cap(m: &Machine, this: Address) -> u64 {
+    if m.com_data(this, DSBUF_STREAM_SEEN) != 0 {
+        dsbuf_wcap(m, this)
+    } else {
+        u64::MAX
+    }
+}
+
 /// (Re-)ancora o cursor virtual de um buffer no cursor guardado, com a
 /// âncora em `now`. Chamado pelo `Play` (e pelo `SetCurrentPosition` com
 /// o buffer tocando): sem isto o 1º poll depois do `Play` calcularia o
@@ -5013,7 +5032,7 @@ fn dsbuf_live_position(m: &Machine, this: Address) -> u32 {
     let b = bytes as u64;
     if m.com_data(this, DSBUF_LOOPING) != 0 {
         // Cursor de reprodução não passa do write cursor acumulado.
-        let total = dsbuf_vpos(m, this).saturating_add(adv).min(dsbuf_wcap(m, this));
+        let total = dsbuf_vpos(m, this).saturating_add(adv).min(dsbuf_play_cap(m, this));
         (total % b) as u32
     } else {
         (pos as u64 + adv).min(b) as u32
@@ -5179,7 +5198,7 @@ fn dsbuf_poll_one(m: &mut Machine, this: Address, now: u64) {
     let mut capped = false;
     let new_vpos = if looping {
         let want = vpos.saturating_add(adv);
-        let cap = dsbuf_wcap(m, this);
+        let cap = dsbuf_play_cap(m, this);
         if want > cap {
             capped = true;
             cap.max(vpos)
@@ -5846,6 +5865,7 @@ fn idirect_sound8(
             data[DSBUF_STREAMING] = 0;
             data[DSBUF_WCAP_LO] = 0;
             data[DSBUF_WCAP_HI] = 0;
+            data[DSBUF_STREAM_SEEN] = 0;
             let buf = m.create_com_object(
                 "IDirectSoundBuffer8",
                 crate::IDIRECTSOUNDBUFFER8,
@@ -5947,9 +5967,10 @@ fn idirect_sound_buffer8(
         // GetCurrentPosition(pPlay, pWrite): devolve o cursor de
         // reprodução, que AVANÇA enquanto o buffer toca (relógio virtual,
         // mesma base das notificações — ver `dsbuf_live_position`) e
-        // congela no `Stop` / no fim do buffer sem loop. Os dois cursores
-        // são iguais — num buffer que nunca toca, o cursor de escrita é o
-        // de reprodução. (O congelamento antigo era contorno para um
+        // congela no `Stop` / no fim do buffer sem loop. Tocando, o
+        // cursor de escrita vai ~20 ms à frente do de reprodução
+        // (latência do mixer, ver abaixo); parado, os dois coincidem.
+        // (O congelamento antigo era contorno para um
         // fault do decodificador de áudio do jogo em ~0x3c00; com o
         // cursor derivado do vpos do poll — e validado por Antz 500M
         // 33/266 + Batman 500M 102/700 exatos — o avanço é o
@@ -6149,6 +6170,13 @@ fn idirect_sound_buffer8(
                 if dsbuf_wcap(m, this) == 0 {
                     dsbuf_set_wcap(m, this, m.com_data(this, DSBUF_BYTES) as u64);
                 }
+                // Pré-preenchimento parcial = padrão streaming (o MSS
+                // enche metade e refaz a outra tocando): o teto de
+                // escrita vale desde o Play. Cheio/sem pré-preenchimento
+                // = estático até um Unlock tocando provar o contrário.
+                let bytes_now = m.com_data(this, DSBUF_BYTES) as u64;
+                let partial = dsbuf_wcap(m, this) < bytes_now;
+                m.com_set_data(this, DSBUF_STREAM_SEEN, u32::from(partial));
                 let pos = m.com_data(this, DSBUF_POSITION);
                 let bytes = m.com_data(this, DSBUF_BYTES);
                 if bytes > pos {
@@ -6272,6 +6300,9 @@ fn idirect_sound_buffer8(
                 let written = (b1 as u64).saturating_add(b2 as u64);
                 let cap = dsbuf_wcap(m, this);
                 let cap = if m.com_data(this, DSBUF_PLAYING) != 0 {
+                    // Refill com o buffer tocando: streaming comprovado
+                    // — a partir daqui o teto de escrita limita o cursor.
+                    m.com_set_data(this, DSBUF_STREAM_SEEN, 1);
                     cap.saturating_add(written)
                 } else {
                     cap.saturating_add(written)
