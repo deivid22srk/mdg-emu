@@ -82,3 +82,18 @@ fn shl_count_mascara_5_bits() {
     // shl eax, 33 == shl eax, 1.
     assert_eq!(run(&[0xC1, 0xE0, 0x21], 0x8000_0000, 0), (0, true, true));
 }
+
+#[test]
+fn rol_ror_contagem_multiplo_da_largura() {
+    // Regressão rodada 2 da Fase 4: cl=32 (cnt = 32 % 32 = 0 com
+    // c != 0) panica em `a >> 32` (shift-overflow) e as flags têm
+    // que ser preservadas (contagem efetiva 0). Idem cl=64 e imm=32.
+    // rol eax,cl (D3 C0) / ror eax,cl (D3 C8) / rol eax,32 (C1 C0 20).
+    assert_eq!(run(&[0xD3, 0xC0], 0xDEAD_BEEF, 32).0, 0xDEAD_BEEF);
+    assert_eq!(run(&[0xD3, 0xC8], 0xDEAD_BEEF, 32).0, 0xDEAD_BEEF);
+    assert_eq!(run(&[0xD3, 0xC0], 0xDEAD_BEEF, 64).0, 0xDEAD_BEEF);
+    assert_eq!(run(&[0xC1, 0xC0, 0x20], 0xDEAD_BEEF, 0).0, 0xDEAD_BEEF);
+    assert_eq!(run(&[0xC1, 0xC8, 0x20], 0xDEAD_BEEF, 0).0, 0xDEAD_BEEF);
+    // Flags preservadas: run() zera eflags; CF/OF continuam 0.
+    assert_eq!(run(&[0xD3, 0xC0], 0xDEAD_BEEF, 32), (0xDEAD_BEEF, false, false));
+}

@@ -1338,13 +1338,49 @@ fn submit_texture_upload_region(
     // Compacta linhas × fatias: o backend recebe `extent_depth` fatias
     // de `rh` linhas com `row_pitch = rw * bpp`.
     let row_bytes = (rw as usize).saturating_mul(bpp as usize);
-    let mut buf = vec![
-        0u8;
-        row_bytes
+    let total = row_bytes
             .saturating_mul(rh as usize)
-            .saturating_mul(rd as usize)
-    ];
+        .saturating_mul(rd as usize);
     let slice_pitch = src_pitch.saturating_mul(mh);
+    // Zero-copy (Fase 4, ACHADO-051): região já contígua na memória do
+    // guest (linha cheia, sem padding, fatias coladas) vai direto como
+    // fatia emprestada — sem alocar nem copiar p/ um Vec intermediário.
+    let contiguous = x0 == 0
+        && y0 == 0
+        && src_pitch as usize == row_bytes
+        && rh == mh
+        && (rd <= 1 || slice_pitch as usize == row_bytes * rh as usize);
+    if contiguous {
+        let src = src_bits.wrapping_add(z0.saturating_mul(slice_pitch));
+        if let Ok(data) = m.mem.slice(src, total) {
+            if let Some(gpu) = m.gpu.as_mut() {
+                let _ = gpu.update_texture_ref(
+                    GpuResource(gpu_id),
+                    level,
+                    (x0, y0),
+                    Extent2D {
+                        width: rw,
+                        height: rh,
+                    },
+                    data,
+                    rw.saturating_mul(bpp),
+                    layer,
+                    z0,
+                    rd,
+                );
+                m.counters.tex_uploads += 1;
+                m.counters.upload_zero_copy += 1;
+                m.counters.upload_zero_copy_bytes += total as u64;
+            }
+            return;
+        }
+        // Fatia inválida: cai p/ o caminho com cópia (que falha igual).
+    }
+    // Não contígua: compacta no scratch reutilizável da Machine (sem
+    // alocação por upload depois do primeiro; capacidade capada).
+    let mut buf = std::mem::take(&mut m.upload_scratch);
+    buf.clear();
+    buf.resize(total, 0);
     for z in 0..rd as usize {
         for row in 0..rh as usize {
             let src = src_bits
@@ -1353,26 +1389,31 @@ fn submit_texture_upload_region(
                 .wrapping_add(x0.saturating_mul(bpp));
             let dst = (z * rh as usize + row) * row_bytes;
             if m.mem.read(src, &mut buf[dst..dst + row_bytes]).is_err() {
+                m.upload_scratch = buf;
                 return;
             }
         }
     }
     if let Some(gpu) = m.gpu.as_mut() {
-        let _ = gpu.submit(GpuCommand::UpdateTexture {
-            texture: GpuResource(gpu_id),
-            mip: level,
-            offset: (x0, y0),
-            extent: Extent2D {
+        let _ = gpu.update_texture_ref(
+            GpuResource(gpu_id),
+            level,
+            (x0, y0),
+            Extent2D {
                 width: rw,
                 height: rh,
             },
-            data: buf,
-            row_pitch: rw.saturating_mul(bpp),
+            &buf,
+            rw.saturating_mul(bpp),
             layer,
-            offset_z: z0,
-            extent_depth: rd,
-        });
+            z0,
+            rd,
+        );
         m.counters.tex_uploads += 1;
+    }
+    // Devolve o scratch, mas não retém capacidade gigante p/ sempre.
+    if buf.capacity() <= 16 * 1024 * 1024 {
+        m.upload_scratch = buf;
     }
 }
 
@@ -6799,15 +6840,31 @@ fn vb_upload_to_gpu_range(m: &mut Machine, vb: Address, off: u32, size: u32) {
         ((off as u64 + size as u64).min(len as u64)) as usize
     };
     if has_gpu && base != 0 && end > start {
-        let mut data = vec![0u8; end - start];
-        let _ = m.mem.read(base + start as u32, &mut data);
-        if let Some(backend) = m.gpu.as_mut() {
-            let _ = backend.submit(GpuCommand::UpdateBuffer {
-                buffer: GpuResource(gpu),
-                offset: start as u64,
-                data,
-            });
-            m.counters.draw_update_buf += 1;
+        // Zero-copy (Fase 4): fatia direta da memória do guest; o
+        // backend consome antes de retornar. Antes: `vec![0u8]` +
+        // cópia guest→Vec + cópia Vec→host-visible a cada Unlock.
+        if let Ok(data) = m.mem.slice(base + start as u32, end - start) {
+            if let Some(backend) = m.gpu.as_mut() {
+                let _ = backend.update_buffer_ref(GpuResource(gpu), start as u64, data);
+                m.counters.draw_update_buf += 1;
+                m.counters.upload_zero_copy += 1;
+                m.counters.upload_zero_copy_bytes += (end - start) as u64;
+            }
+        } else if m.gpu.is_some() {
+            // Fatia inválida (rodada 2): antes o `read` falhava e o
+            // Vec zerado era subido mesmo assim; manter a semântica
+            // (zeros via scratch reutilizável, sem contar zero-copy)
+            // em vez de pular o upload em silêncio.
+            let mut buf = std::mem::take(&mut m.upload_scratch);
+            buf.clear();
+            buf.resize(end - start, 0);
+            if let Some(backend) = m.gpu.as_mut() {
+                let _ = backend.update_buffer_ref(GpuResource(gpu), start as u64, &buf);
+                m.counters.draw_update_buf += 1;
+            }
+            if buf.capacity() <= 16 * 1024 * 1024 {
+                m.upload_scratch = buf;
+            }
         }
     }
 }
@@ -10738,8 +10795,8 @@ fn emit_draw_up(
         m.counters.draw_up_drop += 1;
         return;
     }
-    let mut data = vec![0u8; nbytes as usize];
-    if m.mem.read(p_vertex_data, &mut data).is_err() {
+    // Zero-copy (Fase 4): valida a fatia do guest e sobe direto dela.
+    if m.mem.slice(p_vertex_data, nbytes as usize).is_err() {
         m.counters.draw_up_drop += 1;
         return;
     }
@@ -10748,11 +10805,12 @@ fn emit_draw_up(
         return;
     };
     if let Some(gpu) = m.gpu.as_mut() {
-        let _ = gpu.submit(GpuCommand::UpdateBuffer {
-            buffer: vb,
-            offset: 0,
-            data,
-        });
+        // SAFETY do empréstimo: `mem` e `gpu` são campos disjuntos da
+        // Machine; a fatia vive só durante a chamada síncrona.
+        let data = m.mem.slice(p_vertex_data, nbytes as usize).unwrap_or(&[]);
+        let _ = gpu.update_buffer_ref(vb, 0, data);
+        m.counters.upload_zero_copy += 1;
+        m.counters.upload_zero_copy_bytes += nbytes;
     } else {
         m.counters.draw_drop_no_gpu += 1;
         return;
@@ -10773,8 +10831,7 @@ fn emit_draw_up(
             m.counters.draw_up_drop += 1;
             return;
         }
-        let mut idata = vec![0u8; ibytes as usize];
-        if m.mem.read(p_index_data, &mut idata).is_err() {
+        if m.mem.slice(p_index_data, ibytes as usize).is_err() {
             m.counters.draw_up_drop += 1;
             return;
         }
@@ -10783,11 +10840,10 @@ fn emit_draw_up(
             return;
         };
         if let Some(gpu) = m.gpu.as_mut() {
-            let _ = gpu.submit(GpuCommand::UpdateBuffer {
-                buffer: ib,
-                offset: 0,
-                data: idata,
-            });
+            let idata = m.mem.slice(p_index_data, ibytes as usize).unwrap_or(&[]);
+            let _ = gpu.update_buffer_ref(ib, 0, idata);
+            m.counters.upload_zero_copy += 1;
+            m.counters.upload_zero_copy_bytes += ibytes;
         } else {
             m.counters.draw_drop_no_gpu += 1;
             return;

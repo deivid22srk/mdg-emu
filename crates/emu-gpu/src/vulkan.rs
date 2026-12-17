@@ -361,6 +361,40 @@ pub struct VulkanConfig {
     pub pipeline_cache_path: Option<String>,
 }
 
+/// Caminho padrão do pipeline cache persistente (Fase 4, ACHADO-029:
+/// o cache existia mas todos os callers passavam `None`).
+/// `EMU_PIPELINE_CACHE` manda: caminho explícito, ou vazio/`0`/`none`
+/// desliga. Sem a env: `$XDG_CACHE_HOME/mdg-emu/pipeline_cache.bin`
+/// (ou `$HOME/.cache/...`). Sem HOME nem XDG: `None` (só memória).
+/// O diretório pai é criado na gravação (`Drop`).
+pub fn default_pipeline_cache_path() -> Option<String> {
+    pipeline_cache_path_from(
+        std::env::var("EMU_PIPELINE_CACHE").ok().as_deref(),
+        std::env::var("XDG_CACHE_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
+}
+
+/// Núcleo puro de [`default_pipeline_cache_path`] (testável sem env).
+fn pipeline_cache_path_from(
+    env_override: Option<&str>,
+    xdg_cache: Option<&str>,
+    home: Option<&str>,
+) -> Option<String> {
+    if let Some(v) = env_override {
+        let v = v.trim();
+        if v.is_empty() || v == "0" || v.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        return Some(v.to_string());
+    }
+    if let Some(x) = xdg_cache.filter(|x| !x.is_empty()) {
+        return Some(format!("{x}/mdg-emu/pipeline_cache.bin"));
+    }
+    home.filter(|h| !h.is_empty())
+        .map(|h| format!("{h}/.cache/mdg-emu/pipeline_cache.bin"))
+}
+
 /// Capacidades do physical device escolhido, consultadas UMA vez no init
 /// (`vkGetPhysicalDeviceFeatures2` + `vkGetPhysicalDeviceFormatProperties2`,
 /// ambos core em Vulkan 1.1 — nenhuma extensão nova). Consumidores:
@@ -6508,6 +6542,44 @@ impl GpuBackend for VulkanGpu {
         Ok(p)
     }
 
+    /// Zero-copy (Fase 4): copia direto da fatia do guest p/ a memória
+    /// host-visible, sem o `Vec` intermediário do comando dono.
+    fn update_buffer_ref(
+        &mut self,
+        buffer: GpuResource,
+        offset: u64,
+        data: &[u8],
+    ) -> EmuResult<()> {
+        self.update_buffer(buffer, offset, data)
+    }
+
+    /// Zero-copy (Fase 4): idem p/ textura (guest→staging direto).
+    #[allow(clippy::too_many_arguments)]
+    fn update_texture_ref(
+        &mut self,
+        texture: GpuResource,
+        mip: u32,
+        offset: (u32, u32),
+        extent: Extent2D,
+        data: &[u8],
+        row_pitch: u32,
+        layer: u32,
+        offset_z: u32,
+        extent_depth: u32,
+    ) -> EmuResult<()> {
+        self.update_texture(
+            texture,
+            mip,
+            offset,
+            extent,
+            data,
+            row_pitch,
+            layer,
+            offset_z,
+            extent_depth,
+        )
+    }
+
     fn submit(&mut self, cmd: GpuCommand) -> EmuResult<()> {
         match cmd {
             GpuCommand::Clear {
@@ -7201,6 +7273,9 @@ impl Drop for VulkanGpu {
                             // Nome único por processo: duas instâncias com o
                             // mesmo caminho não disputam o mesmo `.tmp`
                             // (escritas entrelaçadas gerariam cache rasgado).
+                            if let Some(parent) = std::path::Path::new(path).parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
                             let tmp = format!("{path}.tmp{}", std::process::id());
                             if std::fs::write(&tmp, &data).is_ok() {
                                 let _ = std::fs::rename(&tmp, path);
@@ -7762,6 +7837,38 @@ mod tests {
 
     /// Stride do FVF 0x144 (XYZRHW 16 + DIFFUSE 4 + TEX1 8).
     const FVF_144_STRIDE: u32 = 28;
+
+    #[test]
+    fn pipeline_cache_path_padrao_e_override() {
+        // Override explícito manda; vazio/0/none desliga.
+        assert_eq!(
+            pipeline_cache_path_from(Some("/tmp/x.bin"), Some("/xdg"), Some("/home/u")),
+            Some("/tmp/x.bin".to_string())
+        );
+        assert_eq!(
+            pipeline_cache_path_from(Some(""), None, Some("/home/u")),
+            None
+        );
+        assert_eq!(
+            pipeline_cache_path_from(Some("0"), None, Some("/home/u")),
+            None
+        );
+        assert_eq!(
+            pipeline_cache_path_from(Some("NONE"), None, Some("/home/u")),
+            None
+        );
+        // Sem override: XDG antes de HOME; sem nenhum, desligado.
+        assert_eq!(
+            pipeline_cache_path_from(None, Some("/xdg"), Some("/home/u")),
+            Some("/xdg/mdg-emu/pipeline_cache.bin".to_string())
+        );
+        assert_eq!(
+            pipeline_cache_path_from(None, None, Some("/home/u")),
+            Some("/home/u/.cache/mdg-emu/pipeline_cache.bin".to_string())
+        );
+        assert_eq!(pipeline_cache_path_from(None, None, None), None);
+        assert_eq!(pipeline_cache_path_from(None, Some(""), Some("")), None);
+    }
 
     #[test]
     fn format_vk_version_formata_major_minor_patch() {

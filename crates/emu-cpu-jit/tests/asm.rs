@@ -504,24 +504,25 @@ fn tradutor_guarda_de_fault_antes_de_cada_acesso() {
     let regs = Registers::default();
     let blk = translate(&code, 0x1000, &regs, false).unwrap();
     assert_eq!(blk.insn_count, 3);
-    // Marcador de fault: 1 insn por acesso (`movz w17, #packed`), SEM
-    // store no slot 13 (o run_block recupera pelo PC — ver `fault_sites`).
+    // Mapa host-PC->eip (Fase 4): NENHUMA insn de guarda emitida —
+    // os sítios vão no registro do bloco (`fault_sites`), sem
+    // marcador `movz w17` e sem store no slot 13.
     let str_slot13 = 0xB900_0000 | (13 << 10) | 10;
     assert_eq!(
         blk.code.iter().filter(|&&w| w == str_slot13).count(),
         0,
-        "o guarda não grava mais o slot 13"
+        "o guarda não grava o slot 13"
     );
     let is_marker = |w: &u32| (w & 0xFFE0_001F) == 0x5280_0000 | 17;
     assert_eq!(
         blk.code.iter().filter(|&w| is_marker(w)).count(),
-        2,
-        "um marcador por acesso à memória"
+        0,
+        "sem marcador por acesso (mapa host-PC)"
     );
-    // Valor empacotado (delta << 6) | count de cada acesso:
-    // 1º acesso: delta 0, count 0 → 0. 2º acesso: delta 7, count 2 → 450.
-    assert!(blk.code.contains(&(0x5280_0000 | (0_u32 << 5) | 17)));
-    assert!(blk.code.contains(&(0x5280_0000 | (450_u32 << 5) | 17)));
+    // Valor empacotado (delta << 8) | count de cada acesso:
+    // 1º acesso: delta 0, count 0 → 0. 2º acesso: delta 7, count 2.
+    let packed: Vec<u32> = blk.fault_sites.iter().map(|&(_, p)| p).collect();
+    assert_eq!(packed, vec![0, (7 << 8) | 2]);
     // STR W23, [X0, #56] (slot 14 = W_COUNT): só o epílogo (o guarda não
     // escreve mais a contagem aqui — ela vai empacotada no marcador).
     let str_slot14 = 0xB900_0000 | (14 << 10) | 23;
@@ -878,7 +879,11 @@ fn tradutor_epilogo_de_jmp_emite_encadeamento() {
     // até ele) e `adr x7, ...` (X7 = endereço do SETUP).
     assert!(blk.code.contains(&0x9400_0000), "bl placeholder");
     assert!(blk.code.contains(&0xD61F_00E0), "br x7");
-    let has_adr = |rd: u32| blk.code.iter().any(|&w| (w & 0x9F00_0000) == 0x1000_0000 && (w & 31) == rd);
+    let has_adr = |rd: u32| {
+        blk.code
+            .iter()
+            .any(|&w| (w & 0x9F00_0000) == 0x1000_0000 && (w & 31) == rd)
+    };
     assert!(has_adr(3), "adr x3 (endereço do b antecipado)");
     assert!(has_adr(7), "adr x7 (endereço do SETUP)");
 }

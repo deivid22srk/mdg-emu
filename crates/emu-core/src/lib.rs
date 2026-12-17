@@ -2833,12 +2833,14 @@ pub struct Machine {
     prof_interp_glue_samples: u64,
     prof_interp_ns: u64,
     prof_hle_ns: u64,
-    /// Por-função (só com `EMU_PROF=1`): "dll!func" → (chamadas, ns).
-    prof_hle_by_func: std::collections::HashMap<String, (u64, u64)>,
+    /// Por-função (só com `EMU_PROF=1`): (dll, func) → (chamadas, ns).
+    /// Chave `(Rc<str>, Rc<str>)` do thunk: sem `format!` por chamada
+    /// (ACHADO-051) — o relatório monta o "dll!func" só na impressão.
+    prof_hle_by_func: std::collections::HashMap<(std::rc::Rc<str>, std::rc::Rc<str>), (u64, u64)>,
     /// Cache de 1 entrada do lookup de thunk (o mesmo call-site COM repete
     /// a cada draw; o `HashMap` custava por iteração do loop principal).
     thunk_cache_eip: u32,
-    thunk_cache_val: Option<(std::rc::Rc<str>, std::rc::Rc<str>)>,
+    thunk_cache_val: Option<crate::thunks::ThunkEntry>,
     pub trace: bool,
     /// Imprime apenas chamadas HLE (diagnóstico leve; não imprime instruções).
     pub hle_trace: bool,
@@ -3340,6 +3342,11 @@ pub struct Machine {
     pub up_ib_ring: [(Option<emu_api::gpu::GpuResource>, u64); 2],
     /// Próximo slot do anel de IBs temporários.
     pub up_ib_next: usize,
+    /// Scratch reutilizável p/ compactar uploads de textura não
+    /// contíguos (Fase 4, ACHADO-051): antes cada `UnlockRect` alocava
+    /// um `Vec` novo do tamanho da textura. Capacidade retida é capada
+    /// na devolução (ver `submit_texture_upload_region`).
+    pub upload_scratch: Vec<u8>,
 }
 
 /// Fonte de vértices ativa definida por `SetStreamSource`.
@@ -3437,6 +3444,11 @@ pub struct RenderCounters {
     pub draw_tex_bound: u64,
     /// `GpuCommand::UpdateTexture` submetidos (uploads de `UnlockRect`).
     pub tex_uploads: u64,
+    /// Uploads (buffer+textura) submetidos zero-copy, direto da memória
+    /// do guest (Fase 4): o restante passou pelo scratch de compactação.
+    pub upload_zero_copy: u64,
+    /// Bytes de upload zero-copy (idem).
+    pub upload_zero_copy_bytes: u64,
     /// `CopyRects` para o backbuffer emitidos como blit diferido
     /// (`GpuCommand::BlitToRenderTarget` — o vídeo do Bob Esponja).
     pub copyrects_blit: u64,
@@ -3667,6 +3679,38 @@ fn is_sse_op2(op2: u8) -> bool {
     matches!(op2,
         0x10..=0x17 | 0x28..=0x2F | 0x50..=0x5F | 0x60..=0x76 | 0x7E | 0x7F
         | 0xAE | 0xC2 | 0xC4 | 0xC5 | 0xC6 | 0xD1..=0xF6 | 0xF8..=0xFE)
+}
+
+/// Janela de código entregue ao tradutor JIT (Fase 4, ACHADO-017:
+/// blocos maiores). Default 128 bytes (era 64); `EMU_JIT_BLOCK_BYTES`
+/// (16..=256) permite A/B sem recompilar. Lido uma vez.
+fn jit_block_bytes() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("EMU_JIT_BLOCK_BYTES")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.clamp(16, 256))
+            .unwrap_or(128)
+    })
+}
+
+/// Lê a janela de código em `eip` tolerando borda de região mapeada:
+/// tenta a janela inteira e reduz pela metade até caber (um bloco
+/// perto do fim da página não pode cair no interpretador só porque
+/// os 128 bytes cruzam p/ página não mapeada). Devolve quantos
+/// bytes válidos há em `buf` (0 = nem 16 bytes legíveis).
+fn read_code_window(mem: &emu_mem::GuestArena, eip: u32, buf: &mut [u8; 256]) -> usize {
+    let mut n = jit_block_bytes();
+    loop {
+        if mem.read(eip, &mut buf[..n]).is_ok() {
+            return n;
+        }
+        if n <= 16 {
+            return 0;
+        }
+        n /= 2;
+    }
 }
 
 impl Machine {
@@ -4203,6 +4247,7 @@ impl Machine {
             up_vb_next: 0,
             up_ib_ring: [(None, 0); 2],
             up_ib_next: 0,
+            upload_scratch: Vec::new(),
         };
         machine.init_registry();
         Ok(machine)
@@ -4974,9 +5019,7 @@ impl Machine {
         let n = self.threads.len();
         let ready: Vec<usize> = (1..=n)
             .map(|step| (self.cur_thread + step) % n)
-            .filter(|&idx| {
-                self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0
-            })
+            .filter(|&idx| self.threads[idx].state == 0 && self.threads[idx].suspend_count == 0)
             .collect();
         let first = *ready.first()?;
         let max_prio = ready
@@ -5957,7 +6000,7 @@ impl Machine {
                 self.thunk_cache_val = v.clone();
                 v
             };
-            if let Some((dll, func)) = thunk_hit {
+            if let Some((dll, func, resolved)) = thunk_hit {
                 if self.prof_enabled {
                     self.dbg_thunk_hit += 1;
                 }
@@ -5982,13 +6025,13 @@ impl Machine {
                     } else {
                         None
                     };
-                    let r = self.call_hle(&dll, &func);
+                    let r = self.call_hle(&dll, &func, self.regs.eip, resolved);
                     if let Some(t) = prof_t0 {
                         let ns = t.elapsed().as_nanos() as u64;
                         self.prof_hle_ns += ns;
                         let e = self
                             .prof_hle_by_func
-                            .entry(format!("{dll}!{func}"))
+                            .entry((dll.clone(), func.clone()))
                             .or_insert((0, 0));
                         e.0 += 1;
                         e.1 += ns;
@@ -6043,7 +6086,7 @@ impl Machine {
             // no interpretador. (Só ativo se `enable_jit(true)` e o dispositivo
             // permitir executar memória gerada.)
             if self.jit.is_some() {
-                let mut code = [0u8; 64];
+                let mut code = [0u8; 256];
                 let page_epoch = self.mem.page_write_epoch(self.regs.eip);
                 // Caminho quente: se o bloco já está compilado e a página não
                 // mudou, evita a cópia de 64 bytes checada (que dominava, já que
@@ -6055,7 +6098,12 @@ impl Machine {
                     .map(|j| j.is_cached(self.regs.eip, page_epoch))
                     .unwrap_or(false);
                 let need_bytes = !cached || self.verify_jit;
-                let bytes_ok = !need_bytes || self.mem.read(self.regs.eip, &mut code).is_ok();
+                let code_len = if need_bytes {
+                    read_code_window(&self.mem, self.regs.eip, &mut code)
+                } else {
+                    jit_block_bytes()
+                };
+                let bytes_ok = !need_bytes || code_len > 0;
                 if bytes_ok {
                     let base = self.mem.base() as *mut u8;
                     let mut covered = 0u32;
@@ -6136,7 +6184,7 @@ impl Machine {
                             jit.try_run_fpu(
                                 &mut self.regs,
                                 base,
-                                &code,
+                                &code[..code_len],
                                 &mut covered,
                                 &mut bailout,
                                 page_epoch,
@@ -6330,7 +6378,7 @@ impl Machine {
                             jit.try_run_fpu(
                                 &mut self.regs,
                                 base,
-                                &code,
+                                &code[..code_len],
                                 &mut covered,
                                 &mut bailout,
                                 page_epoch,
@@ -6958,20 +7006,43 @@ impl Machine {
     }
 
     /// Chama um handler HLE: lê argumentos, executa e retorna (`stdcall`).
-    fn call_hle(&mut self, dll: &str, func: &str) -> EmuResult<()> {
+    /// `resolved` é o handler cacheado no slot do thunk (Fase 4): com
+    /// ele, nenhum `resolve` roda no caminho quente; sem ele, resolve
+    /// uma vez e guarda no slot (só em caso de sucesso).
+    fn call_hle(
+        &mut self,
+        dll: &str,
+        func: &str,
+        thunk_eip: u32,
+        resolved: Option<crate::thunks::ResolvedHle>,
+    ) -> EmuResult<()> {
         // Métodos COM (`com:<kind>:<index>`)?
         if dll.eq_ignore_ascii_case("com") {
             return self.call_com(func);
         }
-        let (handler, convention, stack_args) = {
-            let f = self
-                .hle
-                .resolve(dll, func)
-                .ok_or_else(|| EmuError::UnimplementedImport {
-                    dll: dll.to_string(),
-                    function: func.to_string(),
-                })?;
-            (f.handler, f.convention, f.stack_args)
+        let (handler, convention, stack_args) = match resolved {
+            Some(r) => (r.handler, r.convention, r.stack_args),
+            None => {
+                let f =
+                    self.hle
+                        .resolve(dll, func)
+                        .ok_or_else(|| EmuError::UnimplementedImport {
+                            dll: dll.to_string(),
+                            function: func.to_string(),
+                        })?;
+                let r = crate::thunks::ResolvedHle {
+                    handler: f.handler,
+                    convention: f.convention,
+                    stack_args: f.stack_args,
+                };
+                self.thunks.set_resolved(thunk_eip, r);
+                if self.thunk_cache_eip == thunk_eip {
+                    if let Some(val) = self.thunk_cache_val.as_mut() {
+                        val.2 = Some(r);
+                    }
+                }
+                (r.handler, r.convention, r.stack_args)
+            }
         };
         // O topo da pilha é o endereço de retorno.
         let ret = self.mem.read_u32(self.regs.esp)?;
@@ -7298,9 +7369,10 @@ impl Machine {
             );
             let mut by: Vec<_> = self.prof_hle_by_func.iter().collect();
             by.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
-            for (name, (calls, ns)) in by.iter().take(15) {
+            for ((dll, func), (calls, ns)) in by.iter().take(15) {
                 eprintln!(
-                    "  [prof-hle] {name:44} calls={calls} {:.2}s",
+                    "  [prof-hle] {:44} calls={calls} {:.2}s",
+                    format!("{dll}!{func}"),
                     *ns as f64 / 1e9
                 );
             }
@@ -7322,10 +7394,11 @@ impl Machine {
                 "GetMessage",
                 "MsgWaitForMultipleObjects",
             ] {
-                for (name, (calls, ns)) in self.prof_hle_by_func.iter() {
-                    if name.contains(needle) {
+                for ((dll, func), (calls, ns)) in self.prof_hle_by_func.iter() {
+                    if func.contains(needle) {
                         eprintln!(
-                            "  [prof-hle-pacing] {name:44} calls={calls} {:.2}s",
+                            "  [prof-hle-pacing] {:44} calls={calls} {:.2}s",
+                            format!("{dll}!{func}"),
                             *ns as f64 / 1e9
                         );
                     }
@@ -7826,6 +7899,11 @@ impl Machine {
                 "[status] jit-dispatch disp_ra={} res_fast_null={} res_refuse_fk={} res_slow_regalloc={} res_slow_first={} res_slow_collide={} res_slow_epoch={} res_target_x87={} res_patch_oor={} regsync_entry_ns={} regsync_exit_ns={} discard_epoch={} unpatch_restored={}",
                 d.8, d.0, d.1, d.2, d.3, d.4, d.5, d.6, d.7, rse, rsx, dis, unp
             );
+            let ev = jit.eviction_stats();
+            eprintln!(
+                "[status] jit-evict evictions={} evicted={} live={} dead={}",
+                ev.0, ev.1, ev.2, ev.3
+            );
             let k = jit.resolve_fast_kinds();
             let w = jit.resolve_fast_words();
             eprintln!(
@@ -7833,6 +7911,10 @@ impl Machine {
                 k.0, k.1, k.2, k.3, k.4, k.5, w.0, w.1, w.2
             );
         }
+        eprintln!(
+            "[status] upload_zero_copy={} upload_zero_copy_bytes={}",
+            self.counters.upload_zero_copy, self.counters.upload_zero_copy_bytes
+        );
         // Amostragem de EIP: top 12 por thread (diagnóstico de loops quentes).
         // Mostra o DELTA desde o último status (e zera) — assim a última linha
         // reflete a janela atual, não o run inteiro.
@@ -10153,20 +10235,20 @@ impl HleContext for Machine {
                     self.thunk_cache_val = v.clone();
                     v
                 };
-                if let Some((dll, func)) = thunk_hit {
+                if let Some((dll, func, resolved)) = thunk_hit {
                     {
                         let prof_t0 = if self.prof_enabled {
                             Some(std::time::Instant::now())
                         } else {
                             None
                         };
-                        let r = self.call_hle(&dll, &func);
+                        let r = self.call_hle(&dll, &func, self.regs.eip, resolved);
                         if let Some(t) = prof_t0 {
                             let ns = t.elapsed().as_nanos() as u64;
                             self.prof_hle_ns += ns;
                             let e = self
                                 .prof_hle_by_func
-                                .entry(format!("{dll}!{func}"))
+                                .entry((dll.clone(), func.clone()))
                                 .or_insert((0, 0));
                             e.0 += 1;
                             e.1 += ns;
@@ -10195,8 +10277,13 @@ impl HleContext for Machine {
                         .as_ref()
                         .map(|j| j.is_cached(self.regs.eip, page_epoch))
                         .unwrap_or(false);
-                    let mut code = [0u8; 64];
-                    let bytes_ok = cached || self.mem.read(self.regs.eip, &mut code).is_ok();
+                    let mut code = [0u8; 256];
+                    let code_len = if cached {
+                        jit_block_bytes()
+                    } else {
+                        read_code_window(&self.mem, self.regs.eip, &mut code)
+                    };
+                    let bytes_ok = cached || code_len > 0;
                     if bytes_ok {
                         let base = self.mem.base() as *mut u8;
                         let mut covered = 0u32;
@@ -10213,7 +10300,7 @@ impl HleContext for Machine {
                             jit.try_run_fpu(
                                 &mut self.regs,
                                 base,
-                                &code,
+                                &code[..code_len],
                                 &mut covered,
                                 &mut bailout,
                                 page_epoch,
