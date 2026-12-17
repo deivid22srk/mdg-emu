@@ -31,22 +31,32 @@ val nativeAbis: List<String> = file("src/main/jniLibs")
     ?: emptyList()
 
 /**
- * Carrega credenciais de assinatura do arquivo keystore.properties (local) ou
- * de variáveis de ambiente (CI). Devolve null se não houver keystore.
+ * Carrega credenciais de assinatura de variáveis de ambiente (CI, via
+ * secrets) ou do arquivo keystore.properties (local). Devolve null se
+ * não houver keystore.
+ *
+ * O ambiente vence o arquivo local de propósito: o keystore.properties
+ * versionado hoje fazia o CI assinar com a chave do repo mesmo com os
+ * secrets MDG_STORE_* configurados. Com esta ordem, basta configurar os
+ * secrets para o CI passar a assinar com eles — e aí o keystore pode
+ * sair do git sem quebrar a assinatura de release.
  */
 fun loadSigningConfig(): Properties? {
     val props = Properties()
+    val storeFile = System.getenv("MDG_STORE_FILE")
+    if (storeFile != null) {
+        props["storeFile"] = storeFile
+        props["storePassword"] = System.getenv("MDG_STORE_PASSWORD") ?: ""
+        props["keyAlias"] = System.getenv("MDG_KEY_ALIAS") ?: ""
+        props["keyPassword"] = System.getenv("MDG_KEY_PASSWORD") ?: ""
+        return props
+    }
     val local = rootProject.file("keystore.properties")
     if (local.exists()) {
         local.inputStream().use(props::load)
         return props
     }
-    val storeFile = System.getenv("MDG_STORE_FILE") ?: return null
-    props["storeFile"] = storeFile
-    props["storePassword"] = System.getenv("MDG_STORE_PASSWORD") ?: ""
-    props["keyAlias"] = System.getenv("MDG_KEY_ALIAS") ?: ""
-    props["keyPassword"] = System.getenv("MDG_KEY_PASSWORD") ?: ""
-    return props
+    return null
 }
 
 android {

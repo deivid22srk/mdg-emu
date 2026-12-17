@@ -47,8 +47,14 @@ typedef HRESULT(__thiscall* CreateDeviceFn)(IDirect3D8*, UINT, UINT, HWND, DWORD
                                             IDirect3DDevice8**);
 typedef HRESULT(__stdcall* BeginSceneFn)(IDirect3DDevice8*);
 typedef HRESULT(__stdcall* EndSceneFn)(IDirect3DDevice8*);
-typedef HRESULT(__stdcall* ClearFn)(IDirect3DDevice8*, DWORD, void*, float, DWORD);
-typedef HRESULT(__stdcall* PresentFn)(IDirect3DDevice8*, void*, void*, HWND);
+/* Clear(Count, pRects, Flags, Color, Z, Stencil) e
+ * Present(pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion):
+ * assinaturas reais do D3D8 — com args faltando o stdcall desequilibra
+ * a pilha e o binário gerado (mingw) faultava em vez de sair limpo. */
+typedef HRESULT(__stdcall* ClearFn)(IDirect3DDevice8*, DWORD, void*, DWORD,
+                                    DWORD, float, DWORD);
+typedef HRESULT(__stdcall* PresentFn)(IDirect3DDevice8*, void*, void*, HWND,
+                                      void*);
 typedef HRESULT(__stdcall* ReleaseFn)(void*);
 
 /* O entry-point do PE é `start` (linker --entry=start, subsystem console). */
@@ -95,9 +101,9 @@ void start(void) {
     PresentFn Present = (PresentFn)dev->vtable[17];
 
     BeginScene(dev);
-    Clear(dev, 0x1 /*TARGET*/ | 0x2 /*ZBUFFER*/, 0, 1.0f, 0);
+    Clear(dev, 0, 0, 0x1 /*TARGET*/ | 0x2 /*ZBUFFER*/, 0, 1.0f, 0);
     EndScene(dev);
-    Present(dev, 0, 0, 0);
+    Present(dev, 0, 0, 0, 0);
 
     ExitProcess(0);
 }

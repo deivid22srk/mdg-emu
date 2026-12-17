@@ -25,17 +25,28 @@ tools/validate-render.sh <path/to/Game.exe> [instruction-budget]
 ```
 
 The harness builds `emu-cli`, runs the game with `EMU_VULKAN=1`, counts
-Clear/Present/`BeginScene`/draws, saves a screenshot and prints a verdict.
-A run is deterministic for a given instruction budget, which makes
-before/after comparisons exact.
+Clear/Present/`BeginScene`/draws, saves a screenshot and prints a verdict
+(plus an `AUDIO_OK/NOK` verdict from the WAV sink it installs). A run is
+deterministic for a given instruction budget, which makes before/after
+comparisons exact.
+
+No binaries are committed (the only exception is `gradle-wrapper.jar`,
+the standard Gradle wrapper artifact). The test PEs under `tests/src/`
+are built on demand with `tools/build-tests.sh` (zig cc, or
+`i686-w64-mingw32-gcc` on Ubuntu/CI); the generated `tests/*.exe` are
+git-ignored. If you register a new HLE function, classify it in
+`tools/progress.py` and regenerate the progress map
+(`python3 tools/progress.py`) — CI runs `--check` and fails if the map
+is stale.
 
 ## Where help is needed
 
 The [progress map](docs/progress.md) is generated from the code and shows
 what exists and what doesn't. In rough order of impact:
 
-1. **Missing HLE modules.** Whole DLLs have no module yet (DirectDraw,
-   DirectPlay, most of D3DX8, shlwapi, ws2_32, imm32, comctl32, …). Each
+1. **Missing HLE modules.** Whole DLLs have no module yet (DirectPlay,
+   DirectMusic, most of D3DX8, shlwapi, ws2_32, imm32, …; DirectDraw and
+   comctl32 have only minimal modules). Each
    one is a well-scoped task: register the module, implement the entry
    points real games import, add tests. Issues labeled
    [`good first issue`](https://github.com/deivid22srk/mdg-emu/labels/good%20first%20issue)
