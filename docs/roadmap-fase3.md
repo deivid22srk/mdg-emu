@@ -175,3 +175,34 @@ regressão de 2026-12-16).
    tradutor de shaders ganhou m4x4/m4x3/m3x4/m3x3/m3x2 (matriz em
    cN), `lrp` sinalizado (já existia), dp3 mascara w e opcodes
    FOrdLessThan/GreaterThanEqual corrigidos (184/190).
+
+## Rodada 3 (fix/fase3-audio-chiadeira, pré-APK do crítico 7,8/10)
+
+- **Savestate antigo**: `IDirectSoundBuffer8` salvo com 26 slots
+  ganha pad p/ 30 no decode (`pad_dsbuf_slots`); sem ele o `Lock`
+  pós-load devolvia bloco 0. Teste de regressão em
+  `save_state_roundtrip.rs`.
+- **Anel de diagnóstico (600 linhas)**: resumo `audio 1s` e log
+  `pull 1s` agregam 10 janelas (`audio 10s`/`pull 10s`, mesmos
+  campos); 1ª janela e janela com shortfall/dropped (Rust) ou
+  underrun/write_err (Kotlin) emitem na hora. Boot não é mais
+  evictado em ~5 min; a evidência do reteste (drift/shortfall/
+  underruns) continua no log exportado.
+- **Flush WAV/resampler**: `WavFileSink` emite o rabo do resampler
+  também no `Drop` (antes só `patch_header`) e o `emu-cli` chama
+  `flush_global_sink()` na saída (antes o `process::exit` pulava o
+  drop do sink global e o WAV saía curto: pré-buffer do mixer +
+  rabo). `global_frames` do `EMU_AUDIO_LOG` passa a incluir o
+  drenado no flush. Teste `wav_drop_sem_flush_emite_rabo_do_resampler`.
+- **Churn rustfmt em `d3d8.rs` (cea1e6a) — NÃO revertido, decisão
+  documentada**: o arquivo atual é rustfmt-clean (diff 0); a versão
+  pré-cea1e6a tinha 1069 linhas de diff de fmt. O churn é a
+  formatação canônica do arquivo inteiro, não ruído arbitrário:
+  reverter = desformatar de propósito, reintroduzir a dívida de fmt
+  e recriar o mesmo churn no próximo `cargo fmt`. A reconstrução
+  token-a-token da formatação antiga também não é mecânica segura
+  (o patch `git diff -w` não aplica sobre a versão antiga: rewrap
+  de linhas não é whitespace por linha). Fica como está; o job de
+  lint segue não-bloqueante com baseline conhecido.
+- Merge continua **não aprovado** antes do reteste dos 4 jogos no
+  celular; APK de hipótese só em `apk-roadmap-fase3`.

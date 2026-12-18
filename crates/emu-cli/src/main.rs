@@ -1201,6 +1201,14 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         save_screenshot(&mut machine, &path);
     }
 
+    // Flush de áudio na saída: drena o mixer pendente ao sink e
+    // emite o rabo do resampler do WAV. Sem isto o `process::exit`
+    // dos braços abaixo pulava o drop do sink global e o WAV
+    // (`EMU_AUDIO_WAV`) saía curto vs. o total mixado (pré-buffer +
+    // rabo). Antes do snapshot/contadores p/ a evidência incluir o
+    // flush; `global_frames` passa a contar também o drenado aqui.
+    emu_audio::flush_global_sink();
+
     // Stats de áudio (`EMU_AUDIO_LOG=1`): o que o jogo empurrou ao sink
     // (frames/pushes da máquina) e os contadores globais do sink. Aqui,
     // antes do `match result`: os braços de erro fazem `process::exit` e

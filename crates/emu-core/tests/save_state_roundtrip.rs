@@ -527,3 +527,44 @@ fn relogio_deterministico_restaura_clock_exato() {
     assert_eq!(m.clock_micros, clock);
     assert_eq!(m.now_micros(), now);
 }
+
+#[test]
+fn savestate_antigo_dsbuf_26_slots_ganha_pad_e_lock_funciona() {
+    let _g = serial();
+    let mut m = machine_loop();
+    // Buffer como um save antigo gravava: 26 slots (antes de
+    // pushed/lock por buffer, slots 26..=29). Slot 3 = dwBufferBytes.
+    let mut data = vec![0u32; 26];
+    data[3] = 44100;
+    let buf = m
+        .create_com_object(
+            "IDirectSoundBuffer8",
+            emu_core::IDIRECTSOUNDBUFFER8,
+            data,
+        )
+        .unwrap();
+    let save = m.save_state().unwrap();
+
+    let mut m2 = emu_core::Machine::new().unwrap();
+    m2.load_state(&save).unwrap();
+    let obj = m2.com.by_this(buf).expect("buffer restaurado");
+    assert_eq!(obj.data.len(), 30, "pad dos slots novos no load");
+    assert_eq!(&obj.data[26..30], &[0, 0, 0, 0], "slots novos zerados");
+    assert_eq!(obj.data[3], 44100, "slots antigos preservados");
+
+    // O sintoma sem o pad: Lock devolvia bloco 0 (a escrita em
+    // DSBUF_LOCK_PTR era descartada e a releitura dava 0).
+    // machine_loop mapeou 0x0030_1000 (scratch de saída).
+    let out = 0x0030_1000u32;
+    let (ret, n) = emu_core::d3d8::dispatch(
+        &mut m2,
+        "IDirectSoundBuffer8",
+        11, // Lock
+        buf,
+        &[0, 4096, out, out + 4, out + 8, out + 12, 0, 0],
+    )
+    .unwrap();
+    assert_eq!((ret, n), (0, 7));
+    assert_ne!(m2.mem.read_u32(out).unwrap(), 0, "Lock devolve bloco real");
+    assert_eq!(m2.mem.read_u32(out + 4).unwrap(), 4096);
+}

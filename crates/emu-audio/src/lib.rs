@@ -555,84 +555,212 @@ fn stats_ring_shortfall(samples: u64) {
     }
 }
 
-/// Fecha e emite o resumo se a janela de 1 s venceu. `mixer_rate` é a
-/// taxa da linha do tempo (0 = mixer não iniciado); o drift compara os
-/// frames de saída do sink com os esperados dos frames drenados
+/// Agregação das janelas de 1 s antes de emitir no anel de
+/// diagnóstico (600 linhas): emitir 1 linha/s de áudio (+1/s do pull
+/// no LogStore) evictava os eventos de boot em ~5 min de sessão — o
+/// log exportado perdia justamente o começo. Regime: 1 linha a cada
+/// [`AUDIO_AGG_WINDOWS`] janelas somadas (`audio 10s ...`, mesmos
+/// campos, drift/ocupação sobre o total). Emissão imediata: a 1ª
+/// janela da sessão (evidência de boot), qualquer janela com
+/// shortfall/dropped (a anomalia que o reteste procura, sem esperar
+/// o agregado) e o agregado pendente quando o áudio silencia.
+const AUDIO_AGG_WINDOWS: u32 = 10;
+
+struct AudioAgg {
+    window: AudioWindow,
+    windows: u32,
+    emitted_once: bool,
+}
+
+static AUDIO_AGG: Mutex<AudioAgg> = Mutex::new(AudioAgg {
+    window: AudioWindow {
+        start: None,
+        mixer_pushes: 0,
+        mixer_frames_in: 0,
+        drain_chunks: 0,
+        drain_frames: 0,
+        chunk_hist: [0; 6],
+        sink_pushes: 0,
+        sink_frames_in: 0,
+        sink_frames_out: 0,
+        sink_out_rate: 0,
+        peak: 0,
+        clips: 0,
+        play: 0,
+        stop: 0,
+        setfreq: 0,
+        ring_occ_min: u64::MAX,
+        ring_occ_max: 0,
+        ring_occ_sum: 0,
+        ring_occ_n: 0,
+        ring_occ_hist: [0; 7],
+        ring_dropped: 0,
+        ring_shortfall_samples: 0,
+        ring_shortfall_events: 0,
+    },
+    windows: 0,
+    emitted_once: false,
+});
+
+fn audio_agg() -> std::sync::MutexGuard<'static, AudioAgg> {
+    AUDIO_AGG.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Soma `src` em `dst` (janelas agregadas). `start`/`sink_out_rate`
+/// ficam os mais recentes; ocupação min/max/histograma combinam.
+fn merge_window(dst: &mut AudioWindow, src: &AudioWindow) {
+    dst.mixer_pushes += src.mixer_pushes;
+    dst.mixer_frames_in += src.mixer_frames_in;
+    dst.drain_chunks += src.drain_chunks;
+    dst.drain_frames += src.drain_frames;
+    for (d, s) in dst.chunk_hist.iter_mut().zip(src.chunk_hist) {
+        *d += s;
+    }
+    dst.sink_pushes += src.sink_pushes;
+    dst.sink_frames_in += src.sink_frames_in;
+    dst.sink_frames_out += src.sink_frames_out;
+    if src.sink_out_rate > 0 {
+        dst.sink_out_rate = src.sink_out_rate;
+    }
+    dst.peak = dst.peak.max(src.peak);
+    dst.clips += src.clips;
+    dst.play += src.play;
+    dst.stop += src.stop;
+    dst.setfreq += src.setfreq;
+    dst.ring_occ_min = dst.ring_occ_min.min(src.ring_occ_min);
+    dst.ring_occ_max = dst.ring_occ_max.max(src.ring_occ_max);
+    dst.ring_occ_sum += src.ring_occ_sum;
+    dst.ring_occ_n += src.ring_occ_n;
+    for (d, s) in dst.ring_occ_hist.iter_mut().zip(src.ring_occ_hist) {
+        *d += s;
+    }
+    dst.ring_dropped += src.ring_dropped;
+    dst.ring_shortfall_samples += src.ring_shortfall_samples;
+    dst.ring_shortfall_events += src.ring_shortfall_events;
+}
+
+fn agg_should_emit(windows: u32, anomaly: bool, emitted_once: bool) -> bool {
+    !emitted_once || anomaly || windows >= AUDIO_AGG_WINDOWS
+}
+
+/// Formata o agregado acumulado e zera. `None` se nada acumulado.
+fn take_agg_line(agg: &mut AudioAgg, mixer_rate: u32, mixer_channels: u16) -> Option<String> {
+    if agg.windows == 0 {
+        return None;
+    }
+    let w = &agg.window;
+    let occ_min = if w.ring_occ_n > 0 { w.ring_occ_min } else { 0 };
+    let occ_mean = if w.ring_occ_n > 0 {
+        w.ring_occ_sum / w.ring_occ_n
+    } else {
+        0
+    };
+    let occ_med = {
+        let half = w.ring_occ_n / 2;
+        let mut acc = 0u64;
+        let mut label = "0";
+        for (i, &n) in w.ring_occ_hist.iter().enumerate() {
+            acc += n;
+            if acc > half {
+                label = RING_OCC_LABELS[i];
+                break;
+            }
+        }
+        label
+    };
+    let drift = if mixer_rate > 0 && w.sink_out_rate > 0 {
+        let expected = w.drain_frames as i64 * w.sink_out_rate as i64 / mixer_rate as i64;
+        w.sink_frames_out as i64 - expected
+    } else {
+        0
+    };
+    let line = format!(
+        "audio {}s mixer={}Hz/{}ch pushes={} frames_in={} drain_chunks={} drain_frames={} chunk_hist={:?} sink_pushes={} sink_in={} sink_out={} sink_rate={} drift_frames={} ring_occ_min={} ring_occ_med={} ring_occ_mean={} ring_occ_max={} ring_dropped={} ring_shortfall={}/{} peak={} clips={} play={} stop={} setfreq={}",
+        agg.windows,
+        mixer_rate,
+        mixer_channels,
+        w.mixer_pushes,
+        w.mixer_frames_in,
+        w.drain_chunks,
+        w.drain_frames,
+        w.chunk_hist,
+        w.sink_pushes,
+        w.sink_frames_in,
+        w.sink_frames_out,
+        w.sink_out_rate,
+        drift,
+        occ_min,
+        occ_med,
+        occ_mean,
+        w.ring_occ_max,
+        w.ring_dropped,
+        w.ring_shortfall_samples,
+        w.ring_shortfall_events,
+        w.peak,
+        w.clips,
+        w.play,
+        w.stop,
+        w.setfreq,
+    );
+    agg.window = AudioWindow {
+        ring_occ_min: u64::MAX,
+        ..AudioWindow::default()
+    };
+    agg.windows = 0;
+    agg.emitted_once = true;
+    Some(line)
+}
+
+/// Fecha a janela de 1 s se venceu e emite o resumo agregado (ver
+/// [`AUDIO_AGG_WINDOWS`]). `mixer_rate` é a taxa da linha do tempo
+/// (0 = mixer não iniciado); o drift compara os frames de saída do
+/// sink com os esperados dos frames drenados
 /// (`drain_frames * sink_rate / mixer_rate`) — com resampler com
 /// estado ele fica em ~0; o déficit antigo aparecia como ~-850/s.
 fn stats_maybe_emit(mixer_rate: u32, mixer_channels: u16) {
-    let line = {
+    let closed = {
         let mut w = audio_window();
         let now = std::time::Instant::now();
         let start = *w.start.get_or_insert(now);
         if now.duration_since(start) < std::time::Duration::from_secs(1) {
             return;
         }
-        // Janela silenciosa (sem push/dreno) não vira linha de log.
-        if w.mixer_pushes == 0 && w.drain_chunks == 0 && w.sink_pushes == 0 {
-            w.start = Some(now);
-            return;
-        }
-        let occ_min = if w.ring_occ_n > 0 { w.ring_occ_min } else { 0 };
-        let occ_mean = if w.ring_occ_n > 0 {
-            w.ring_occ_sum / w.ring_occ_n
+        let silent = w.mixer_pushes == 0 && w.drain_chunks == 0 && w.sink_pushes == 0;
+        let closed = std::mem::replace(
+            &mut *w,
+            AudioWindow {
+                start: Some(now),
+                ring_occ_min: u64::MAX,
+                ..AudioWindow::default()
+            },
+        );
+        if silent {
+            None
         } else {
-            0
-        };
-        let occ_med = {
-            let half = w.ring_occ_n / 2;
-            let mut acc = 0u64;
-            let mut label = "0";
-            for (i, &n) in w.ring_occ_hist.iter().enumerate() {
-                acc += n;
-                if acc > half {
-                    label = RING_OCC_LABELS[i];
-                    break;
+            Some(closed)
+        }
+    };
+    let line = {
+        let mut agg = audio_agg();
+        match closed {
+            // Silêncio: emite o agregado pendente (não perde a
+            // evidência parcial) e nada mais.
+            None => take_agg_line(&mut agg, mixer_rate, mixer_channels),
+            Some(window) => {
+                let anomaly = window.ring_shortfall_events > 0 || window.ring_dropped > 0;
+                merge_window(&mut agg.window, &window);
+                agg.windows += 1;
+                if agg_should_emit(agg.windows, anomaly, agg.emitted_once) {
+                    take_agg_line(&mut agg, mixer_rate, mixer_channels)
+                } else {
+                    None
                 }
             }
-            label
-        };
-        let drift = if mixer_rate > 0 && w.sink_out_rate > 0 {
-            let expected = w.drain_frames as i64 * w.sink_out_rate as i64 / mixer_rate as i64;
-            w.sink_frames_out as i64 - expected
-        } else {
-            0
-        };
-        let line = format!(
-            "audio 1s mixer={}Hz/{}ch pushes={} frames_in={} drain_chunks={} drain_frames={} chunk_hist={:?} sink_pushes={} sink_in={} sink_out={} sink_rate={} drift_frames={} ring_occ_min={} ring_occ_med={} ring_occ_mean={} ring_occ_max={} ring_dropped={} ring_shortfall={}/{} peak={} clips={} play={} stop={} setfreq={}",
-            mixer_rate,
-            mixer_channels,
-            w.mixer_pushes,
-            w.mixer_frames_in,
-            w.drain_chunks,
-            w.drain_frames,
-            w.chunk_hist,
-            w.sink_pushes,
-            w.sink_frames_in,
-            w.sink_frames_out,
-            w.sink_out_rate,
-            drift,
-            occ_min,
-            occ_med,
-            occ_mean,
-            w.ring_occ_max,
-            w.ring_dropped,
-            w.ring_shortfall_samples,
-            w.ring_shortfall_events,
-            w.peak,
-            w.clips,
-            w.play,
-            w.stop,
-            w.setfreq,
-        );
-        *w = AudioWindow {
-            start: Some(now),
-            ring_occ_min: u64::MAX,
-            ..AudioWindow::default()
-        };
-        line
+        }
     };
-    emu_api::diag::diag_log(line);
+    if let Some(line) = line {
+        emu_api::diag::diag_log(line);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1316,21 +1444,32 @@ impl AudioSink for WavFileSink {
         self.pushes
     }
     fn flush(&mut self) {
-        // Emite o rabo do resampler (≤1 frame segurado) e fecha o header.
-        if let Some((_, _, r)) = self.resampler.as_mut() {
-            let tail = r.flush();
-            self.write_converted(&tail);
-        }
-        self.patch_header();
+        self.flush_tail();
     }
     fn output_rate(&self) -> u32 {
         self.sample_rate
     }
 }
 
+impl WavFileSink {
+    /// Emite o rabo do resampler (frames segurados p/ interpolação,
+    /// ≤2) e fecha o header. Idempotente: o resampler zera no
+    /// `flush`, então flush+drop não duplica o rabo.
+    fn flush_tail(&mut self) {
+        if let Some((_, _, r)) = self.resampler.as_mut() {
+            let tail = r.flush();
+            self.write_converted(&tail);
+        }
+        self.patch_header();
+    }
+}
+
 impl Drop for WavFileSink {
     fn drop(&mut self) {
-        self.patch_header();
+        // Antes só patch_header: quem terminava sem flush explícito
+        // (drop do sink global, troca de sink) perdia o rabo do
+        // resampler e o WAV saía curto vs. o total drenado.
+        self.flush_tail();
     }
 }
 
@@ -1650,6 +1789,29 @@ mod tests {
         assert_eq!(samples, vec![10, -10, 100, 100, 300, 300]);
     }
 
+    #[test]
+    fn wav_drop_sem_flush_emite_rabo_do_resampler() {
+        // Saída sem flush explícito (drop): o rabo segurado pelo
+        // resampler tem que ir ao arquivo. 22 frames @22050 mono ->
+        // round(22*48000/22050) = 48 frames @48000 estéreo; sem o
+        // flush no drop saíam só os 46 emitidos pelo process.
+        let path = temp_wav("drop_flush");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut sink = WavFileSink::new_with_format(&path, 48000, 2);
+            sink.push_i16(&[1000i16; 22], 22050, 1);
+            // sem sink.flush(): o drop fecha.
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(bytes.len(), 44 + 48 * 4, "48 frames estéreo no WAV");
+        assert_eq!(
+            u32::from_le_bytes(bytes[40..44].try_into().unwrap()),
+            48 * 4,
+            "header data_bytes acompanha o rabo"
+        );
+    }
+
     /// Serializa os testes que tocam o sink global / mixer global (estado
     /// compartilhado do processo): sem isto dois testes em paralelo roubam
     /// o sink um do outro e o mixer mistura os pushes dos dois.
@@ -1774,6 +1936,61 @@ mod tests {
                 "src={src}: déficit sem estado devia ser >500/s, foi {deficit_per_sec}"
             );
         }
+    }
+
+    #[test]
+    fn resumo_audio_agrega_10s_e_anomalia_emite_na_hora() {
+        // Regime: só emite no teto de janelas agregadas.
+        assert!(!agg_should_emit(1, false, true));
+        assert!(!agg_should_emit(AUDIO_AGG_WINDOWS - 1, false, true));
+        assert!(agg_should_emit(AUDIO_AGG_WINDOWS, false, true));
+        // 1ª janela e anomalia (shortfall/dropped) emitem já.
+        assert!(agg_should_emit(1, false, false));
+        assert!(agg_should_emit(3, true, true));
+
+        // Merge soma contadores e combina ocupação (min/max/hist).
+        let mut dst = AudioWindow {
+            ring_occ_min: u64::MAX,
+            ..AudioWindow::default()
+        };
+        let a = AudioWindow {
+            mixer_pushes: 10,
+            drain_frames: 22050,
+            sink_frames_out: 48000,
+            sink_out_rate: 48000,
+            peak: 100,
+            ring_occ_min: 5000,
+            ring_occ_max: 9000,
+            ring_occ_sum: 14000,
+            ring_occ_n: 2,
+            ..AudioWindow::default()
+        };
+        let mut b = AudioWindow {
+            mixer_pushes: 12,
+            drain_frames: 22050,
+            sink_frames_out: 47999,
+            sink_out_rate: 48000,
+            peak: 200,
+            ring_occ_min: 0,
+            ring_occ_max: 7000,
+            ring_occ_sum: 7000,
+            ring_occ_n: 2,
+            ring_shortfall_samples: 48,
+            ring_shortfall_events: 1,
+            ..AudioWindow::default()
+        };
+        b.chunk_hist[0] = 5;
+        merge_window(&mut dst, &a);
+        merge_window(&mut dst, &b);
+        assert_eq!(dst.mixer_pushes, 22);
+        assert_eq!(dst.drain_frames, 44100);
+        assert_eq!(dst.sink_frames_out, 95999);
+        assert_eq!(dst.peak, 200);
+        assert_eq!(dst.ring_occ_min, 0);
+        assert_eq!(dst.ring_occ_max, 9000);
+        assert_eq!(dst.ring_occ_n, 4);
+        assert_eq!(dst.chunk_hist[0], 5);
+        assert_eq!(dst.ring_shortfall_events, 1);
     }
 
     #[test]

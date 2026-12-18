@@ -4880,6 +4880,17 @@ const DS8_SPEAKER_CONFIG: usize = 2; // DSSPEAKER_STEREO|GEOMETRY_NARROW (0x12)
 
 /// Slots de dados do `IDirectSoundBuffer8` (criado com [`DSBUF_SLOTS`]).
 const DSBUF_SLOTS: usize = 30;
+
+/// Migração de savestate antigo: buffers salvos antes dos slots
+/// 26..=29 (pushed/lock por buffer) têm só 26 slots. Sem o pad,
+/// `com_set_data` descarta as escritas nos slots novos em silêncio e
+/// o `Lock` relê `DSBUF_LOCK_PTR == 0` — devolve bloco 0 ao guest.
+/// Chamado pelo decode do savestate para todo objeto COM.
+pub(crate) fn pad_dsbuf_slots(kind: &str, data: &mut Vec<u32>) {
+    if kind == "IDirectSoundBuffer8" && data.len() < DSBUF_SLOTS {
+        data.resize(DSBUF_SLOTS, 0);
+    }
+}
 const DSBUF_VOLUME: usize = 0; // i32, default 0 (DSBVOLUME_MAX)
 const DSBUF_PAN: usize = 1; // i32, default 0 (centro)
 const DSBUF_FREQ: usize = 2; // u32, default = nSamplesPerSec do formato

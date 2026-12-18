@@ -1761,6 +1761,10 @@ fn decode_d3d8(payload: &[u8], version: u32) -> EmuResult<D3d8State> {
         for _ in 0..nd {
             data.push(r.read_u32()?);
         }
+        // Save antigo: IDirectSoundBuffer8 tinha 26 slots (antes de
+        // pushed/lock por buffer). Pad p/ o tamanho atual — sem isto
+        // o Lock pós-load devolve bloco 0 (ver pad_dsbuf_slots).
+        crate::d3d8::pad_dsbuf_slots(kind, &mut data);
         objects.push(ComObject {
             id,
             kind,

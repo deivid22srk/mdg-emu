@@ -654,13 +654,24 @@ class GameSession(private val appContext: android.content.Context) {
             val buf = ShortArray(PULL_CHUNK_SAMPLES)
             // Instrumentação por segundo (vai ao log exportado): sem
             // isto o log só tinha 2 linhas de áudio e underrun/drift
-            // eram invisíveis no reteste.
+            // eram invisíveis no reteste. As janelas de 1 s são
+            // AGREGADAS (1 linha a cada 10 s, `pull 10s ...`): 1
+            // linha/s evictava o boot do LogStore/anel em ~5 min.
+            // Emissão imediata: 1ª janela e janela com
+            // underrun/write_err (a anomalia do reteste).
             var statWindowStart = SystemClock.elapsedRealtime()
             var statWrittenFrames = 0L
             var statWriteErr = 0
             var statShortReads = 0
             var statEmptyReads = 0
             var statUnderrunsPrev = 0
+            var aggWindows = 0
+            var aggWrittenFrames = 0L
+            var aggUnderruns = 0
+            var aggWriteErr = 0
+            var aggShortReads = 0
+            var aggEmptyReads = 0
+            var aggEmittedOnce = false
             var totalWrittenFrames = 0L
             var trackPaused = false
             try {
@@ -719,14 +730,31 @@ class GameSession(private val appContext: android.content.Context) {
                         val head = runCatching {
                             audioTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
                         }.getOrDefault(0L)
-                        LogStore.log(
-                            "audio",
-                            "pull 1s written_frames=$statWrittenFrames " +
-                                "underruns=${underruns - statUnderrunsPrev} " +
-                                "write_err=$statWriteErr short_reads=$statShortReads " +
-                                "empty_reads=$statEmptyReads " +
-                                "buffered_frames=${totalWrittenFrames - head}",
-                        )
+                        val windowUnderruns = underruns - statUnderrunsPrev
+                        aggWindows++
+                        aggWrittenFrames += statWrittenFrames
+                        aggUnderruns += windowUnderruns
+                        aggWriteErr += statWriteErr
+                        aggShortReads += statShortReads
+                        aggEmptyReads += statEmptyReads
+                        val anomaly = windowUnderruns > 0 || statWriteErr > 0
+                        if (!aggEmittedOnce || anomaly || aggWindows >= 10) {
+                            LogStore.log(
+                                "audio",
+                                "pull ${aggWindows}s written_frames=$aggWrittenFrames " +
+                                    "underruns=$aggUnderruns " +
+                                    "write_err=$aggWriteErr short_reads=$aggShortReads " +
+                                    "empty_reads=$aggEmptyReads " +
+                                    "buffered_frames=${totalWrittenFrames - head}",
+                            )
+                            aggWindows = 0
+                            aggWrittenFrames = 0
+                            aggUnderruns = 0
+                            aggWriteErr = 0
+                            aggShortReads = 0
+                            aggEmptyReads = 0
+                            aggEmittedOnce = true
+                        }
                         statWindowStart = nowMs
                         statWrittenFrames = 0
                         statWriteErr = 0
