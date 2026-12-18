@@ -493,7 +493,7 @@ pub fn poll(m: &mut Machine) {
     let now = m.now_micros();
     let mut done: Vec<(u32, u32, u32, u32, u32)> = Vec::new(); // (hdr, handle, cb, kind, instance)
                                                                // Amostras vencidas a empurrar: (samples, rate, channels, start_us).
-    let mut release: Vec<(Vec<i16>, u32, u16, u64)> = Vec::new();
+    let mut release: Vec<(u64, Vec<i16>, u32, u16, u64)> = Vec::new();
     for dev in m.winmm.wave.iter_mut() {
         if dev.pause_start_us.is_some() {
             // Pausado: nada é liberado ao mixer nem concluído — o
@@ -516,6 +516,7 @@ pub fn poll(m: &mut Machine) {
                 let start_us = p.start_us
                     + (p.released_frames as u64).saturating_mul(1_000_000) / dev.rate.max(1) as u64;
                 release.push((
+                    dev.handle as u64 | 0xA000_0000,
                     p.samples[from..to].to_vec(),
                     dev.rate,
                     dev.channels,
@@ -541,8 +542,8 @@ pub fn poll(m: &mut Machine) {
         }
     }
     if emu_audio::has_global_sink() {
-        for (samples, rate, channels, start_us) in release {
-            emu_audio::mixer_push(&samples, rate, channels, 0, start_us);
+        for (stream_id, samples, rate, channels, start_us) in release {
+            emu_audio::mixer_push(stream_id, &samples, rate, channels, 0, start_us);
         }
     }
     for (hdr, handle, callback, kind, instance) in done {
@@ -714,7 +715,12 @@ fn mci_play(ctx: &mut dyn HleContext, name: &str, from_ms: Option<u64>, to_ms: O
             if start_byte < end_byte {
                 let samples = decode_pcm(&data[start_byte..end_byte], ch, b, 0xFFFF_FFFF);
                 if !samples.is_empty() {
-                    emu_audio::mixer_push(&samples, r, ch, 0, now);
+                    let stream_id = 0xB000_0000u64
+                        | name
+                            .bytes()
+                            .fold(0u64, |a, b| a.wrapping_mul(131) ^ b as u64)
+                            & 0xFFFF_FFFF;
+                    emu_audio::mixer_push(stream_id, &samples, r, ch, 0, now);
                 }
             }
             let _ = (channels, bits);
@@ -1133,7 +1139,12 @@ pub fn play_sound_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if emu_audio::has_global_sink() {
         let samples = decode_pcm(&data, ch, bits, 0xFFFF_FFFF);
         if !samples.is_empty() {
-            emu_audio::mixer_push(&samples, rate, ch, 0, ctx.now_micros());
+            let stream_id = 0xC000_0000u64
+                | path
+                    .bytes()
+                    .fold(0u64, |a, b| a.wrapping_mul(131) ^ b as u64)
+                    & 0xFFFF_FFFF;
+            emu_audio::mixer_push(stream_id, &samples, rate, ch, 0, ctx.now_micros());
         }
     }
     Ok(1)
@@ -1157,7 +1168,12 @@ pub fn snd_play_sound_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if emu_audio::has_global_sink() {
         let samples = decode_pcm(&data, ch, bits, 0xFFFF_FFFF);
         if !samples.is_empty() {
-            emu_audio::mixer_push(&samples, rate, ch, 0, ctx.now_micros());
+            let stream_id = 0xC000_0000u64
+                | path
+                    .bytes()
+                    .fold(0u64, |a, b| a.wrapping_mul(131) ^ b as u64)
+                    & 0xFFFF_FFFF;
+            emu_audio::mixer_push(stream_id, &samples, rate, ch, 0, ctx.now_micros());
         }
     }
     Ok(1)

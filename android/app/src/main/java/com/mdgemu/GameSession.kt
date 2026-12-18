@@ -115,6 +115,7 @@ class GameSession(private val appContext: android.content.Context) {
     private var lastConfigAt = 0L
     private var gpuStatusLogged = false
     private var presentStatusLogged = false
+    private var lastPresentStatus = ""
     private var jitStatusLogged = false
 
     fun prepare(game: GameEntry, settings: EffectiveSettings) {
@@ -229,10 +230,12 @@ class GameSession(private val appContext: android.content.Context) {
     fun onTrimMemory(level: Int) {
         LogStore.log("game", "onTrimMemory level=$level")
         runCatching { NativeBridge.nativeTrimMemory(level) }
-        // TRIM_MEMORY_RUNNING_CRITICAL = 15.
-        if (level >= 15 && state is GameRuntimeState.Running) {
-            pause()
-        }
+        // NÃO pausar por trim: TRIM_MEMORY_UI_HIDDEN (20) e
+        // BACKGROUND (40) disparam com o app em uso (seletor de
+        // arquivos, drawer) e nada retomava o jogo depois — tela
+        // congelada branca com present_ok=0 (reteste 2026-12-18).
+        // Pressão de memória só solta caches no núcleo; pausa é
+        // decisão do usuário (drawer) ou do ON_PAUSE da Activity.
     }
 
     /**
@@ -332,9 +335,16 @@ class GameSession(private val appContext: android.content.Context) {
         // Present): contadores ok/erros por estágio e o último erro — é o
         // diagnóstico da tela branca quando o Vulkan inicializa mas nada
         // aparece. O status final (totais da sessão) é logado no stop.
-        if (!presentStatusLogged) {
+        // Periódico (a cada refresh, ~5 s) e só quando muda: se a
+        // thread do guest travar dentro do driver, o último BEGIN
+        // sem END do anel de diagnóstico aparece no log mesmo sem a
+        // sessão encerrar — antes só o 1º status era logado e o
+        // final só na morte da thread, então um hang não deixava
+        // evidência nenhuma.
+        run {
             val present = runCatching { NativeBridge.nativePresentStatus() }.getOrDefault("")
-            if (present.isNotBlank()) {
+            if (present.isNotBlank() && present != lastPresentStatus) {
+                lastPresentStatus = present
                 presentStatusLogged = true
                 LogStore.log("native", present)
             }
@@ -470,6 +480,7 @@ class GameSession(private val appContext: android.content.Context) {
         }
         gpuStatusLogged = false
         presentStatusLogged = false
+        lastPresentStatus = ""
         jitStatusLogged = false
         audioStatusLogged = false
         // Launch enfileirado durante o encerramento: agora pode sair.
@@ -641,6 +652,28 @@ class GameSession(private val appContext: android.content.Context) {
         audioDrainThread = Thread({
             var audioTrack: AudioTrack? = null
             val buf = ShortArray(PULL_CHUNK_SAMPLES)
+            // Instrumentação por segundo (vai ao log exportado): sem
+            // isto o log só tinha 2 linhas de áudio e underrun/drift
+            // eram invisíveis no reteste. As janelas de 1 s são
+            // AGREGADAS (1 linha a cada 10 s, `pull 10s ...`): 1
+            // linha/s evictava o boot do LogStore/anel em ~5 min.
+            // Emissão imediata: 1ª janela e janela com
+            // underrun/write_err (a anomalia do reteste).
+            var statWindowStart = SystemClock.elapsedRealtime()
+            var statWrittenFrames = 0L
+            var statWriteErr = 0
+            var statShortReads = 0
+            var statEmptyReads = 0
+            var statUnderrunsPrev = 0
+            var aggWindows = 0
+            var aggWrittenFrames = 0L
+            var aggUnderruns = 0
+            var aggWriteErr = 0
+            var aggShortReads = 0
+            var aggEmptyReads = 0
+            var aggEmittedOnce = false
+            var totalWrittenFrames = 0L
+            var trackPaused = false
             try {
                 while (token.get()) {
                     if (!runCatching { NativeBridge.nativeAudioNeedsPull() }.getOrDefault(false)) {
@@ -655,18 +688,79 @@ class GameSession(private val appContext: android.content.Context) {
                             null
                         }
                         if (audioTrack == null) continue
+                        statUnderrunsPrev = runCatching { audioTrack.underrunCount }.getOrDefault(0)
                     }
                     if (audioPaused.get()) {
+                        // Pausa de verdade: sem pause+flush o track
+                        // continuava tocando o buffer (~250 ms) com o
+                        // jogo pausado e o resume saía dessincronizado.
+                        if (!trackPaused) {
+                            runCatching { audioTrack.pause() }
+                            runCatching { audioTrack.flush() }
+                            trackPaused = true
+                        }
                         Thread.sleep(50)
                         continue
+                    }
+                    if (trackPaused) {
+                        runCatching { audioTrack.play() }
+                        trackPaused = false
                     }
                     val frames = runCatching {
                         NativeBridge.nativeAudioRead(buf, 0, buf.size)
                     }.getOrDefault(0)
                     if (frames > 0) {
-                        audioTrack.write(buf, 0, frames * 2)
+                        if (frames * 2 < buf.size) statShortReads++
+                        val written = runCatching {
+                            audioTrack.write(buf, 0, frames * 2)
+                        }.getOrDefault(-1)
+                        if (written < frames * 2) {
+                            statWriteErr++
+                        } else {
+                            statWrittenFrames += frames
+                            totalWrittenFrames += frames
+                        }
                     } else {
+                        statEmptyReads++
                         Thread.sleep(5)
+                    }
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (nowMs - statWindowStart >= 1_000) {
+                        val underruns = runCatching { audioTrack.underrunCount }.getOrDefault(0)
+                        val head = runCatching {
+                            audioTrack.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
+                        }.getOrDefault(0L)
+                        val windowUnderruns = underruns - statUnderrunsPrev
+                        aggWindows++
+                        aggWrittenFrames += statWrittenFrames
+                        aggUnderruns += windowUnderruns
+                        aggWriteErr += statWriteErr
+                        aggShortReads += statShortReads
+                        aggEmptyReads += statEmptyReads
+                        val anomaly = windowUnderruns > 0 || statWriteErr > 0
+                        if (!aggEmittedOnce || anomaly || aggWindows >= 10) {
+                            LogStore.log(
+                                "audio",
+                                "pull ${aggWindows}s written_frames=$aggWrittenFrames " +
+                                    "underruns=$aggUnderruns " +
+                                    "write_err=$aggWriteErr short_reads=$aggShortReads " +
+                                    "empty_reads=$aggEmptyReads " +
+                                    "buffered_frames=${totalWrittenFrames - head}",
+                            )
+                            aggWindows = 0
+                            aggWrittenFrames = 0
+                            aggUnderruns = 0
+                            aggWriteErr = 0
+                            aggShortReads = 0
+                            aggEmptyReads = 0
+                            aggEmittedOnce = true
+                        }
+                        statWindowStart = nowMs
+                        statWrittenFrames = 0
+                        statWriteErr = 0
+                        statShortReads = 0
+                        statEmptyReads = 0
+                        statUnderrunsPrev = underruns
                     }
                 }
             } catch (_: InterruptedException) {

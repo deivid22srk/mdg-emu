@@ -746,7 +746,12 @@ fn play_wav_file(m: &mut Machine, path: &str, now_us: u64) {
                 _ => Vec::new(),
             };
             if !samples.is_empty() && rate > 0 {
-                emu_audio::mixer_push(&samples, rate, channels, 0, now_us);
+                let stream_id = 0xD000_0000u64
+                    | path
+                        .bytes()
+                        .fold(0u64, |a, b| a.wrapping_mul(131) ^ b as u64)
+                        & 0xFFFF_FFFF;
+                emu_audio::mixer_push(stream_id, &samples, rate, channels, 0, now_us);
             }
             return;
         }

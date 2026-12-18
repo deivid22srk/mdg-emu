@@ -688,6 +688,18 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(args) = std::env::var("EMU_CMDLINE") {
         machine.cmdline_args = args;
     }
+    // Display virtual (`EMU_DISPLAY=2400x1080`): reproduz headless o
+    // tamanho de superfície do celular (GetClientRect/GetAdapterDisplayMode
+    // leem daqui; no Android o JNI usa o tamanho real da Surface).
+    if let Ok(d) = std::env::var("EMU_DISPLAY") {
+        if let Some((w, h)) = d.split_once('x') {
+            if let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) {
+                if w > 0 && h > 0 {
+                    machine.display = (w, h);
+                }
+            }
+        }
+    }
     match iso_mount {
         Some((iso, exe_dir)) => {
             // A pasta do jogo vira `C:\` no guest; as escritas vão para
@@ -1189,12 +1201,26 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
         save_screenshot(&mut machine, &path);
     }
 
+    // Flush de áudio na saída: drena o mixer pendente ao sink e
+    // emite o rabo do resampler do WAV. Sem isto o `process::exit`
+    // dos braços abaixo pulava o drop do sink global e o WAV
+    // (`EMU_AUDIO_WAV`) saía curto vs. o total mixado (pré-buffer +
+    // rabo). Antes do snapshot/contadores p/ a evidência incluir o
+    // flush; `global_frames` passa a contar também o drenado aqui.
+    emu_audio::flush_global_sink();
+
     // Stats de áudio (`EMU_AUDIO_LOG=1`): o que o jogo empurrou ao sink
     // (frames/pushes da máquina) e os contadores globais do sink. Aqui,
     // antes do `match result`: os braços de erro fazem `process::exit` e
     // o código depois do match nunca rodaria no fim de orçamento (o caso
     // normal de validação). Sem engine, não há `pump()`: os contadores já
     // refletem tudo o que foi empurrado.
+    // Anel diagnóstico (`EMU_DIAG=1`): o mesmo que o app exporta na
+    // tela Sobre — marcos HLE, marcas de instruções, etapas Vulkan.
+    if std::env::var("EMU_DIAG").is_ok() {
+        eprintln!("--- diagnóstico nativo ---\n{}", emu_api::diag::diag_snapshot());
+    }
+
     if std::env::var("EMU_AUDIO_LOG").is_ok() {
         eprintln!(
             "[audio] frames_pushed={} pushes={} global_frames={} global_pushes={}",

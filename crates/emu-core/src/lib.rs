@@ -46,6 +46,47 @@ fn fpu_eq(a: &emu_cpu::x87::Fpu, b: &emu_cpu::x87::Fpu) -> bool {
         && (0..8).all(|i| a.st(i).to_bits() == b.st(i).to_bits() && a.is_empty(i) == b.is_empty(i))
 }
 
+/// Marcos HLE/COM que vão para o anel diagnóstico (BEGIN/END com
+/// insn/frames/ret): as chamadas que delimitam o boot de um jogo
+/// (janela, D3D, DI, DS, diálogo de vídeo, espera). Sem isto, no
+/// celular não dá para saber se o guest chegou ao CreateDevice ou
+/// travou antes — o eprintln se perde e só sobram as fatias.
+fn hle_is_milestone(dll: &str, func: &str) -> bool {
+    if dll.eq_ignore_ascii_case("com") {
+        return matches!(
+            func,
+            // Sem CreateTexture/VB/IB/CreateSoundBuffer: são centenas
+            // no boot e inundariam o anel (a GPU já loga create_texture).
+            "IDirect3D8:15"          // CreateDevice
+                | "IDirect3DDevice8:14" // Reset
+                | "IDirect3DDevice8:15" // Present
+                | "IDirect3DDevice8:34" // BeginScene
+                | "IDirectInput8:3"     // CreateDevice (DI)
+                | "IDirectInput8:4"     // EnumDevices
+        );
+    }
+    matches!(
+        func,
+        "CreateWindowExA"
+            | "ShowWindow"
+            | "DialogBoxParamA"
+            | "CreateDialogParamA"
+            | "Direct3DCreate8"
+            | "DirectInput8Create"
+            | "DirectSoundCreate"
+            | "DirectSoundCreate8"
+            | "CoCreateInstance"
+            | "CreateThread"
+            | "WaitForSingleObject"
+            | "WaitForMultipleObjects"
+            | "Sleep"
+            | "SleepEx"
+            | "GetMessageA"
+            | "ExitProcess"
+            | "TerminateProcess"
+    )
+}
+
 pub mod affinity;
 pub mod com;
 pub mod d3d8;
@@ -3046,6 +3087,10 @@ pub struct Machine {
     /// em emit_draw e enqueue (emit_draw_resolved) por draw.
     prof_emit_resolve_ns: u64,
     prof_emit_enqueue_ns: u64,
+    /// Custo do `build_draw_state` por draw (Fase 3 rodada 2): só
+    /// sob EMU_PROF; `prof_draw_state_calls` = nº de draws medidos.
+    pub prof_draw_state_ns: u64,
+    pub prof_draw_state_calls: u64,
     /// Amostragem do resíduo: contabilidade pós-despacho JIT e glue do
     /// caminho interp (mnemonic + match), somas brutas + amostras.
     prof_post_ns_raw: u64,
@@ -3091,6 +3136,13 @@ pub struct Machine {
     /// `pause_wallclock` grava, `reanchor_wallclock` retoma dele —
     /// sem isto a reancoragem no resume usaria o relógio já saltado.
     wall_paused_at: Option<u64>,
+    /// Teto de parede de uma chamada a `run()` (ms; 0 = sem teto, o
+    /// padrão headless). O JNI arma 250 ms por fatia: sem isto uma
+    /// fatia de 5M instruções num loop `Sleep(100)` do guest (logos
+    /// do Antz: 47 instruções por 100 ms de parede) nunca retorna e
+    /// pause/stop — checados entre fatias — ficam mortos por dezenas
+    /// de segundos (log do celular 2026-12-18).
+    run_wall_budget_ms: u64,
     /// Ritmo do Present no modo parede (micros entre presents; 0 = sem
     /// ritmo, o padrão). O swapchain é MAILBOX (não ritma o produtor):
     /// jogo de passo fixo por frame apresentaria acima do refresh
@@ -3175,6 +3227,12 @@ pub struct Machine {
     pub trap_last_esp: u32,
     /// Imprime um resumo de progresso a cada N instruções (0 = desligado).
     pub status_every: u64,
+    /// Próxima marca de instruções do anel diagnóstico (a cada 1M até
+    /// 400M: no celular, se uma fatia nunca retorna, a última marca
+    /// nomeia o EIP de despacho e o último marco HLE antes do hang).
+    diag_next_mark: u64,
+    /// Último marco HLE/COM chamado (p/ a marca de instruções).
+    diag_last_hle: String,
     /// Bisseção por hash de estado (`EMU_STATE_HASH=N`, rodada 4 do JIT
     /// zero-interpretador): a cada N instruções registra um hash da
     /// memória do guest (0 = desligado). Loga um hash combinado por
@@ -3561,6 +3619,15 @@ pub struct Machine {
     /// `fvf102-findings.md` §1). Guardar o viewport aqui alimenta o
     /// fallback ortográfico de `resolve_transform` em `d3d8.rs`.
     pub viewport: (u32, u32, u32, u32, f32, f32),
+    /// `true` só depois de um `SetViewport` válido do guest (ou até
+    /// um `SetRenderTarget`, que redefine o viewport p/ o alvo
+    /// inteiro). Sem isso o `DrawState` carrega `viewport: None`
+    /// (alvo inteiro no backend): o default 1024×768 fotografado em
+    /// todo draw virava viewport real num alvo de outro aspecto e
+    /// escalava/clipava geometria que o jogo nunca pediu p/ clipar
+    /// (rodada 2 da Fase 3). `GetViewport` continua devolvendo
+    /// `viewport` (default D3D8) independente da flag.
+    pub viewport_explicit: bool,
     /// Anel de vertex buffers temporários para os draws UP: cada draw UP
     /// copia os vértices do ponteiro do guest para o próximo slot e
     /// desenha a partir dele. O anel existe porque o backend só lê o
@@ -4304,6 +4371,8 @@ impl Machine {
             prof_pre_thunk_ns: 0,
             prof_emit_resolve_ns: 0,
             prof_emit_enqueue_ns: 0,
+            prof_draw_state_ns: 0,
+            prof_draw_state_calls: 0,
             prof_post_ns_raw: 0,
             prof_post_samples: 0,
             prof_interp_glue_ns_raw: 0,
@@ -4335,6 +4404,7 @@ impl Machine {
             } else {
                 None
             },
+            run_wall_budget_ms: 0,
             present_interval_micros: if present_hz == 0 {
                 0
             } else {
@@ -4365,6 +4435,8 @@ impl Machine {
             trap_hits: 0,
             trap_last_esp: 0,
             status_every: 0,
+            diag_next_mark: 1_000_000,
+            diag_last_hle: String::new(),
             state_hash_every: 0,
             state_hash_last: 0,
             state_hash_cache: std::collections::HashMap::new(),
@@ -4497,6 +4569,7 @@ impl Machine {
             transform_logged: [None; 3],
             transform_log_lines: 0,
             viewport: (0, 0, 1024, 768, 0.0, 1.0),
+            viewport_explicit: false,
             up_vb_ring: [(None, 0); 4],
             up_vb_next: 0,
             up_ib_ring: [(None, 0); 2],
@@ -5139,6 +5212,14 @@ impl Machine {
     /// O relógio está ancorado no relógio de parede?
     pub fn wallclock(&self) -> bool {
         self.wallclock
+    }
+
+    /// Arma o teto de parede de `run()` (0 desliga). Quem chama em
+    /// fatias (JNI/Android) usa isto para pause/stop responderem em
+    /// <1 s mesmo quando o guest dorme em loop; headless não arma e
+    /// os controles determinísticos não mudam.
+    pub fn set_run_wall_budget_ms(&mut self, ms: u64) {
+        self.run_wall_budget_ms = ms;
     }
 
     /// Relógio bruto (sem a dilatação anti-espiral): parede ou
@@ -5932,6 +6013,28 @@ impl Machine {
     /// cria threads que não cede a vez explicitamente via `Wait`/`Sleep`).
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
         let mut executed = 0u64;
+        // Teto de parede da fatia (JNI): devolve Continue ao vencer,
+        // mesmo com orçamento de instruções sobrando. Checado a CADA
+        // iteração quando armado — raciocínio ciente de JIT: uma
+        // iteração de despacho não é uma instrução, é uma cadeia JIT
+        // inteira (ou um thunk HLE). Num loop guest Sleep(100)+poll
+        // cada iteração pode conter um Sleep de 100 ms de parede;
+        // checar a cada N iterações deixaria passar ~N sleeps entre
+        // checagens (N=64 ≈ 2 s medidos pelo crítico — pause/stop
+        // mortos). Por iteração, o excesso além do teto é no máximo
+        // UMA iteração: teto de 250 ms + um Sleep(100) ≈ 350 ms,
+        // sempre <1 s. Custo: 1 Instant::now() por iteração de
+        // despacho só quando armado (Android/JNI; headless não arma
+        // e não paga nada) — sob JIT a cadeia amortiza, e é o preço
+        // de pause/stop responderem.
+        let wall_deadline = if self.run_wall_budget_ms > 0 {
+            Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_millis(self.run_wall_budget_ms),
+            )
+        } else {
+            None
+        };
         // Fatia do escalonador em INSTRUÇÕES guest executadas (não
         // iterações de despacho — sob JIT uma iteração é uma cadeia
         // inteira; ACHADO-020 THR-2).
@@ -5959,9 +6062,33 @@ impl Machine {
             if let Some(code) = self.exit_code {
                 return Ok(StepResult::Exit(code));
             }
+            if let Some(deadline) = wall_deadline {
+                if std::time::Instant::now() >= deadline {
+                    return Ok(StepResult::Continue);
+                }
+            }
             if self.status_every != 0 && executed - last_status >= self.status_every {
                 last_status = executed;
                 self.print_status(executed);
+            }
+            // Marca diagnóstica a cada 1M instruções (até 400M): EIP de
+            // despacho + último marco HLE. Se o guest travar dentro de
+            // uma cadeia JIT ou de um handler, a última marca é o
+            // ponto mais próximo do hang que o log exportado mostra.
+            if self.instructions >= self.diag_next_mark && self.diag_next_mark <= 400_000_000 {
+                emu_api::diag::diag_log_limited(
+                    "insn_mark",
+                    400,
+                    format!(
+                        "mark insn={} frames={} eip={:#010x} esp={:#010x} last_hle={}",
+                        self.instructions,
+                        self.frames,
+                        self.regs.eip,
+                        self.regs.esp,
+                        self.diag_last_hle
+                    ),
+                );
+                self.diag_next_mark = (self.instructions / 1_000_000 + 1) * 1_000_000;
             }
             // Hash de estado (`EMU_STATE_HASH=N`, rodada 4): amostra a
             // memória do guest a cada N instruções para bisseção do
@@ -6129,7 +6256,8 @@ impl Machine {
                                         if let Some((vk, ch)) = Self::dik_to_vk_char(dik) {
                                             // lParam: repeat=1, scan code (DIK) nos bits 16-23.
                                             let lp = 1 | ((dik as u32) << 16);
-                                            self.msg_queue.push_back((hwnd, 0x0100, vk as u32, lp));
+                                            self.msg_queue
+                                        .push_back((hwnd, 0x0100, vk as u32, lp));
                                             if ch != 0 {
                                                 self.msg_queue
                                                     .push_back((hwnd, 0x0102, ch as u32, lp));
@@ -6330,6 +6458,18 @@ impl Machine {
                         self.trace_count, self.regs.eip, self.regs.eax, self.regs.esp
                     );
                 }
+                let milestone = hle_is_milestone(&dll, &func);
+                if milestone {
+                    self.diag_last_hle = format!("{dll}!{func} insn={}", self.instructions);
+                    emu_api::diag::diag_log_limited(
+                        "hle_milestone",
+                        120,
+                        format!(
+                            "hle {dll}!{func} BEGIN insn={} frames={} esp={:#010x}",
+                            self.instructions, self.frames, self.regs.esp
+                        ),
+                    );
+                }
                 {
                     let prof_t0 = if self.prof_enabled {
                         Some(std::time::Instant::now())
@@ -6346,6 +6486,16 @@ impl Machine {
                             .or_insert((0, 0));
                         e.0 += 1;
                         e.1 += ns;
+                    }
+                    if milestone {
+                        emu_api::diag::diag_log_limited(
+                            "hle_milestone_end",
+                            120,
+                            format!(
+                                "hle {dll}!{func} END ret={:#010x} insn={} frames={}",
+                                self.regs.eax, self.instructions, self.frames
+                            ),
+                        );
                     }
                     r?;
                 }
@@ -7634,7 +7784,7 @@ impl Machine {
                 .unwrap_or_default();
             let s = |ns: u64| format!("{:.2}s", ns as f64 / 1e9);
             eprintln!(
-                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={} resolve={} resf={} ress={} natbk={}/{}/{}/{}/{} natn={}/{}/{}/{}/{} natcov={}/{}/{}/{}/{}) interp={} hle={} loop_other={} loop_pre={} presched={} schedcall={} prethunk={} post={} glue={} emitres={} emitenq={} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
+                "[prof] wall={} jit={} (translate={} native={} runblock={} fpusync={} regsync={} resolve={} resf={} ress={} natbk={}/{}/{}/{}/{} natn={}/{}/{}/{}/{} natcov={}/{}/{}/{}/{}) interp={} hle={} loop_other={} loop_pre={} presched={} schedcall={} prethunk={} post={} glue={} emitres={} emitenq={} drawstate={}/{} iters={} thunk_hit={} watch={} recent={} timers={} gpu[{}]",
                 s(wall),
                 s(self.prof_jit_ns),
                 s(p_tr),
@@ -7671,6 +7821,8 @@ impl Machine {
                 s(self.prof_interp_glue_ns_raw * 1024),
                 s(self.prof_emit_resolve_ns),
                 s(self.prof_emit_enqueue_ns),
+                s(self.prof_draw_state_ns),
+                self.prof_draw_state_calls,
                 self.dbg_iters,
                 self.dbg_thunk_hit,
                 self.dbg_watch_iters,
@@ -9421,6 +9573,10 @@ impl HleContext for Machine {
 
     fn fpu_pop_f64(&mut self) -> f64 {
         self.interp.fpu.pop()
+    }
+
+    fn fpu_control_status(&self) -> (u16, u16) {
+        (self.interp.fpu.control, self.interp.fpu.status)
     }
 
     fn regs(&self) -> &Registers {
@@ -12034,6 +12190,75 @@ mod wallclock_tests {
         assert_eq!(m.now_micros(), 13_867_500);
         m.note_present();
         assert_eq!(m.antispiral_clamps, 1);
+    }
+
+    /// Teto de parede da fatia: um guest que nunca cede (loop
+    /// fechado) não segura `run()` além do teto — é o que mantém
+    /// pause/stop vivos no Android quando o guest dorme em loop
+    /// Sleep(100) (logos do Antz). Sem teto, o orçamento manda.
+    #[test]
+    fn run_respeita_teto_de_parede_da_fatia() {
+        let mut m = Machine::new().unwrap();
+        m.mem
+            .map_region(
+                0x0040_0000,
+                0x1000,
+                emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+            )
+            .unwrap();
+        m.mem.write(0x0040_0000, &[0xEB, 0xFE]).unwrap(); // jmp $
+        m.start(0x0040_0000, 0x0020_0000);
+        m.set_run_wall_budget_ms(50);
+        let t0 = std::time::Instant::now();
+        let r = m.run(100_000_000).unwrap();
+        assert!(matches!(r, StepResult::Continue), "{r:?}");
+        assert!(
+            t0.elapsed().as_millis() < 1000,
+            "fatia levou {} ms",
+            t0.elapsed().as_millis()
+        );
+        assert!(m.instructions < 100_000_000);
+    }
+
+    /// Pior caso do teto de fatia (crítico rodada 1): loop guest
+    /// Sleep(100)+poll no relógio de parede. Sob JIT uma iteração de
+    /// despacho é uma cadeia inteira e pode conter o Sleep inteiro;
+    /// com checagem a cada 64 iterações passavam ~20 sleeps (≈2 s)
+    /// entre checagens. Com checagem por iteração o excesso é um
+    /// único Sleep: teto 250 ms + 100 ms ≈ 350 ms, sempre <1 s.
+    #[test]
+    fn run_teto_de_parede_loop_sleep100_menos_de_1s() {
+        let mut m = Machine::new().unwrap();
+        m.mem
+            .map_region(
+                0x0040_0000,
+                0x1000,
+                emu_api::memory::perms::READ
+                    | emu_api::memory::perms::WRITE
+                    | emu_api::memory::perms::EXEC,
+            )
+            .unwrap();
+        let sleep = m.thunks.register("kernel32.dll", "Sleep");
+        // loop: push 100; call Sleep; jmp loop
+        let mut code = vec![0x68, 100, 0, 0, 0, 0xE8];
+        let rel = sleep.wrapping_sub(0x0040_0000 + 10) as i32;
+        code.extend_from_slice(&rel.to_le_bytes());
+        code.extend_from_slice(&[0xEB, 0xF4]); // jmp -12 -> início
+        m.mem.write(0x0040_0000, &code).unwrap();
+        m.set_wallclock(true);
+        m.start(0x0040_0000, 0x0020_0000);
+        m.set_run_wall_budget_ms(250);
+        let t0 = std::time::Instant::now();
+        let r = m.run(100_000_000).unwrap();
+        let elapsed = t0.elapsed().as_millis();
+        assert!(matches!(r, StepResult::Continue), "{r:?}");
+        assert!(
+            elapsed < 1000,
+            "fatia Sleep(100) levou {elapsed} ms (teto 250 + 1 sleep = ~350)"
+        );
+        // E o teto foi de fato respeitado por baixo: não voltou antes
+        // de dormir (senão o teste passaria sem exercitar o loop).
+        assert!(elapsed >= 200, "voltou cedo demais: {elapsed} ms");
     }
 
     /// Padrões da política: determinístico desligado (controles

@@ -223,14 +223,9 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                                      'status': 'done'},
                       'BeginStateBlock': {'note': 'Starts recording a state block; INVALIDCALL if already recording', 'status': 'done'},
                       'CaptureStateBlock': {'note': 'Re-captures the current state into an existing block', 'status': 'done'},
-                      'Clear': {'note': 'Real per-flag clear (GPU): TARGET clears the '
-                                        'color, ZBUFFER clears the depth buffer to `z` '
-                                        '(render-pass clear value), STENCIL is recorded '
-                                        '(no stencil buffer yet — D32_SFLOAT); a '
-                                        'depth/stencil-only Clear does not wipe the color '
-                                        'or the pending draws',
+                      'Clear': {'note': 'Real per-flag clear (GPU) with rects/viewport/target (Fase 3): TARGET/ZBUFFER/STENCIL via render-pass clear or cmd_clear_attachments; depth is D24S8 when supported',
                                 'status': 'done'},
-                      'CopyRects': {'note': 'Real row-by-row copy between surfaces (format/depth validation, rects, pitch); GPU upload when the destination has a parent texture', 'status': 'done'},
+                      'CopyRects': {'note': 'GPU copy between surfaces when both sides have GPU resources (Fase 3, incl. back-buffer source); guest-bits row copy otherwise (texture-to-texture GPU copy leaves guest bits stale — documented)', 'status': 'done'},
                       'CreateAdditionalSwapChain': {'note': 'Real COM object; back-buffer size '
                                                             'stored for `GetBackBuffer`',
                                                     'status': 'done'},
@@ -240,19 +235,19 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                       'CreateImageSurface': {'note': 'Real surface with w/h/format and a guest pixel buffer (SYSTEMMEM)', 'status': 'done'},
                       'CreateIndexBuffer': {'note': 'Real guest buffer + GPU resource',
                                             'status': 'done'},
-                      'CreatePixelShader': {'note': 'Real handle; PS 1.x tokens are stored and validated on SetPixelShader', 'status': 'done'},
+                      'CreatePixelShader': {'note': 'Real handle; PS 1.x tokens stored, translator subset in emu-d3d8-shaders (incl. lrp); GPU execution still FFP fallback (partial, Fase 3)', 'status': 'partial'},
                       # CreateQuery REMOVED 2026-12-08 (DirectShow agent, desbloqueando
                       # a regeneração): é um método D3D9 fantasma (slot 97) — o
                       # agente D3D8 já o removeu do source (d3d8-original-findings.md:
                       # "map counts 95, correct is 94"). Não existe em D3D8.
-                      'CreateRenderTarget': {'note': 'Real surface with the requested w/h/format; ppSurface is args[5] (6 args, Lockable is args[4])', 'status': 'done'},
+                      'CreateRenderTarget': {'note': 'Partial (Fase 3): real GPU render target only for B8G8R8A8_UNORM 2D with RENDERTARGET usage; other formats / mip>0 surfaces / no-usage targets fall back to back buffer, depth is shared (no per-RT depth), multisample ignored', 'status': 'partial'},
                       'CreateStateBlock': {'note': 'Captures the current state into a new block (token = guest object pointer)', 'status': 'done'},
                       'CreateTexture': {'note': 'Real GPU resource + pixel buffer; mip chain '
                                                 'computed',
                                         'status': 'done'},
                       'CreateVertexBuffer': {'note': 'Real guest buffer + GPU resource',
                                              'status': 'done'},
-                      'CreateVertexShader': {'note': 'Real handle; the declaration is parsed to a FVF (D3DVSD tokens) and the function tokens are stored', 'status': 'done'},
+                      'CreateVertexShader': {'note': 'Declaration parsed to FVF, tokens stored; VS 1.x translator subset in emu-d3d8-shaders (incl. lrp/m4x4/m4x3/m3x4/m3x3/m3x2), GPU execution still FFP fallback (partial, Fase 3)', 'status': 'partial'},
                       'CreateVolumeTexture': {'note': 'Full HLE object model (3D mip chain, LockBox/UnlockBox, GetVolumeLevel) with parameter validation (dimension 0, depth > 256, w/h > 4096, pool > 3, unknown format, NULL out -> D3DERR_INVALIDCALL) and clamped mip chain (levels=0 -> full chain over max(w,h,d)); GPU: real 3D image (VK_IMAGE_TYPE_3D) + 3D sampling in the shader; UnlockBox uploads the locked D3DBOX (offset_z/extent_depth). Verified by unit tests and the generic D3D8 cube/volume test program (slice 2 sampled as blue).',
                                               'status': 'done'},
                       'DeletePatch': {'note': 'D3D_OK — patch handles are app-managed; nothing '
@@ -346,7 +341,7 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                                                'cursor bitmap surface (data[8]); no cursor '
                                                'composition in the backend',
                                                'status': 'done'},
-                      'SetGammaRamp': {'note': 'Stores the 768x u16 gamma ramp', 'status': 'done'},
+                      'SetGammaRamp': {'note': 'Partial (Fase 3): ramp applied as LUT on readback when non-identity; swapchain present (phone) still blits 1:1 without gamma', 'status': 'partial'},
                       'SetIndices': {'note': 'Index buffer and base vertex index are stored and '
                                              'returned',
                                      'status': 'done'},
@@ -355,13 +350,13 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                       'SetPaletteEntries': {'note': 'Stores the 256 palette entries', 'status': 'done'},
                       'SetPixelShader': {'note': 'Stores the current pixel shader handle; unknown handles return INVALIDCALL', 'status': 'done'},
                       'SetPixelShaderConstant': {'note': 'Stores Vector4f constants per register', 'status': 'done'},
-                      'SetRenderState': {'note': 'Stores ALL render states (real D3D8 enum numbers and defaults); the blend trio is submitted to the GPU per draw', 'status': 'done'},
-                      'SetRenderTarget': {'note': 'Stores the render target and depth/stencil surface (NULL RT falls back to the back buffer)', 'status': 'done'},
+                      'SetRenderState': {'note': 'All render states honoured per draw (Fase 3): alpha test, fog, stencil, raster, blend op/factors incl. SRCALPHASAT/BOTH*, lights/clip/points via DrawState snapshot', 'status': 'done'},
+                      'SetRenderTarget': {'note': 'Real render targets (Fase 3): draws segment by target with own framebuffer; NULL = back buffer', 'status': 'done'},
                       'SetStreamSource': {'note': 'Stream source and stride are stored and '
                                                   'returned',
                                           'status': 'done'},
                       'SetTexture': {'note': 'Binds `bound_textures[stage]`', 'status': 'done'},
-                      'SetTextureStageState': {'note': 'Stores the texture stage state (real D3D8 enum numbers and defaults)', 'status': 'done'},
+                      'SetTextureStageState': {'note': 'Full TSS chain stages 0..7 honoured (Fase 3): COLOROP/ALPHAOP/ARGs via FS chain (non-llvmpipe) or fixed-function multipass (llvmpipe subset), complete sampler state', 'status': 'done'},
                       'SetTransform': {'note': 'World/view/projection matrices are stored and '
                                                'returned',
                                        'status': 'done'},
@@ -369,9 +364,7 @@ DATA = {'IDirect3D8': {'CheckDepthStencilMatch': {'note': 'Refuses D32 (71), D15
                                                   'have no vertex buffer of their own)',
                                           'status': 'done'},
                       'SetVertexShaderConstant': {'note': 'Stores Vector4f constants per register', 'status': 'done'},
-                      'SetViewport': {'note': 'Viewport is stored and returned (the game sets '
-                                              '1024×768; it never calls `GetViewport`)',
-                                      'status': 'done'},
+                      'SetViewport': {'note': 'Viewport emitted per draw (Fase 3) with origin-anchored same-aspect scaling rule; sub-rects honoured', 'status': 'done'},
                       'ShowCursor': {'note': 'Returns the previous visibility and stores the '
                                                'new one (data[11]); the cursor starts hidden',
                                                'status': 'done'},

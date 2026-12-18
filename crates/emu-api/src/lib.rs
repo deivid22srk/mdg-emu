@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cpu;
+pub mod diag;
 pub mod error;
 pub mod gpu;
 pub mod hle;

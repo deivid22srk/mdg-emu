@@ -49,11 +49,12 @@ const COMP_VERSION: u32 = 1;
 
 /// Versão gravada por componente. CPU/threads/VFS estão na v2
 /// (rodada 2 da Fase 5: TSC, globais HLE, caminhos relativos); o
-/// load aceita v1 nesses três (sem TSC/globais; VFS absoluto
-/// validado) e só a v1 nos demais.
+/// load aceita v1 nesses (sem TSC/globais; VFS absoluto validado;
+/// D3D8 v1 sem matrizes WORLD1..3/TEXTURE da Fase 3) e só a v1
+/// nos demais.
 fn comp_version(id: u32) -> u32 {
     match id {
-        COMP_CPU | COMP_THREADS | COMP_VFS => 2,
+        COMP_CPU | COMP_THREADS | COMP_VFS | COMP_D3D8 => 2,
         _ => COMP_VERSION,
     }
 }
@@ -132,6 +133,9 @@ fn blend_id(b: Blend) -> u8 {
         Blend::InvDstAlpha => 7,
         Blend::DstColor => 8,
         Blend::InvDstColor => 9,
+        Blend::SrcAlphaSat => 10,
+        Blend::BothSrcAlpha => 11,
+        Blend::BothInvSrcAlpha => 12,
     }
 }
 
@@ -147,6 +151,9 @@ fn blend_from(id: u8) -> EmuResult<Blend> {
         7 => Blend::InvDstAlpha,
         8 => Blend::DstColor,
         9 => Blend::InvDstColor,
+        10 => Blend::SrcAlphaSat,
+        11 => Blend::BothSrcAlpha,
+        12 => Blend::BothInvSrcAlpha,
         v => return Err(err(format!("Blend inválido: {v}"))),
     })
 }
@@ -250,7 +257,8 @@ impl Machine {
         let threads = decode_threads(threads_payload, threads_version)?;
         let (vfs_payload, vfs_version) = get_v(COMP_VFS, "vfs")?;
         let vfs = decode_vfs(vfs_payload, self, vfs_version)?;
-        let d3d8 = decode_d3d8(get(COMP_D3D8, "d3d8")?)?;
+        let (d3d8_payload, d3d8_version) = get_v(COMP_D3D8, "d3d8")?;
+        let d3d8 = decode_d3d8(d3d8_payload, d3d8_version)?;
         let audio_input = decode_audio_input(get(COMP_AUDIO_INPUT, "áudio/input")?)?;
 
         // Aplica na ordem do plano. A partir daqui nada falha (arena
@@ -1727,7 +1735,7 @@ struct D3d8State {
     counters: RenderCounters,
 }
 
-fn decode_d3d8(payload: &[u8]) -> EmuResult<D3d8State> {
+fn decode_d3d8(payload: &[u8], version: u32) -> EmuResult<D3d8State> {
     let mut r = Deserializer::new(payload);
     let next_com_id = r.read_u32()?;
     let n = read_count(&mut r, 1 << 20, "objetos COM")?;
@@ -1753,6 +1761,10 @@ fn decode_d3d8(payload: &[u8]) -> EmuResult<D3d8State> {
         for _ in 0..nd {
             data.push(r.read_u32()?);
         }
+        // Save antigo: IDirectSoundBuffer8 tinha 26 slots (antes de
+        // pushed/lock por buffer). Pad p/ o tamanho atual — sem isto
+        // o Lock pós-load devolve bloco 0 (ver pad_dsbuf_slots).
+        crate::d3d8::pad_dsbuf_slots(kind, &mut data);
         objects.push(ComObject {
             id,
             kind,
@@ -1762,7 +1774,7 @@ fn decode_d3d8(payload: &[u8]) -> EmuResult<D3d8State> {
             data,
         });
     }
-    let globals = crate::d3d8::snapshot_globals_decode(&mut r)?;
+    let globals = crate::d3d8::snapshot_globals_decode(&mut r, version)?;
     let render_target = read_opt_u32(&mut r)?;
     let has_clear = read_bool(&mut r)?;
     let clear = ClearColor {

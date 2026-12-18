@@ -5,6 +5,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use emu_api::diag::diag_log;
 use emu_api::hle::{CallingConvention, HleContext, HleFunction, HleHandler, HleModule};
 use emu_api::EmuResult;
 
@@ -41,6 +42,11 @@ fn exit_process(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         esp = 0;
         let _ = esp;
     }
+    let ret = ctx.memory_read_u32(ctx.regs().esp).unwrap_or(0);
+    diag_log(format!(
+        "guest_exit via=ExitProcess code={code} caller_ret={ret:#010x} eip={:#010x}",
+        ctx.regs().eip
+    ));
     ctx.request_exit(code);
     Ok(0)
 }
@@ -724,6 +730,13 @@ fn debug_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
     let s = ctx.memory_read_cstr(ptr, 1024)?;
     eprintln!("[OutputDebugString] {}", String::from_utf8_lossy(&s));
+    // No celular o eprintln se perde: a string do guest (marcos de
+    // init do engine) vai para o anel diagnóstico exportável.
+    emu_api::diag::diag_log_limited(
+        "output_debug_string",
+        60,
+        format!("OutputDebugString: {}", String::from_utf8_lossy(&s).trim()),
+    );
     Ok(0)
 }
 
@@ -3392,8 +3405,10 @@ fn unimplemented_stub(_ctx: &mut dyn HleContext) -> EmuResult<u32> {
 /// com o código da exceção, como no Windows (ACHADO-007).
 fn raise_exception(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let code = ctx.arg32(0)?;
+    let flags = ctx.arg32(1)?;
     let n_args = (ctx.arg32(2)?).min(15);
     let p_args = ctx.arg32(3)?;
+    let caller_ret = ctx.memory_read_u32(ctx.regs().esp).unwrap_or(0);
     let mut info = Vec::new();
     if p_args != 0 {
         for i in 0..n_args {
@@ -3403,6 +3418,50 @@ fn raise_exception(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if ctx.dispatch_exception_ex(code, &info) {
         return Ok(0);
     }
+    // EXCEPTION_FLT_INEXACT_RESULT (0xC000008F) continuável sem
+    // handler: NÃO encerra. Prova (Antz, Picnic Panic, celular
+    // 2026-12-18 + repro QEMU/JIT headless, saída 0xC000008F a
+    // ~1,8B; log do reteste 16:42 com raise_flt_sem_handler ~1190×,
+    // code=0xc000008f fcw=0x173f caller_ret=0x005320b0): o único
+    // call site de RaiseException do executável é o _fpieee_flt do
+    // CRT MSVC (0x5320aa), chamado pelo sqrt do CRT (0x52b9f0) quando
+    // a control word salva na entrada tinha PM=0 (inexact
+    // desmascarado) e o resultado é inexato. Nenhum código do guest
+    // desmascara exceção float (todos os fldcw preservam os bits
+    // baixos; os _control87 do CRT usam constantes mascaradas
+    // 0x133f/0x173f) e o emulador não entrega trap de FPU — com as
+    // máscaras padrão do hardware (FCW 0x027f) esse caminho nunca
+    // seria tomado. O _fpieee_flt foi desenhado para RETORNAR após
+    // o RaiseException (restaura as máscaras e o sqrt devolve o
+    // resultado); encerrar aqui derruba o jogo por um estado de
+    // máscara que o guest não pediu. Handler SEH instalado continua
+    // recebendo a exceção primeiro (dispatch acima); só o
+    // sem-handler vira continuação, com diag nomeando caller/FCW.
+    //
+    // Estreitamento (crítico Fase 3): SÓ inexact (0x8F) e SÓ
+    // continuável (flags & EXCEPTION_NONCONTINUABLE == 0). Overflow
+    // (0x91), underflow (0x93), div-zero, inválida etc. sem handler
+    // encerram como no Windows — engolir a faixa inteira escondia
+    // erro real de qualquer caller. A origem do PM=0 segue aberta
+    // (o log prova o exercício, não quem limpa o bit); o diag com
+    // FCW/FSW/caller é a evidência p/ fechar isso depois.
+    if code == 0xC000_008F && flags & 0x1 == 0 {
+        let (fcw, fsw) = ctx.fpu_control_status();
+        emu_api::diag::diag_log_limited(
+            "raise_flt_sem_handler",
+            40,
+            format!(
+                "RaiseException float sem handler engolido code={code:#010x} flags={flags:#x} caller_ret={caller_ret:#010x} eip={:#010x} fcw={fcw:#06x} fsw={fsw:#06x} info0={:#010x}",
+                ctx.regs().eip,
+                info.first().copied().unwrap_or(0)
+            ),
+        );
+        return Ok(0);
+    }
+    diag_log(format!(
+        "guest_exit via=RaiseException-sem-handler code={code:#010x} flags={flags:#x} caller_ret={caller_ret:#010x} eip={:#010x}",
+        ctx.regs().eip
+    ));
     ctx.request_exit(code);
     Ok(0)
 }
@@ -5216,11 +5275,21 @@ fn crt_getmainargs(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn crt_exit(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let code = ctx.arg32(0)?;
+    let ret = ctx.memory_read_u32(ctx.regs().esp).unwrap_or(0);
+    diag_log(format!(
+        "guest_exit via=crt-exit code={code} caller_ret={ret:#010x} eip={:#010x}",
+        ctx.regs().eip
+    ));
     ctx.request_exit(code);
     Ok(0)
 }
 
 fn crt_abort(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ret = ctx.memory_read_u32(ctx.regs().esp).unwrap_or(0);
+    diag_log(format!(
+        "guest_exit via=crt-abort code=3 caller_ret={ret:#010x} eip={:#010x}",
+        ctx.regs().eip
+    ));
     ctx.request_exit(3);
     Ok(0)
 }

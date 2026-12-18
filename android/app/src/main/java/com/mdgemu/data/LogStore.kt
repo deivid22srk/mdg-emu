@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object LogStore {
 
-    private const val MAX_LINES = 400
+    private const val MAX_LINES = 2000
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     private val _lines = MutableStateFlow<List<String>>(emptyList())
     val lines: StateFlow<List<String>> = _lines.asStateFlow()
@@ -28,6 +28,36 @@ object LogStore {
     }
 
     fun snapshot(): String = _lines.value.joinToString(separator = "\n")
+
+    /**
+     * Resumo p/ a tela Sobre: só o essencial — último present, onde
+     * travou (BEGIN sem END), motivo de saída do guest e últimos
+     * erros. O detalhe completo vai no arquivo exportado.
+     */
+    fun summary(): String {
+        val all = _lines.value
+        if (all.isEmpty()) return ""
+        val out = mutableListOf<String>()
+        all.lastOrNull { it.contains("present ok=") }?.let { out += it }
+        // BEGIN de pipeline/present sem o END correspondente = travou
+        // dentro da chamada do driver.
+        val begins = all.filter {
+            it.contains("pipeline_create BEGIN") || it.contains("queue_present BEGIN")
+        }
+        val ends = all.count {
+            it.contains("pipeline_create END") || it.contains("queue_present END")
+        }
+        if (begins.size > ends) {
+            out += "⚠ travado dentro de: ${begins.last()}"
+        }
+        all.lastOrNull { it.contains("guest_exit") }?.let { out += it }
+        all.filter {
+            it.contains("present_err") || it.contains("RECUSADO") ||
+                it.contains("falhou") || it.contains("Err(")
+        }.takeLast(3).forEach { if (it !in out) out += it }
+        if (out.isEmpty()) out += all.takeLast(6)
+        return out.joinToString("\n")
+    }
 
     @Synchronized
     fun clear() {

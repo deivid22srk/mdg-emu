@@ -40,6 +40,23 @@ pub fn mix_into(dst: &mut [i16], src: &[i16]) {
     }
 }
 
+/// Como [`mix_into`], contando amostras que saturaram (clipping da
+/// soma sem headroom — hipótese H3 da chiadeira) e o pico resultante.
+/// Devolve `(clips, peak)`.
+pub fn mix_into_counted(dst: &mut [i16], src: &[i16]) -> (u64, u32) {
+    let mut clips = 0u64;
+    let mut peak = 0u32;
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        let sum = *d as i32 + *s as i32;
+        if sum > i16::MAX as i32 || sum < i16::MIN as i32 {
+            clips += 1;
+        }
+        *d = sum.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        peak = peak.max((*d as i32).unsigned_abs());
+    }
+    (clips, peak)
+}
+
 /// Aplica ganho em centibéis (`DSBVOLUME_*`: 0 = máximo, -10000 = -100 dB).
 /// Fator = 10^(cb/2000); arredonda e satura em `i16`.
 pub fn apply_gain_db(samples: &mut [i16], centibels: i32) {
@@ -160,8 +177,16 @@ pub fn convert_channels_pan(
     }
     convert_channels(samples, src_channels, dst_channels)
 }
+/// Resample linear **sem estado** de um bloco isolado:
 /// `out_frames = in_frames * dst_rate / src_rate` (piso); a última posição
 /// segura o último frame (sem extrapolar). Taxas zeradas → cópia/vazio.
+///
+/// NÃO usar em fluxo fatiado (chunks de dreno/streaming): cada chamada
+/// trunca a fração de frame do chunk e reinicia a fase — a 22050→48000
+/// com chunks de 1 ms (22 frames → 47, o ideal é 47,89) o produtor fica
+/// ~850 frames/s atrás do consumo de 48 kHz e o ring/AudioTrack entra
+/// em underrun periódico depois que o colchão inicial drena (a
+/// "chiadeira" do Antz no celular, 2026-12-18). Fluxo usa [`Resampler`].
 pub fn resample_linear(samples: &[i16], channels: u16, src_rate: u32, dst_rate: u32) -> Vec<i16> {
     if channels == 0 || samples.is_empty() || src_rate == 0 || dst_rate == 0 {
         return samples.to_vec();
@@ -192,8 +217,185 @@ pub fn resample_linear(samples: &[i16], channels: u16, src_rate: u32, dst_rate: 
     out
 }
 
-/// Conversão completa de formato: canais primeiro, depois resample.
-/// É o que sinks de formato fixo (WAV/AAudio) aplicam em cada push.
+/// Resampler linear **com estado** para fluxo fatiado em chunks de
+/// qualquer tamanho: a fase é racional exata (`k * src_rate / dst_rate`
+/// para o frame de saída `k`, em inteiros — sem deriva de float) e o
+/// último frame de entrada fica guardado para interpolar a fronteira
+/// entre chunks. O total emitido para `N` frames de entrada é
+/// `round(N * dst_rate / src_rate)` (±0 após [`Self::flush`]),
+/// independente do fatiamento — é a correção estrutural do déficit do
+/// [`resample_linear`] por chunk (ver o doc dele).
+///
+/// `process` segura os frames de saída cuja interpolação precisa do
+/// próximo frame de entrada (no máximo ~1 frame de saída de atraso);
+/// `flush` emite o rabo segurando o último frame e zera o estado
+/// (fim de fluxo: o próximo `process` começa uma fase nova).
+pub struct Resampler {
+    src_rate: u32,
+    dst_rate: u32,
+    channels: u16,
+    /// Frames de entrada recebidos desde o reset.
+    in_total: u64,
+    /// Próximo frame de saída a emitir (índice absoluto no fluxo).
+    out_next: u64,
+    /// Último frame de entrada visto (índice `in_total - 1`).
+    last_frame: Vec<i16>,
+}
+
+impl Resampler {
+    pub fn new(src_rate: u32, dst_rate: u32, channels: u16) -> Self {
+        Self {
+            src_rate,
+            dst_rate,
+            channels,
+            in_total: 0,
+            out_next: 0,
+            last_frame: Vec::new(),
+        }
+    }
+
+    pub fn src_rate(&self) -> u32 {
+        self.src_rate
+    }
+    pub fn dst_rate(&self) -> u32 {
+        self.dst_rate
+    }
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+    pub fn in_total(&self) -> u64 {
+        self.in_total
+    }
+    pub fn out_total(&self) -> u64 {
+        self.out_next
+    }
+
+    /// Zera fase/contadores (descontinuidade do fluxo: novo Play,
+    /// troca de frequência, seek). O rabo pendente é descartado.
+    pub fn reset(&mut self) {
+        self.in_total = 0;
+        self.out_next = 0;
+        self.last_frame.clear();
+    }
+
+    fn valid(&self) -> bool {
+        self.src_rate > 0 && self.dst_rate > 0 && self.channels > 0
+    }
+
+    /// Frame de entrada de índice absoluto `idx`, dado o chunk atual
+    /// (que começa no índice absoluto `chunk_start`) e o `last_frame`
+    /// guardado do chunk anterior (índice `chunk_start - 1`).
+    /// Índices além do fim seguram o último frame (só no `flush`).
+    fn frame_at<'a>(
+        &'a self,
+        chunk: &'a [i16],
+        chunk_start: u64,
+        idx: u64,
+        hold: &'a [i16],
+    ) -> &'a [i16] {
+        let ch = self.channels as usize;
+        if idx < chunk_start {
+            // Só o frame imediatamente anterior ao chunk é alcançável:
+            // `process` emite tudo o que dá antes de aceitar mais entrada.
+            debug_assert_eq!(idx + 1, chunk_start);
+            return &self.last_frame;
+        }
+        let rel = (idx - chunk_start) as usize;
+        if rel * ch + ch <= chunk.len() {
+            &chunk[rel * ch..rel * ch + ch]
+        } else {
+            hold
+        }
+    }
+
+    /// Emite os frames de saída com índice `< out_limit` interpolando
+    /// sobre `chunk` (+ `last_frame` anterior). `hold` é o frame
+    /// segurado para posições além do fim (flush).
+    fn emit(&mut self, chunk: &[i16], chunk_start: u64, out_limit: u64, hold: &[i16]) -> Vec<i16> {
+        let ch = self.channels as usize;
+        let mut out = Vec::new();
+        while self.out_next < out_limit {
+            // Posição de origem racional: pos = k*src/dst.
+            let num = self.out_next as u128 * self.src_rate as u128;
+            let i0 = (num / self.dst_rate as u128) as u64;
+            let frac = (num % self.dst_rate as u128) as f32 / self.dst_rate as f32;
+            let a = self.frame_at(chunk, chunk_start, i0, hold);
+            let b = self.frame_at(chunk, chunk_start, i0 + 1, hold);
+            for c in 0..ch {
+                let (x, y) = (a[c] as f32, b[c] as f32);
+                out.push(
+                    (x + (y - x) * frac)
+                        .round()
+                        .clamp(i16::MIN as f32, i16::MAX as f32) as i16,
+                );
+            }
+            self.out_next += 1;
+        }
+        out
+    }
+
+    /// Processa um chunk do fluxo e devolve os frames de saída prontos
+    /// (os que não dependem de entrada futura). Taxa igual = cópia.
+    pub fn process(&mut self, samples: &[i16]) -> Vec<i16> {
+        if !self.valid() || samples.is_empty() {
+            return Vec::new();
+        }
+        let ch = self.channels as usize;
+        let frames = samples.len() / ch;
+        if frames == 0 {
+            return Vec::new();
+        }
+        let chunk = &samples[..frames * ch];
+        if self.src_rate == self.dst_rate {
+            self.in_total += frames as u64;
+            self.out_next += frames as u64;
+            self.last_frame = chunk[chunk.len() - ch..].to_vec();
+            return chunk.to_vec();
+        }
+        let chunk_start = self.in_total;
+        self.in_total += frames as u64;
+        // Emite enquanto a interpolação só precisa de frames já vistos:
+        // i0+1 <= in_total-1  <=>  k*src/dst < in_total-1.
+        // out_limit = ceil((in_total-1)*dst/src) quando in_total>=1.
+        let out_limit = if self.in_total >= 1 {
+            (((self.in_total - 1) as u128 * self.dst_rate as u128) + self.src_rate as u128 - 1)
+                / self.src_rate as u128
+        } else {
+            0
+        } as u64;
+        let hold: Vec<i16> = chunk[chunk.len() - ch..].to_vec();
+        let out = self.emit(chunk, chunk_start, out_limit, &hold);
+        self.last_frame = hold;
+        out
+    }
+
+    /// Fim de fluxo: emite o rabo até `round(in_total*dst/src)`
+    /// segurando o último frame, e zera o estado.
+    pub fn flush(&mut self) -> Vec<i16> {
+        if !self.valid() || self.in_total == 0 {
+            self.reset();
+            return Vec::new();
+        }
+        if self.src_rate == self.dst_rate {
+            self.reset();
+            return Vec::new();
+        }
+        let target = ((self.in_total as u128 * self.dst_rate as u128)
+            + (self.src_rate as u128 / 2))
+            / self.src_rate as u128;
+        let hold = self.last_frame.clone();
+        // chunk vazio começando em in_total: frame_at resolve i0 =
+        // in_total-1 pelo last_frame e i0 >= in_total pelo hold.
+        let out = self.emit(&[], self.in_total, target as u64, &hold);
+        self.reset();
+        out
+    }
+}
+
+/// Conversão completa de formato **sem estado** (canais + resample de
+/// bloco isolado). Para fluxo fatiado, converta os canais com
+/// [`convert_channels_pan`] e resample com [`Resampler`] — ver o
+/// aviso em [`resample_linear`].
 pub fn convert_format(
     samples: &[i16],
     src_rate: u32,
@@ -222,6 +424,343 @@ pub fn convert_format_pan(
     }
     let ch = convert_channels_pan(samples, src_channels, dst_channels, pan);
     resample_linear(&ch, dst_channels, src_rate, dst_rate)
+}
+
+// ---------------------------------------------------------------------------
+// Instrumentação de áudio (resumo por segundo no log exportado)
+// ---------------------------------------------------------------------------
+
+/// Janela de 1 s (parede) de contadores de áudio. O log do celular só
+/// tinha 2 linhas de áudio — sem isto não dá para distinguir underrun
+/// por déficit do produtor, stall, clipping ou drift no próximo
+/// reteste. Emitido via `diag_log` (vai ao log exportado) quando a
+/// janela fecha, a partir de `mixer_push`/`push_global` (thread do
+/// emulador); os contadores do ring são alimentados pelo produtor e
+/// pelo consumidor (callback/pull) sob o mesmo mutex — custo por push
+/// é um lock + somas, sem alocação fora da emissão (1×/s).
+#[derive(Default)]
+struct AudioWindow {
+    start: Option<std::time::Instant>,
+    mixer_pushes: u64,
+    mixer_frames_in: u64,
+    drain_chunks: u64,
+    drain_frames: u64,
+    /// Histograma de frames por chunk drenado ao sink:
+    /// <32, <128, <512, <2048, <8192, >=8192.
+    chunk_hist: [u64; 6],
+    sink_pushes: u64,
+    sink_frames_in: u64,
+    /// Frames de saída do sink na janela (delta de `frames_pushed`).
+    sink_frames_out: u64,
+    sink_out_rate: u32,
+    peak: u32,
+    clips: u64,
+    play: u64,
+    stop: u64,
+    setfreq: u64,
+    ring_occ_min: u64,
+    ring_occ_max: u64,
+    ring_occ_sum: u64,
+    ring_occ_n: u64,
+    /// Histograma de ocupação do ring (amostras): 0, <1k, <4k, <16k,
+    /// <64k, <128k, >=128k — mediana aproximada pelo bucket.
+    ring_occ_hist: [u64; 7],
+    ring_dropped: u64,
+    ring_shortfall_samples: u64,
+    ring_shortfall_events: u64,
+}
+
+static AUDIO_WINDOW: Mutex<AudioWindow> = Mutex::new(AudioWindow {
+    start: None,
+    mixer_pushes: 0,
+    mixer_frames_in: 0,
+    drain_chunks: 0,
+    drain_frames: 0,
+    chunk_hist: [0; 6],
+    sink_pushes: 0,
+    sink_frames_in: 0,
+    sink_frames_out: 0,
+    sink_out_rate: 0,
+    peak: 0,
+    clips: 0,
+    play: 0,
+    stop: 0,
+    setfreq: 0,
+    ring_occ_min: u64::MAX,
+    ring_occ_max: 0,
+    ring_occ_sum: 0,
+    ring_occ_n: 0,
+    ring_occ_hist: [0; 7],
+    ring_dropped: 0,
+    ring_shortfall_samples: 0,
+    ring_shortfall_events: 0,
+});
+
+fn audio_window() -> std::sync::MutexGuard<'static, AudioWindow> {
+    AUDIO_WINDOW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Evento de controle do DirectSound p/ o resumo (`"play"`, `"stop"`,
+/// `"setfreq"`). Outros nomes são ignorados.
+pub fn audio_event(name: &str) {
+    let mut w = audio_window();
+    match name {
+        "play" => w.play += 1,
+        "stop" => w.stop += 1,
+        "setfreq" => w.setfreq += 1,
+        _ => {}
+    }
+}
+
+fn ring_occ_bucket(occ: u64) -> usize {
+    match occ {
+        0 => 0,
+        1..=999 => 1,
+        1000..=3999 => 2,
+        4000..=15999 => 3,
+        16000..=63999 => 4,
+        64000..=127999 => 5,
+        _ => 6,
+    }
+}
+
+const RING_OCC_LABELS: [&str; 7] = ["0", "<1k", "<4k", "<16k", "<64k", "<128k", ">=128k"];
+
+fn stats_mix(clips: u64, peak: u32) {
+    let mut w = audio_window();
+    w.clips += clips;
+    w.peak = w.peak.max(peak);
+}
+
+fn stats_ring_sample(occ: u64) {
+    let mut w = audio_window();
+    w.ring_occ_min = w.ring_occ_min.min(occ);
+    w.ring_occ_max = w.ring_occ_max.max(occ);
+    w.ring_occ_sum += occ;
+    w.ring_occ_n += 1;
+    w.ring_occ_hist[ring_occ_bucket(occ)] += 1;
+}
+
+fn stats_ring_dropped(n: u64) {
+    if n > 0 {
+        audio_window().ring_dropped += n;
+    }
+}
+
+fn stats_ring_shortfall(samples: u64) {
+    if samples > 0 {
+        let mut w = audio_window();
+        w.ring_shortfall_samples += samples;
+        w.ring_shortfall_events += 1;
+    }
+}
+
+/// Agregação das janelas de 1 s antes de emitir no anel de
+/// diagnóstico (600 linhas): emitir 1 linha/s de áudio (+1/s do pull
+/// no LogStore) evictava os eventos de boot em ~5 min de sessão — o
+/// log exportado perdia justamente o começo. Regime: 1 linha a cada
+/// [`AUDIO_AGG_WINDOWS`] janelas somadas (`audio 10s ...`, mesmos
+/// campos, drift/ocupação sobre o total). Emissão imediata: a 1ª
+/// janela da sessão (evidência de boot), qualquer janela com
+/// shortfall/dropped (a anomalia que o reteste procura, sem esperar
+/// o agregado) e o agregado pendente quando o áudio silencia.
+const AUDIO_AGG_WINDOWS: u32 = 10;
+
+struct AudioAgg {
+    window: AudioWindow,
+    windows: u32,
+    emitted_once: bool,
+}
+
+static AUDIO_AGG: Mutex<AudioAgg> = Mutex::new(AudioAgg {
+    window: AudioWindow {
+        start: None,
+        mixer_pushes: 0,
+        mixer_frames_in: 0,
+        drain_chunks: 0,
+        drain_frames: 0,
+        chunk_hist: [0; 6],
+        sink_pushes: 0,
+        sink_frames_in: 0,
+        sink_frames_out: 0,
+        sink_out_rate: 0,
+        peak: 0,
+        clips: 0,
+        play: 0,
+        stop: 0,
+        setfreq: 0,
+        ring_occ_min: u64::MAX,
+        ring_occ_max: 0,
+        ring_occ_sum: 0,
+        ring_occ_n: 0,
+        ring_occ_hist: [0; 7],
+        ring_dropped: 0,
+        ring_shortfall_samples: 0,
+        ring_shortfall_events: 0,
+    },
+    windows: 0,
+    emitted_once: false,
+});
+
+fn audio_agg() -> std::sync::MutexGuard<'static, AudioAgg> {
+    AUDIO_AGG.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Soma `src` em `dst` (janelas agregadas). `start`/`sink_out_rate`
+/// ficam os mais recentes; ocupação min/max/histograma combinam.
+fn merge_window(dst: &mut AudioWindow, src: &AudioWindow) {
+    dst.mixer_pushes += src.mixer_pushes;
+    dst.mixer_frames_in += src.mixer_frames_in;
+    dst.drain_chunks += src.drain_chunks;
+    dst.drain_frames += src.drain_frames;
+    for (d, s) in dst.chunk_hist.iter_mut().zip(src.chunk_hist) {
+        *d += s;
+    }
+    dst.sink_pushes += src.sink_pushes;
+    dst.sink_frames_in += src.sink_frames_in;
+    dst.sink_frames_out += src.sink_frames_out;
+    if src.sink_out_rate > 0 {
+        dst.sink_out_rate = src.sink_out_rate;
+    }
+    dst.peak = dst.peak.max(src.peak);
+    dst.clips += src.clips;
+    dst.play += src.play;
+    dst.stop += src.stop;
+    dst.setfreq += src.setfreq;
+    dst.ring_occ_min = dst.ring_occ_min.min(src.ring_occ_min);
+    dst.ring_occ_max = dst.ring_occ_max.max(src.ring_occ_max);
+    dst.ring_occ_sum += src.ring_occ_sum;
+    dst.ring_occ_n += src.ring_occ_n;
+    for (d, s) in dst.ring_occ_hist.iter_mut().zip(src.ring_occ_hist) {
+        *d += s;
+    }
+    dst.ring_dropped += src.ring_dropped;
+    dst.ring_shortfall_samples += src.ring_shortfall_samples;
+    dst.ring_shortfall_events += src.ring_shortfall_events;
+}
+
+fn agg_should_emit(windows: u32, anomaly: bool, emitted_once: bool) -> bool {
+    !emitted_once || anomaly || windows >= AUDIO_AGG_WINDOWS
+}
+
+/// Formata o agregado acumulado e zera. `None` se nada acumulado.
+fn take_agg_line(agg: &mut AudioAgg, mixer_rate: u32, mixer_channels: u16) -> Option<String> {
+    if agg.windows == 0 {
+        return None;
+    }
+    let w = &agg.window;
+    let occ_min = if w.ring_occ_n > 0 { w.ring_occ_min } else { 0 };
+    let occ_mean = if w.ring_occ_n > 0 {
+        w.ring_occ_sum / w.ring_occ_n
+    } else {
+        0
+    };
+    let occ_med = {
+        let half = w.ring_occ_n / 2;
+        let mut acc = 0u64;
+        let mut label = "0";
+        for (i, &n) in w.ring_occ_hist.iter().enumerate() {
+            acc += n;
+            if acc > half {
+                label = RING_OCC_LABELS[i];
+                break;
+            }
+        }
+        label
+    };
+    let drift = if mixer_rate > 0 && w.sink_out_rate > 0 {
+        let expected = w.drain_frames as i64 * w.sink_out_rate as i64 / mixer_rate as i64;
+        w.sink_frames_out as i64 - expected
+    } else {
+        0
+    };
+    let line = format!(
+        "audio {}s mixer={}Hz/{}ch pushes={} frames_in={} drain_chunks={} drain_frames={} chunk_hist={:?} sink_pushes={} sink_in={} sink_out={} sink_rate={} drift_frames={} ring_occ_min={} ring_occ_med={} ring_occ_mean={} ring_occ_max={} ring_dropped={} ring_shortfall={}/{} peak={} clips={} play={} stop={} setfreq={}",
+        agg.windows,
+        mixer_rate,
+        mixer_channels,
+        w.mixer_pushes,
+        w.mixer_frames_in,
+        w.drain_chunks,
+        w.drain_frames,
+        w.chunk_hist,
+        w.sink_pushes,
+        w.sink_frames_in,
+        w.sink_frames_out,
+        w.sink_out_rate,
+        drift,
+        occ_min,
+        occ_med,
+        occ_mean,
+        w.ring_occ_max,
+        w.ring_dropped,
+        w.ring_shortfall_samples,
+        w.ring_shortfall_events,
+        w.peak,
+        w.clips,
+        w.play,
+        w.stop,
+        w.setfreq,
+    );
+    agg.window = AudioWindow {
+        ring_occ_min: u64::MAX,
+        ..AudioWindow::default()
+    };
+    agg.windows = 0;
+    agg.emitted_once = true;
+    Some(line)
+}
+
+/// Fecha a janela de 1 s se venceu e emite o resumo agregado (ver
+/// [`AUDIO_AGG_WINDOWS`]). `mixer_rate` é a taxa da linha do tempo
+/// (0 = mixer não iniciado); o drift compara os frames de saída do
+/// sink com os esperados dos frames drenados
+/// (`drain_frames * sink_rate / mixer_rate`) — com resampler com
+/// estado ele fica em ~0; o déficit antigo aparecia como ~-850/s.
+fn stats_maybe_emit(mixer_rate: u32, mixer_channels: u16) {
+    let closed = {
+        let mut w = audio_window();
+        let now = std::time::Instant::now();
+        let start = *w.start.get_or_insert(now);
+        if now.duration_since(start) < std::time::Duration::from_secs(1) {
+            return;
+        }
+        let silent = w.mixer_pushes == 0 && w.drain_chunks == 0 && w.sink_pushes == 0;
+        let closed = std::mem::replace(
+            &mut *w,
+            AudioWindow {
+                start: Some(now),
+                ring_occ_min: u64::MAX,
+                ..AudioWindow::default()
+            },
+        );
+        if silent {
+            None
+        } else {
+            Some(closed)
+        }
+    };
+    let line = {
+        let mut agg = audio_agg();
+        match closed {
+            // Silêncio: emite o agregado pendente (não perde a
+            // evidência parcial) e nada mais.
+            None => take_agg_line(&mut agg, mixer_rate, mixer_channels),
+            Some(window) => {
+                let anomaly = window.ring_shortfall_events > 0 || window.ring_dropped > 0;
+                merge_window(&mut agg.window, &window);
+                agg.windows += 1;
+                if agg_should_emit(agg.windows, anomaly, agg.emitted_once) {
+                    take_agg_line(&mut agg, mixer_rate, mixer_channels)
+                } else {
+                    None
+                }
+            }
+        }
+    };
+    if let Some(line) = line {
+        emu_api::diag::diag_log(line);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -254,6 +793,23 @@ const MIXER_MAX_GAP_FRAMES: u64 = 5 * 48000;
 /// que pushes duplicados do mesmo instante — que chegam com microssegundos
 /// de diferença — caiam na mesma mistura antes da emissão). Sem sink
 /// instalado o mixer descarta tudo (áudio mudo, como antes).
+/// Estado de resample de um fluxo (buffer DirectSound / waveOut /
+/// DirectMusic) que empurra no mixer em fatias: sem ele cada fatia
+/// (loop a cada poll de ~1 ms, refill de streaming) truncava a fração
+/// de frame da conversão p/ a taxa do mixer — o mesmo déficit do
+/// estágio do sink, um estágio antes. Efêmero: não vai ao savestate
+/// (após load o 1º push de cada fluxo reancora a fase).
+struct StreamState {
+    rate: u32,
+    channels: u16,
+    pan: i32,
+    resampler: Resampler,
+    /// Frame absoluto da linha do tempo onde o próximo push contíguo
+    /// deste fluxo deve começar; push fora daí (±2 frames) é
+    /// descontinuidade (novo Play/seek) e reseta a fase.
+    expected_end_frame: u64,
+}
+
 pub struct Mixer {
     rate: u32,
     channels: u16,
@@ -264,6 +820,7 @@ pub struct Mixer {
     /// `start_us`, nunca por soma de avanços).
     start_frame: u64,
     started: bool,
+    streams: std::collections::HashMap<u64, StreamState>,
 }
 
 impl Mixer {
@@ -274,6 +831,7 @@ impl Mixer {
             timeline: VecDeque::new(),
             start_frame: 0,
             started: false,
+            streams: std::collections::HashMap::new(),
         }
     }
 
@@ -300,6 +858,7 @@ impl Mixer {
         self.started = false;
         self.rate = 0;
         self.channels = 0;
+        self.streams.clear();
     }
 
     /// Soma `samples` (já no formato de saída) na posição `frame`
@@ -338,10 +897,11 @@ impl Mixer {
                 let rel = have + fill;
                 let need = rel + frames;
                 self.timeline.resize(need * ch, 0);
-                mix_into(
+                let (clips, peak) = mix_into_counted(
                     &mut self.timeline.make_contiguous()[rel * ch..(rel + frames) * ch],
                     &samples[off..off + frames * ch],
                 );
+                stats_mix(clips, peak);
                 return frames as u64;
             }
         }
@@ -349,10 +909,11 @@ impl Mixer {
         if need * ch > self.timeline.len() {
             self.timeline.resize(need * ch, 0);
         }
-        mix_into(
+        let (clips, peak) = mix_into_counted(
             &mut self.timeline.make_contiguous()[rel * ch..(rel + frames) * ch],
             &samples[off..off + frames * ch],
         );
+        stats_mix(clips, peak);
         frames as u64
     }
 
@@ -380,18 +941,20 @@ impl Mixer {
     }
 }
 
-static GLOBAL_MIXER: Mutex<Mixer> = Mutex::new(Mixer {
-    rate: 0,
-    channels: 0,
-    timeline: VecDeque::new(),
-    start_frame: 0,
-    started: false,
-});
+static GLOBAL_MIXER: std::sync::LazyLock<Mutex<Mixer>> =
+    std::sync::LazyLock::new(|| Mutex::new(Mixer::new()));
 
 /// Empurra amostras no mixer global, somando-as na posição do instante
-/// virtual `start_us`. Sem sink instalado, descarta (mudo). Devolve os
-/// frames aceitos na linha do tempo (0 se inválido/sem sink).
+/// virtual `start_us`. `stream_id` identifica o fluxo de origem
+/// (buffer DirectSound, waveOut, DirectMusic): a conversão p/ a taxa
+/// do mixer usa um [`Resampler`] com estado por fluxo, então fatias
+/// contíguas (loop por poll, refill) não truncam fração de frame nem
+/// reiniciam a fase. Push não-contíguo ou com formato/pan diferente
+/// reseta a fase do fluxo (descontinuidade real). Sem sink instalado,
+/// descarta (mudo). Devolve os frames aceitos na linha do tempo
+/// (0 se inválido/sem sink).
 pub fn mixer_push(
+    stream_id: u64,
     samples: &[i16],
     sample_rate: u32,
     channels: u16,
@@ -401,33 +964,82 @@ pub fn mixer_push(
     if sample_rate == 0 || channels == 0 || samples.is_empty() || !has_global_sink() {
         return 0;
     }
-    let mut mixer = GLOBAL_MIXER.lock().unwrap_or_else(|e| e.into_inner());
-    if !mixer.started {
-        mixer.rate = sample_rate;
-        mixer.channels = channels;
-        mixer.start_frame = start_us.saturating_mul(sample_rate as u64) / 1_000_000;
-        mixer.started = true;
+    let (accepted, mixer_rate, mixer_channels) = {
+        let mut mixer = GLOBAL_MIXER.lock().unwrap_or_else(|e| e.into_inner());
+        if !mixer.started {
+            mixer.rate = sample_rate;
+            mixer.channels = channels;
+            mixer.start_frame = start_us.saturating_mul(sample_rate as u64) / 1_000_000;
+            mixer.started = true;
+        }
+        let frame = start_us.saturating_mul(mixer.rate as u64) / 1_000_000;
+        // Canais/pan por frame (sem estado); taxa pelo resampler do fluxo.
+        let ch_converted = convert_channels_pan(samples, channels, mixer.channels, pan);
+        if ch_converted.is_empty() {
+            return 0;
+        }
+        let (mixer_rate, mixer_channels) = (mixer.rate, mixer.channels);
+        let state = mixer
+            .streams
+            .entry(stream_id)
+            .or_insert_with(|| StreamState {
+                rate: sample_rate,
+                channels,
+                pan,
+                resampler: Resampler::new(sample_rate, mixer_rate, mixer_channels),
+                expected_end_frame: frame,
+            });
+        let contiguous = frame.abs_diff(state.expected_end_frame) <= 2;
+        if state.rate != sample_rate
+            || state.channels != channels
+            || state.pan != pan
+            || state.resampler.dst_rate() != mixer_rate
+            || state.resampler.channels() != mixer_channels
+            || !contiguous
+        {
+            *state = StreamState {
+                rate: sample_rate,
+                channels,
+                pan,
+                resampler: Resampler::new(sample_rate, mixer_rate, mixer_channels),
+                expected_end_frame: frame,
+            };
+        }
+        let converted = state.resampler.process(&ch_converted);
+        let converted_frames = (converted.len() / mixer_channels.max(1) as usize) as u64;
+        state.expected_end_frame = frame.saturating_add(converted_frames);
+        if converted.is_empty() {
+            // Fatia menor que 1 frame de saída: fica no resampler e
+            // sai com a próxima (sem perder a fração).
+            return 0;
+        }
+        // Linha do tempo vazia: o próximo push ancora o início (o silêncio
+        // antes dele — ex.: o título mudo — não vira zeros no WAV). Nunca
+        // volta no tempo: um push atrasado (atrás do início já drenado) é
+        // descartado pelo `mix_at`, não reancora a linha do tempo.
+        if mixer.timeline.is_empty() && frame >= mixer.start_frame {
+            mixer.start_frame = frame;
+        }
+        let accepted = mixer.mix_at(frame, &converted);
+        (accepted, mixer_rate, mixer_channels)
+    };
+    {
+        let mut w = audio_window();
+        w.mixer_pushes += 1;
+        w.mixer_frames_in += (samples.len() / channels as usize) as u64;
     }
-    let converted = convert_format_pan(
-        samples,
-        sample_rate,
-        channels,
-        pan,
-        mixer.rate,
-        mixer.channels,
-    );
-    if converted.is_empty() {
-        return 0;
-    }
-    // Linha do tempo vazia: o próximo push ancora o início (o silêncio
-    // antes dele — ex.: o título mudo — não vira zeros no WAV). Nunca
-    // volta no tempo: um push atrasado (atrás do início já drenado) é
-    // descartado pelo `mix_at`, não reancora a linha do tempo.
-    let frame = start_us.saturating_mul(mixer.rate as u64) / 1_000_000;
-    if mixer.timeline.is_empty() && frame >= mixer.start_frame {
-        mixer.start_frame = frame;
-    }
-    mixer.mix_at(frame, &converted)
+    stats_maybe_emit(mixer_rate, mixer_channels);
+    accepted
+}
+
+/// Esquece o estado de resample de um fluxo (Stop / novo Play): o
+/// próximo push começa fase nova mesmo se cair contíguo ao anterior.
+pub fn mixer_reset_stream(stream_id: u64) {
+    GLOBAL_MIXER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .streams
+        .remove(&stream_id);
 }
 
 /// Drena do mixer global o áudio misturado com instante virtual
@@ -531,26 +1143,41 @@ impl RingBuffer {
     /// Empurra amostras; devolve quantas foram aceitas (o excedente é
     /// descartado e contado em [`Self::dropped_samples`]).
     pub fn push(&self, samples: &[i16]) -> usize {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let free = self.capacity.saturating_sub(st.queue.len());
-        let take = samples.len().min(free);
-        st.dropped_samples += (samples.len() - take) as u64;
-        st.queue.extend(&samples[..take]);
+        let (take, dropped, occ) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let free = self.capacity.saturating_sub(st.queue.len());
+            let take = samples.len().min(free);
+            let dropped = (samples.len() - take) as u64;
+            st.dropped_samples += dropped;
+            st.queue.extend(&samples[..take]);
+            (take, dropped, st.queue.len() as u64)
+        };
+        stats_ring_dropped(dropped);
+        stats_ring_sample(occ);
         take
     }
 
     /// Drena até `dst.len()` amostras para `dst`; o restante é zerado.
     /// Devolve quantas amostras vieram da fila.
     pub fn pop_into(&self, dst: &mut [i16]) -> usize {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let n = dst.len().min(st.queue.len());
-        for (i, s) in dst[..n].iter_mut().enumerate() {
-            *s = st.queue[i];
-        }
-        st.queue.drain(..n);
+        let (n, occ) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let n = dst.len().min(st.queue.len());
+            for (i, s) in dst[..n].iter_mut().enumerate() {
+                *s = st.queue[i];
+            }
+            st.queue.drain(..n);
+            (n, st.queue.len() as u64)
+        };
         for s in dst[n..].iter_mut() {
             *s = 0;
         }
+        // Shortfall = o consumidor pediu mais do que havia (silêncio
+        // inserido). No AAudio é underrun; no Pull é leitura parcial
+        // (o Kotlin só escreve o que veio) — o resumo traz os dois
+        // números e o backend está na linha de status.
+        stats_ring_shortfall((dst.len() - n) as u64);
+        stats_ring_sample(occ);
         n
     }
 }
@@ -577,6 +1204,11 @@ pub trait AudioSink: Send {
     }
     /// Persiste estado pendente (ex.: header do WAV). Default: nada.
     fn flush(&mut self) {}
+    /// Taxa de saída do sink (0 = desconhecida/mesma da entrada):
+    /// alimenta o drift do resumo de 1 s.
+    fn output_rate(&self) -> u32 {
+        0
+    }
 }
 
 /// Sink que conta e descarta — prova de que o caminho HLE empurra, sem saída.
@@ -664,6 +1296,13 @@ pub struct WavFileSink {
     file: Option<File>,
     sample_rate: u32,
     channels: u16,
+    /// Formato forçado (taxa, canais): o arquivo nasce nele em vez do
+    /// formato do 1º push — `EMU_AUDIO_WAV_RATE=48000` reproduz
+    /// headless o caminho exato do sink do celular (48 kHz estéreo).
+    forced: Option<(u32, u16)>,
+    /// Resampler com estado do fluxo de entrada (chave: taxa/canais
+    /// de origem; troca de formato reseta a fase).
+    resampler: Option<(u32, u16, Resampler)>,
     frames: u64,
     data_bytes: u64,
     pushes: u64,
@@ -677,11 +1316,20 @@ impl WavFileSink {
             file: None,
             sample_rate: 0,
             channels: 0,
+            forced: None,
+            resampler: None,
             frames: 0,
             data_bytes: 0,
             pushes: 0,
             failed: false,
         }
+    }
+
+    /// WAV num formato fixo (ex.: 48000 Hz estéreo, o sink do celular).
+    pub fn new_with_format(path: impl Into<PathBuf>, sample_rate: u32, channels: u16) -> Self {
+        let mut sink = Self::new(path);
+        sink.forced = Some((sample_rate, channels));
+        sink
     }
 
     pub fn path(&self) -> &Path {
@@ -730,35 +1378,13 @@ impl WavFileSink {
     }
 }
 
-impl AudioSink for WavFileSink {
-    fn push_i16(&mut self, samples: &[i16], sample_rate: u32, channels: u16) {
-        if self.failed || sample_rate == 0 || channels == 0 || samples.is_empty() {
-            return;
-        }
-        if self.file.is_none() {
-            self.sample_rate = sample_rate;
-            self.channels = channels;
-            self.open();
-            if self.failed {
-                return;
-            }
-        }
-        let converted = if sample_rate == self.sample_rate && channels == self.channels {
-            samples.to_vec()
-        } else {
-            convert_format(
-                samples,
-                sample_rate,
-                channels,
-                self.sample_rate,
-                self.channels,
-            )
-        };
-        if converted.is_empty() {
+impl WavFileSink {
+    fn write_converted(&mut self, converted: &[i16]) {
+        if converted.is_empty() || self.failed {
             return;
         }
         let mut bytes = Vec::with_capacity(converted.len() * 2);
-        for s in &converted {
+        for s in converted {
             bytes.extend_from_slice(&s.to_le_bytes());
         }
         let Some(f) = self.file.as_mut() else {
@@ -770,9 +1396,46 @@ impl AudioSink for WavFileSink {
             return;
         }
         self.data_bytes += bytes.len() as u64;
-        self.frames += (converted.len() / self.channels as usize) as u64;
-        self.pushes += 1;
+        self.frames += (converted.len() / self.channels.max(1) as usize) as u64;
         self.patch_header();
+    }
+}
+
+impl AudioSink for WavFileSink {
+    fn push_i16(&mut self, samples: &[i16], sample_rate: u32, channels: u16) {
+        if self.failed || sample_rate == 0 || channels == 0 || samples.is_empty() {
+            return;
+        }
+        if self.file.is_none() {
+            let (rate, ch) = self.forced.unwrap_or((sample_rate, channels));
+            self.sample_rate = rate;
+            self.channels = ch;
+            self.open();
+            if self.failed {
+                return;
+            }
+        }
+        // Canais sem estado; taxa pelo resampler com estado do fluxo
+        // (chunks de dreno de ~1 ms não truncam fração de frame).
+        let ch_converted = convert_channels(samples, channels, self.channels);
+        let need_new = match &self.resampler {
+            Some((r, c, _)) => *r != sample_rate || *c != channels,
+            None => true,
+        };
+        if need_new {
+            self.resampler = Some((
+                sample_rate,
+                channels,
+                Resampler::new(sample_rate, self.sample_rate, self.channels),
+            ));
+        }
+        let converted = self
+            .resampler
+            .as_mut()
+            .map(|(_, _, r)| r.process(&ch_converted))
+            .unwrap_or_default();
+        self.pushes += 1;
+        self.write_converted(&converted);
     }
     fn frames_pushed(&self) -> u64 {
         self.frames
@@ -781,13 +1444,32 @@ impl AudioSink for WavFileSink {
         self.pushes
     }
     fn flush(&mut self) {
+        self.flush_tail();
+    }
+    fn output_rate(&self) -> u32 {
+        self.sample_rate
+    }
+}
+
+impl WavFileSink {
+    /// Emite o rabo do resampler (frames segurados p/ interpolação,
+    /// ≤2) e fecha o header. Idempotente: o resampler zera no
+    /// `flush`, então flush+drop não duplica o rabo.
+    fn flush_tail(&mut self) {
+        if let Some((_, _, r)) = self.resampler.as_mut() {
+            let tail = r.flush();
+            self.write_converted(&tail);
+        }
         self.patch_header();
     }
 }
 
 impl Drop for WavFileSink {
     fn drop(&mut self) {
-        self.patch_header();
+        // Antes só patch_header: quem terminava sem flush explícito
+        // (drop do sink global, troca de sink) perdia o rabo do
+        // resampler e o WAV saía curto vs. o total drenado.
+        self.flush_tail();
     }
 }
 
@@ -858,18 +1540,41 @@ pub fn push_global(samples: &[i16], sample_rate: u32, channels: u16) -> u64 {
         let mut guard = GLOBAL_SINK.lock().unwrap_or_else(|e| e.into_inner());
         match guard.as_mut() {
             Some(sink) => {
+                let out_before = sink.frames_pushed();
                 sink.push_i16(samples, sample_rate, channels);
-                true
+                let out_after = sink.frames_pushed();
+                Some((out_after.saturating_sub(out_before), sink.output_rate()))
             }
-            None => false,
+            None => None,
         }
     };
-    if !pushed {
+    let Some((sink_out, sink_rate)) = pushed else {
         return 0;
-    }
+    };
     GLOBAL_FRAMES.fetch_add(frames, Ordering::Relaxed);
     GLOBAL_SAMPLES.fetch_add(samples.len() as u64, Ordering::Relaxed);
     GLOBAL_PUSHES.fetch_add(1, Ordering::Relaxed);
+    {
+        let mut w = audio_window();
+        w.drain_chunks += 1;
+        w.drain_frames += frames;
+        let bucket = match frames {
+            0..=31 => 0,
+            32..=127 => 1,
+            128..=511 => 2,
+            512..=2047 => 3,
+            2048..=8191 => 4,
+            _ => 5,
+        };
+        w.chunk_hist[bucket] += 1;
+        w.sink_pushes += 1;
+        w.sink_frames_in += frames;
+        w.sink_frames_out += sink_out;
+        if sink_rate > 0 {
+            w.sink_out_rate = sink_rate;
+        }
+    }
+    stats_maybe_emit(sample_rate, channels);
     frames
 }
 
@@ -914,7 +1619,17 @@ pub fn install_from_env() -> bool {
     if path.is_empty() {
         return false;
     }
-    set_global_sink(Box::new(WavFileSink::new(path)));
+    // EMU_AUDIO_WAV_RATE=48000: WAV no formato do sink do celular
+    // (48 kHz estéreo) em vez do formato do 1º push — prova headless
+    // do caminho exato de conversão do aparelho.
+    let forced_rate = std::env::var("EMU_AUDIO_WAV_RATE")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&r| r > 0);
+    match forced_rate {
+        Some(rate) => set_global_sink(Box::new(WavFileSink::new_with_format(path, rate, 2))),
+        None => set_global_sink(Box::new(WavFileSink::new(path))),
+    }
     true
 }
 
@@ -1074,6 +1789,29 @@ mod tests {
         assert_eq!(samples, vec![10, -10, 100, 100, 300, 300]);
     }
 
+    #[test]
+    fn wav_drop_sem_flush_emite_rabo_do_resampler() {
+        // Saída sem flush explícito (drop): o rabo segurado pelo
+        // resampler tem que ir ao arquivo. 22 frames @22050 mono ->
+        // round(22*48000/22050) = 48 frames @48000 estéreo; sem o
+        // flush no drop saíam só os 46 emitidos pelo process.
+        let path = temp_wav("drop_flush");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut sink = WavFileSink::new_with_format(&path, 48000, 2);
+            sink.push_i16(&[1000i16; 22], 22050, 1);
+            // sem sink.flush(): o drop fecha.
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(bytes.len(), 44 + 48 * 4, "48 frames estéreo no WAV");
+        assert_eq!(
+            u32::from_le_bytes(bytes[40..44].try_into().unwrap()),
+            48 * 4,
+            "header data_bytes acompanha o rabo"
+        );
+    }
+
     /// Serializa os testes que tocam o sink global / mixer global (estado
     /// compartilhado do processo): sem isto dois testes em paralelo roubam
     /// o sink um do outro e o mixer mistura os pushes dos dois.
@@ -1087,11 +1825,11 @@ mod tests {
         // Dois pushes idênticos no mesmo instante virtual (o caso do
         // Antz: o mesmo loop em 2 buffers) somam — não saem em sequência.
         assert_eq!(
-            mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000),
+            mixer_push(1, &[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000),
             4
         );
         assert_eq!(
-            mixer_push(&[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000),
+            mixer_push(2, &[1000, -1000, 2000, 0], 22050, 1, 0, 1_000_000),
             4
         );
         // Nada drena antes do watermark.
@@ -1101,12 +1839,12 @@ mod tests {
         assert_eq!(start_us, 1_000_000);
         assert_eq!(out, vec![2000, -2000, 4000, 0]);
         // Saturação: 30000+30000 trava em 32767.
-        assert_eq!(mixer_push(&[30000, 30000], 22050, 1, 0, 2_000_000), 2);
-        assert_eq!(mixer_push(&[30000, 30000], 22050, 1, 0, 2_000_000), 2);
+        assert_eq!(mixer_push(1, &[30000, 30000], 22050, 1, 0, 2_000_000), 2);
+        assert_eq!(mixer_push(2, &[30000, 30000], 22050, 1, 0, 2_000_000), 2);
         let (_, out) = mixer_drain_until(3_000_000).expect("dreno 2");
         assert_eq!(out, vec![32767, 32767]);
         // Push atrasado (atrás do início já drenado) é descartado.
-        assert_eq!(mixer_push(&[9, 9], 22050, 1, 0, 1_000_000), 0);
+        assert_eq!(mixer_push(1, &[9, 9], 22050, 1, 0, 1_000_000), 0);
         assert!(mixer_drain_until(4_000_000).is_none());
         let _ = take_global_sink();
     }
@@ -1118,8 +1856,8 @@ mod tests {
         set_global_sink(Box::new(NullSink::new()));
         // Push em t=0 (2 frames @22050Hz = ~91 us) e outro em t=1 s: o
         // segundo cai 22050 frames depois, com zeros entre eles.
-        assert_eq!(mixer_push(&[100, 200], 22050, 1, 0, 0), 2);
-        assert_eq!(mixer_push(&[300, 400], 22050, 1, 0, 1_000_000), 2);
+        assert_eq!(mixer_push(1, &[100, 200], 22050, 1, 0, 0), 2);
+        assert_eq!(mixer_push(1, &[300, 400], 22050, 1, 0, 1_000_000), 2);
         let (start_us, out) = mixer_drain_until(2_000_000).expect("dreno");
         assert_eq!(start_us, 0);
         assert_eq!(out.len(), 22052);
@@ -1136,14 +1874,235 @@ mod tests {
         set_global_sink(Box::new(NullSink::new()));
         // Primeiro push estéreo fixa o formato; um push mono com pan
         // total à esquerda só soa no canal esquerdo.
-        assert_eq!(mixer_push(&[1000, 1000, 1000, 1000], 22050, 2, 0, 0), 2);
-        assert_eq!(mixer_push(&[500, 500], 22050, 1, -10000, 0), 2);
+        assert_eq!(mixer_push(1, &[1000, 1000, 1000, 1000], 22050, 2, 0, 0), 2);
+        assert_eq!(mixer_push(1, &[500, 500], 22050, 1, -10000, 0), 2);
         let (_, out) = mixer_drain_until(1_000_000).expect("dreno");
         // [1000+500, 1000+0, 1000+500, 1000+0]
         assert_eq!(out, vec![1500, 1000, 1500, 1000]);
         // Resample: push a 44100 Hz cai no formato 22050 Hz (metade).
-        assert_eq!(mixer_push(&[10, 20, 30, 40], 44100, 1, 0, 2_000_000), 2);
+        assert_eq!(mixer_push(1, &[10, 20, 30, 40], 44100, 1, 0, 2_000_000), 2);
         let _ = take_global_sink();
+    }
+
+    /// O déficit que virava chiadeira: resample sem estado por chunk
+    /// de 1 ms (22 frames @22050 → 47 @48000, ideal 47,89) perde
+    /// ~850 frames/s; com estado o total é exato em qualquer fatiamento.
+    #[test]
+    fn resampler_com_estado_total_exato_em_qualquer_fatiamento() {
+        // chunkings: 1 frame, 1 ms, primos, pseudo-aleatório, bloco único
+        let patterns: Vec<Vec<usize>> = vec![
+            vec![1],
+            vec![22],
+            vec![7, 13, 44, 3, 128],
+            vec![1, 999, 17, 4096, 31],
+        ];
+        for src in [11025u32, 22050, 44100] {
+            for pat in &patterns {
+                // 10M frames no fatiamento real (1 ms); os demais
+                // fatiamentos com 2M (o total exato não depende de N,
+                // e 1 frame/chunk × 10M custaria ~30 s em debug).
+                let n: u64 = if pat == &[22] { 10_000_000 } else { 2_000_000 };
+                let expected = (n * 48000 + (src as u64) / 2) / src as u64;
+                let mut r = Resampler::new(src, 48000, 2);
+                let mut out_frames: u64 = 0;
+                let mut fed: u64 = 0;
+                let mut i = 0usize;
+                let mut chunk = vec![0i16; 8192 * 2];
+                while fed < n {
+                    let want = pat[i % pat.len()].min((n - fed) as usize);
+                    i += 1;
+                    if want * 2 > chunk.len() {
+                        chunk.resize(want * 2, 0);
+                    }
+                    for (j, s) in chunk[..want * 2].iter_mut().enumerate() {
+                        *s = ((fed as usize + j) % 2000) as i16 - 1000;
+                    }
+                    out_frames += (r.process(&chunk[..want * 2]).len() / 2) as u64;
+                    fed += want as u64;
+                }
+                out_frames += (r.flush().len() / 2) as u64;
+                assert!(
+                    out_frames.abs_diff(expected) <= 1,
+                    "src={src} pat={pat:?}: out={out_frames} esperado={expected}"
+                );
+            }
+            // Sem estado, o mesmo fatiamento de 1 ms perde ~850/s:
+            // prova numérica do mecanismo (não é o caminho usado).
+            let chunk_frames = (src / 1000) as usize;
+            let per_chunk = resample_linear(&vec![0i16; chunk_frames * 2], 2, src, 48000).len() / 2;
+            let deficit_per_sec = 48000i64 - per_chunk as i64 * 1000;
+            assert!(
+                deficit_per_sec > 500,
+                "src={src}: déficit sem estado devia ser >500/s, foi {deficit_per_sec}"
+            );
+        }
+    }
+
+    #[test]
+    fn resumo_audio_agrega_10s_e_anomalia_emite_na_hora() {
+        // Regime: só emite no teto de janelas agregadas.
+        assert!(!agg_should_emit(1, false, true));
+        assert!(!agg_should_emit(AUDIO_AGG_WINDOWS - 1, false, true));
+        assert!(agg_should_emit(AUDIO_AGG_WINDOWS, false, true));
+        // 1ª janela e anomalia (shortfall/dropped) emitem já.
+        assert!(agg_should_emit(1, false, false));
+        assert!(agg_should_emit(3, true, true));
+
+        // Merge soma contadores e combina ocupação (min/max/hist).
+        let mut dst = AudioWindow {
+            ring_occ_min: u64::MAX,
+            ..AudioWindow::default()
+        };
+        let a = AudioWindow {
+            mixer_pushes: 10,
+            drain_frames: 22050,
+            sink_frames_out: 48000,
+            sink_out_rate: 48000,
+            peak: 100,
+            ring_occ_min: 5000,
+            ring_occ_max: 9000,
+            ring_occ_sum: 14000,
+            ring_occ_n: 2,
+            ..AudioWindow::default()
+        };
+        let mut b = AudioWindow {
+            mixer_pushes: 12,
+            drain_frames: 22050,
+            sink_frames_out: 47999,
+            sink_out_rate: 48000,
+            peak: 200,
+            ring_occ_min: 0,
+            ring_occ_max: 7000,
+            ring_occ_sum: 7000,
+            ring_occ_n: 2,
+            ring_shortfall_samples: 48,
+            ring_shortfall_events: 1,
+            ..AudioWindow::default()
+        };
+        b.chunk_hist[0] = 5;
+        merge_window(&mut dst, &a);
+        merge_window(&mut dst, &b);
+        assert_eq!(dst.mixer_pushes, 22);
+        assert_eq!(dst.drain_frames, 44100);
+        assert_eq!(dst.sink_frames_out, 95999);
+        assert_eq!(dst.peak, 200);
+        assert_eq!(dst.ring_occ_min, 0);
+        assert_eq!(dst.ring_occ_max, 9000);
+        assert_eq!(dst.ring_occ_n, 4);
+        assert_eq!(dst.chunk_hist[0], 5);
+        assert_eq!(dst.ring_shortfall_events, 1);
+    }
+
+    #[test]
+    fn resampler_continuidade_entre_chunks_e_flush() {
+        // Rampa mono 2→4 Hz fatiada de 1 em 1: interpolação atravessa
+        // a fronteira (sem segurar/repetir o último frame do chunk).
+        let mut r = Resampler::new(2, 4, 1);
+        let mut out = Vec::new();
+        for s in [0i16, 100, 200, 300] {
+            out.extend(r.process(&[s]));
+        }
+        out.extend(r.flush());
+        assert_eq!(out, vec![0, 50, 100, 150, 200, 250, 300, 300]);
+        // Taxa igual é identidade e flush não emite nada.
+        let mut r = Resampler::new(48000, 48000, 2);
+        assert_eq!(r.process(&[1, -1, 2, -2]), vec![1, -1, 2, -2]);
+        assert!(r.flush().is_empty());
+        // Reset descarta a fase: próximo fluxo começa do zero.
+        let mut r = Resampler::new(22050, 48000, 1);
+        let _ = r.process(&[1000; 22]);
+        r.reset();
+        assert_eq!(r.in_total(), 0);
+        assert_eq!(r.out_total(), 0);
+    }
+
+    /// Simulação do caminho do celular por 120 s: produtor entrega
+    /// chunks de ~1 ms @22050 mono (22/23 frames, o histograma real
+    /// do trace do Antz), resampler com estado p/ 48 kHz estéreo,
+    /// ring de 2 s, consumidor a 48 kHz com pré-buffer de 120 ms
+    /// (produtor à frente). Zero shortfall e drift <1 frame/s.
+    /// O mesmo produtor com resample sem estado entra em underrun
+    /// (déficit ~850 frames/s drena o pré-buffer em ~7 s).
+    #[test]
+    fn simulacao_120s_caminho_celular_sem_underrun() {
+        fn simulate(stateful: bool) -> (u64, u64, i64) {
+            let ring = RingBuffer::new(48000 * 2 * 2);
+            let mut resampler = Resampler::new(22050, 48000, 2);
+            let seconds = 120u64;
+            let mut produced_in: u64 = 0; // frames @22050
+            let mut produced_out: u64 = 0; // frames @48000
+            let mut consumed: u64 = 0;
+            let mut shortfall: u64 = 0;
+            let mut dst = vec![0i16; 480 * 2]; // 10 ms de consumo
+                                               // Produtor 120 ms à frente (lookahead+pré-buffer).
+            let mut producer_ms: u64 = 0;
+            let total_ms = seconds * 1000;
+            let mut consumer_ms: u64 = 0;
+            let mut chunk = vec![0i16; 23 * 2];
+            let mut produce_until = |until_ms: u64,
+                                     ring: &RingBuffer,
+                                     resampler: &mut Resampler,
+                                     produced_in: &mut u64,
+                                     produced_out: &mut u64,
+                                     chunk: &mut [i16]| {
+                while producer_ms < until_ms {
+                    // frames @22050 neste ms (22 ou 23, média exata)
+                    let target = (producer_ms + 1) * 22050 / 1000;
+                    let n = (target - *produced_in) as usize;
+                    for (j, s) in chunk[..n * 2].iter_mut().enumerate() {
+                        *s = (((*produced_in as usize + j) % 4000) as i32 - 2000) as i16;
+                    }
+                    let out = if stateful {
+                        resampler.process(&chunk[..n * 2])
+                    } else {
+                        resample_linear(&chunk[..n * 2], 2, 22050, 48000)
+                    };
+                    *produced_out += (out.len() / 2) as u64;
+                    ring.push(&out);
+                    *produced_in += n as u64;
+                    producer_ms += 1;
+                }
+            };
+            produce_until(
+                120,
+                &ring,
+                &mut resampler,
+                &mut produced_in,
+                &mut produced_out,
+                &mut chunk,
+            );
+            while consumer_ms < total_ms {
+                // Consumidor: 10 ms; produtor avança junto (120 ms à frente).
+                produce_until(
+                    (consumer_ms + 130).min(total_ms + 120),
+                    &ring,
+                    &mut resampler,
+                    &mut produced_in,
+                    &mut produced_out,
+                    &mut chunk,
+                );
+                let got = ring.pop_into(&mut dst) / 2;
+                shortfall += (480 - got) as u64;
+                consumed += got as u64;
+                consumer_ms += 10;
+            }
+            let expected_out = produced_in * 48000 / 22050;
+            let drift = produced_out as i64 - expected_out as i64;
+            (shortfall, consumed, drift)
+        }
+        let (shortfall, consumed, drift) = simulate(true);
+        assert_eq!(shortfall, 0, "com estado: zero underrun em 120 s");
+        assert_eq!(consumed, 120 * 48000);
+        assert!(
+            drift.abs() < 120,
+            "drift {drift} frames em 120 s devia ser <1/s"
+        );
+        let (shortfall_old, _, drift_old) = simulate(false);
+        assert!(
+            shortfall_old > 10_000,
+            "sem estado devia entrar em underrun (foi {shortfall_old})"
+        );
+        assert!(drift_old < -50_000, "déficit antigo ~-850/s: {drift_old}");
     }
 
     #[test]
@@ -1190,10 +2149,7 @@ impl emu_api::snapshot::Snapshot for Mixer {
         1
     }
 
-    fn save(
-        &self,
-        w: &mut dyn emu_api::snapshot::SnapshotWriter,
-    ) -> emu_api::EmuResult<()> {
+    fn save(&self, w: &mut dyn emu_api::snapshot::SnapshotWriter) -> emu_api::EmuResult<()> {
         w.write_u8(self.started as u8)?;
         w.write_u32(self.rate)?;
         w.write_u16(self.channels)?;
@@ -1205,10 +2161,7 @@ impl emu_api::snapshot::Snapshot for Mixer {
         Ok(())
     }
 
-    fn load(
-        &mut self,
-        r: &mut dyn emu_api::snapshot::SnapshotReader,
-    ) -> emu_api::EmuResult<()> {
+    fn load(&mut self, r: &mut dyn emu_api::snapshot::SnapshotReader) -> emu_api::EmuResult<()> {
         let started = r.read_u8()? != 0;
         let rate = r.read_u32()?;
         let channels = r.read_u16()?;
@@ -1231,6 +2184,9 @@ impl emu_api::snapshot::Snapshot for Mixer {
             timeline,
             start_frame,
             started,
+            // Fases de resample são efêmeras: o 1º push de cada fluxo
+            // após o load reancora (descontinuidade de ≤1 frame).
+            streams: std::collections::HashMap::new(),
         };
         Ok(())
     }

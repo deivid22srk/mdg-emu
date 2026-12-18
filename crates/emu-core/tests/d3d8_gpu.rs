@@ -99,12 +99,7 @@ fn scratch(m: &mut emu_core::Machine, addr: u32, len: usize) -> u32 {
 }
 
 /// Cria um vertex buffer pelo slot 23 e devolve `(this, addr_do_conteudo, gpu_id)`.
-fn create_vb(
-    m: &mut emu_core::Machine,
-    len: u32,
-    fvf: u32,
-    out: u32,
-) -> (u32, u32, u32) {
+fn create_vb(m: &mut emu_core::Machine, len: u32, fvf: u32, out: u32) -> (u32, u32, u32) {
     let args: [u32; 8] = [len, 0, fvf, 1, out, 0, 0, 0];
     let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 23, 0, &args).unwrap();
     assert_eq!(ret, 0);
@@ -117,12 +112,7 @@ fn create_vb(
 }
 
 /// Cria um index buffer pelo slot 24.
-fn create_ib(
-    m: &mut emu_core::Machine,
-    len: u32,
-    format: u32,
-    out: u32,
-) -> (u32, u32, u32) {
+fn create_ib(m: &mut emu_core::Machine, len: u32, format: u32, out: u32) -> (u32, u32, u32) {
     let args: [u32; 8] = [len, 0, format, 1, out, 0, 0, 0];
     let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 24, 0, &args).unwrap();
     assert_eq!(ret, 0);
@@ -401,6 +391,7 @@ fn d3d8_draw_primitive_apos_set_stream_source_emite_um_draw() {
                 texcoord_index,
                 local_viewer,
                 sampler_state,
+                ..
             } => Some((
                 *vertex_buffer,
                 *index_buffer,
@@ -533,6 +524,7 @@ fn d3d8_draw_indexed_primitive_emite_draw_com_index_buffer() {
             texcoord_index,
             local_viewer,
             sampler_state,
+            ..
         } => Some((
             *vertex_buffer,
             *index_buffer,
@@ -788,7 +780,14 @@ fn d3d8_set_indices_get_indices_roundtrip_e_limpa() {
 
 /// Cria uma textura pelo slot 20 e devolve `(this, gpu_id)`.
 /// `fmt` é o `D3DFMT` (21 = `A8R8G8B8`, 22 = `X8R8G8B8`).
-fn create_texture(m: &mut emu_core::Machine, w: u32, h: u32, levels: u32, fmt: u32, out: u32) -> (u32, u32) {
+fn create_texture(
+    m: &mut emu_core::Machine,
+    w: u32,
+    h: u32,
+    levels: u32,
+    fmt: u32,
+    out: u32,
+) -> (u32, u32) {
     let args: [u32; 8] = [w, h, levels, 0, fmt, 0, out, 0];
     let (ret, n) = emu_core::d3d8::dispatch(m, "IDirect3DDevice8", 20, 0, &args).unwrap();
     assert_eq!(ret, 0);
@@ -957,7 +956,15 @@ fn d3d8_surface_lock_unlock_envia_update_texture() {
 }
 
 /// Escreve um vértice FVF 0x144 (x, y, z, rhw, diffuse, u, v) no guest.
-fn write_vertex_144(m: &mut emu_core::Machine, addr: u32, x: f32, y: f32, diffuse: u32, u: f32, v: f32) {
+fn write_vertex_144(
+    m: &mut emu_core::Machine,
+    addr: u32,
+    x: f32,
+    y: f32,
+    diffuse: u32,
+    u: f32,
+    v: f32,
+) {
     let words = [
         x.to_bits(),
         y.to_bits(),
@@ -972,7 +979,9 @@ fn write_vertex_144(m: &mut emu_core::Machine, addr: u32, x: f32, y: f32, diffus
     }
 }
 
-fn up_draws(log: &std::sync::MutexGuard<Vec<GpuCommand>>) -> Vec<(GpuResource, u32, u32, u32, u32)> {
+fn up_draws(
+    log: &std::sync::MutexGuard<Vec<GpuCommand>>,
+) -> Vec<(GpuResource, u32, u32, u32, u32)> {
     log.iter()
         .filter_map(|c| match c {
             GpuCommand::Draw {
@@ -1135,7 +1144,13 @@ fn d3d8_draw_indexed_primitive_up_copia_indices_e_vertices() {
                 first_index,
                 vertex_offset,
                 ..
-            } => Some((*index_buffer, *index_format, *vertex_count, *first_index, *vertex_offset)),
+            } => Some((
+                *index_buffer,
+                *index_format,
+                *vertex_count,
+                *first_index,
+                *vertex_offset,
+            )),
             _ => None,
         })
         .collect();
@@ -1170,7 +1185,13 @@ fn assert_mat_near(a: [f32; 16], b: [f32; 16]) {
 
 /// Escreve um vértice FVF 0x102 (XYZ + UV, stride 20) na memória do guest.
 fn write_vertex_102(m: &mut emu_core::Machine, addr: u32, x: f32, y: f32, z: f32, u: f32, v: f32) {
-    let words = [x.to_bits(), y.to_bits(), z.to_bits(), u.to_bits(), v.to_bits()];
+    let words = [
+        x.to_bits(),
+        y.to_bits(),
+        z.to_bits(),
+        u.to_bits(),
+        v.to_bits(),
+    ];
     for (i, w) in words.iter().enumerate() {
         m.mem.write_u32(addr + i as u32 * 4, *w).unwrap();
     }
@@ -1537,8 +1558,7 @@ fn d3d8_volume_texture_get_volume_level_lockbox_unlockbox() {
         m.mem.write_u32(box_addr + i as u32 * 4, *v).unwrap();
     }
     let lb2: [u32; 8] = [locked, box_addr, 0, 0, 0, 0, 0, 0];
-    let (ret, _) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb2).unwrap();
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb2).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(m.mem.read_u32(locked).unwrap(), 256, "RowPitch com caixa");
     assert_eq!(m.mem.read_u32(locked + 4).unwrap(), 16384, "SlicePitch com caixa");
@@ -1553,8 +1573,7 @@ fn d3d8_volume_texture_get_volume_level_lockbox_unlockbox() {
 
     // LockBox com caixa fora do nível (Right=65 > 64) -> INVALIDCALL.
     m.mem.write_u32(box_addr + 8, 65).unwrap();
-    let (ret, _) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb2).unwrap();
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DVolume8", 9, volume, &lb2).unwrap();
     assert_eq!(ret, D3DERR_INVALIDCALL, "LockBox caixa fora do nível");
     // LockBox com pLockedBox NULL -> INVALIDCALL.
     let lb_null: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -1575,8 +1594,7 @@ fn d3d8_surface_getdesc_e_private_data_roundtrip() {
     // GetSurfaceLevel(0, **surface) — slot 15.
     let surf_out = out + 4;
     let gsl: [u32; 8] = [0, surf_out, 0, 0, 0, 0, 0, 0];
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 15, tex, &gsl).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(&mut m, "IDirect3DTexture8", 15, tex, &gsl).unwrap();
     assert_eq!(ret, 0);
     assert_eq!(n, 2);
     let surf = m.mem.read_u32(surf_out).unwrap();
@@ -1862,7 +1880,13 @@ fn d3d8_get_adapter_identifier_descricao_em_512() {
 fn d3d8_check_depth_stencil_match_recusa_d32() {
     let mut m = emu_core::Machine::new().unwrap();
     // CheckDepthStencilMatch(adapter, type, adapterfmt, rtf, dsf)
-    for (dsf, ok) in [(70, true), (71, false), (73, false), (75, true), (79, false)] {
+    for (dsf, ok) in [
+        (70, true),
+        (71, false),
+        (73, false),
+        (75, true),
+        (79, false),
+    ] {
         let (ret, n) =
             emu_core::d3d8::dispatch(&mut m, "IDirect3D8", 12, 0, &[0, 1, 22, 22, dsf, 0, 0, 0])
                 .unwrap();
@@ -2075,22 +2099,12 @@ fn d3d8_vertex_shader_declaration_fvf() {
     assert_eq!(m.mem.read_u32(out).unwrap(), 12, "3 tokens x 4 bytes");
     // Buffer pequeno -> MOREDATA + tamanho real.
     m.mem.write_u32(out, 8).unwrap();
-    let (ret, _) = dev_call(
-        &mut m,
-        81,
-        dev,
-        &[handle, out + 0xC00, out, 0, 0, 0, 0, 0],
-    );
+    let (ret, _) = dev_call(&mut m, 81, dev, &[handle, out + 0xC00, out, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0x8876_0867, "D3DERR_MOREDATA");
     assert_eq!(m.mem.read_u32(out).unwrap(), 12);
     // Buffer suficiente -> copia.
     m.mem.write_u32(out, 12).unwrap();
-    let (ret, _) = dev_call(
-        &mut m,
-        81,
-        dev,
-        &[handle, out + 0xC00, out, 0, 0, 0, 0, 0],
-    );
+    let (ret, _) = dev_call(&mut m, 81, dev, &[handle, out + 0xC00, out, 0, 0, 0, 0, 0]);
     assert_eq!(ret, 0);
     assert_eq!(read_u32s(&m, out + 0xC00, 3), decl);
     // Constantes de VS: reg 0, 2 vetores.
@@ -2117,7 +2131,12 @@ fn d3d8_pixel_shader_roundtrip() {
     // PS 1.1 mínimo: versão + END.
     let func = [0xFFFF_0101u32, 0x0000_FFFF];
     write_u32s(&mut m, out + 0x400, &func);
-    let (ret, n) = dev_call(&mut m, 87, dev, &[out + 0x400, out + 0x800, 0, 0, 0, 0, 0, 0]);
+    let (ret, n) = dev_call(
+        &mut m,
+        87,
+        dev,
+        &[out + 0x400, out + 0x800, 0, 0, 0, 0, 0, 0],
+    );
     assert_eq!((ret, n), (0, 2));
     let handle = m.mem.read_u32(out + 0x800).unwrap();
     assert_ne!(handle, 0);
@@ -2298,8 +2317,7 @@ fn d3d8_surface_desc_e_copyrects() {
     assert_ne!(bits, 0);
     let pattern = [0x1122_3344u32; 16];
     write_u32s(&mut m, bits, &pattern);
-    let (ret, _) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 10, src, &[0; 8]).unwrap();
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 10, src, &[0; 8]).unwrap();
     assert_eq!(ret, 0);
     // CopyRects(src, NULL, 0, dst, NULL) = superfície inteira.
     let (ret, n) = dev_call(&mut m, 28, dev, &[src, 0, 0, dst, 0, 0, 0, 0]);
@@ -2395,8 +2413,7 @@ fn d3d8_copyrects_revived_texture() {
     let sbits = m.mem.read_u32(out + 0x404).unwrap();
     let src_pattern = [0xAABB_CCDDu32; 16];
     write_u32s(&mut m, sbits, &src_pattern);
-    let (ret, _) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 10, src, &[0; 8]).unwrap();
+    let (ret, _) = emu_core::d3d8::dispatch(&mut m, "IDirect3DSurface8", 10, src, &[0; 8]).unwrap();
     assert_eq!(ret, 0);
     // Release (refcount 0) liberta os bits e invalida a filha; AddRef
     // revive o objeto — o jogo chama métodos em objetos já liberados.
@@ -2469,8 +2486,12 @@ fn d3d8_texture_mem_diminui() {
     for i in 0..5 {
         let (before, _) = dev_call(&mut m, 4, dev, &[0; 8]);
         // CreateTexture(64, 64, 1, 0, 21, 1) = 16 KB.
-        let (ret, _) =
-            dev_call(&mut m, 20, dev, &[64, 64, 1, 0, 21, 1, out + 0x200 + i * 4, 0]);
+        let (ret, _) = dev_call(
+            &mut m,
+            20,
+            dev,
+            &[64, 64, 1, 0, 21, 1, out + 0x200 + i * 4, 0],
+        );
         assert_eq!(ret, 0);
         let (after, _) = dev_call(&mut m, 4, dev, &[0; 8]);
         min_delta = min_delta.min(before - after);
@@ -2693,7 +2714,15 @@ fn d3d8_draw_rect_patch_tessela_e_emite_draw() {
     // Grade 4x4 plana (cúbica): vértice (i, j) em (i, j, 0), uv (i, j).
     for j in 0..4 {
         for i in 0..4 {
-            write_vertex_142(&mut m, addr + ((j * 4 + i) * 24) as u32, i as f32, j as f32, 0.0, i as f32, j as f32);
+            write_vertex_142(
+                &mut m,
+                addr + ((j * 4 + i) * 24) as u32,
+                i as f32,
+                j as f32,
+                0.0,
+                i as f32,
+                j as f32,
+            );
         }
     }
     // pNumSegs = (2, 2); D3DRECTPATCH_INFO {0, 0, 4, 4, 4, BEZIER=0, CUBIC=3}.
@@ -2703,8 +2732,14 @@ fn d3d8_draw_rect_patch_tessela_e_emite_draw() {
         m.mem.write_u32(info + i as u32 * 4, *v).unwrap();
     }
     let draws_before = m.counters.draws;
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 94, 0, &[0, segs, info, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DDevice8",
+        94,
+        0,
+        &[0, segs, info, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
     assert_eq!((ret, n), (0, 3), "DrawRectPatch deve retornar D3D_OK");
     assert!(m.counters.draws > draws_before, "o patch deve desenhar");
     assert_eq!(m.counters.draw_up_submitted, 1, "UP submetido ao backend");
@@ -2779,8 +2814,14 @@ fn d3d8_draw_tri_patch_tessela_e_emite_draw() {
     for (i, v) in [0u32, 10, 0, 3].iter().enumerate() {
         m.mem.write_u32(info + i as u32 * 4, *v).unwrap();
     }
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 95, 0, &[0, segs, info, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DDevice8",
+        95,
+        0,
+        &[0, segs, info, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
     assert_eq!((ret, n), (0, 3), "DrawTriPatch deve retornar D3D_OK");
     assert_eq!(m.counters.draw_up_submitted, 1);
     // 2 segmentos: 1+2+3 = 6 vértices; 4 triângulos = 12 índices.
@@ -2803,8 +2844,14 @@ fn d3d8_get_front_buffer_copia_o_frame_apresentado() {
     let out = scratch(&mut m, 0x3000_0000, 0x1000);
 
     // Out-param (não é superfície): cria a superfície e copia.
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 30, 0, &[out, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DDevice8",
+        30,
+        0,
+        &[out, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
     assert_eq!((ret, n), (0, 1));
     let surf = m.mem.read_u32(out).unwrap();
     assert_ne!(surf, 0);
@@ -2824,8 +2871,14 @@ fn d3d8_get_front_buffer_copia_o_frame_apresentado() {
 
     // Out-param que JÁ é uma superfície: copia para dentro dela.
     m.mem.write(bits, &[0u8; 8]).unwrap();
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 30, 0, &[surf, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DDevice8",
+        30,
+        0,
+        &[surf, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
     assert_eq!((ret, n), (0, 1));
     m.mem.read(bits, &mut row).unwrap();
     assert_eq!(
@@ -2843,8 +2896,14 @@ fn d3d8_get_front_buffer_sem_frame_devolve_superficie_vazia() {
     m.gpu = Some(Box::new(gpu));
     m.gpu.as_mut().unwrap().init().unwrap();
     let out = scratch(&mut m, 0x3000_0000, 0x1000);
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 30, 0, &[out, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DDevice8",
+        30,
+        0,
+        &[out, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
     assert_eq!((ret, n), (0, 1));
     assert_ne!(m.mem.read_u32(out).unwrap(), 0, "superfície criada mesmo sem pixels");
 }
@@ -2876,8 +2935,14 @@ fn d3d8_reset_null_e_pool_default_falham() {
     let (tex, _gpu) = create_texture(&mut m, 64, 64, 1, 21, out);
     assert_eq!(m.com_data(tex, 13), 0, "pool DEFAULT");
     write_present_params(&mut m, params, 800, 600, 22);
-    let (ret, _) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 14, 0, &[params, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, _) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DDevice8",
+        14,
+        0,
+        &[params, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
     assert_eq!(ret, D3DERR_INVALIDCALL, "DEFAULT vivo bloqueia o Reset");
     assert_eq!(m.display_size(), (1024, 768), "display não muda quando falha");
 
@@ -2922,8 +2987,14 @@ fn d3d8_reset_managed_recria_swap_chain_e_redimensiona() {
     assert_eq!(m.com_data(tex, 13), 1, "pool MANAGED");
 
     write_present_params(&mut m, params, 800, 600, 22);
-    let (ret, n) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 14, 0, &[params, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, n) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DDevice8",
+        14,
+        0,
+        &[params, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
     assert_eq!((ret, n), (0, 1), "Reset com MANAGED passa");
     assert_eq!(m.display_size(), (800, 600), "display acompanha os params");
     assert_eq!(m.com_data(0, 6), 0, "RT cacheado limpo");
@@ -2931,8 +3002,14 @@ fn d3d8_reset_managed_recria_swap_chain_e_redimensiona() {
 
     // Params com w/h = 0 mantêm o tamanho atual.
     write_present_params(&mut m, params, 0, 0, 22);
-    let (ret, _) =
-        emu_core::d3d8::dispatch(&mut m, "IDirect3DDevice8", 14, 0, &[params, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let (ret, _) = emu_core::d3d8::dispatch(
+        &mut m,
+        "IDirect3DDevice8",
+        14,
+        0,
+        &[params, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .unwrap();
     assert_eq!(ret, 0);
     assert_eq!(m.display_size(), (800, 600));
 }
@@ -3433,4 +3510,180 @@ fn d3d8_draw_com_cubo_e_tci_reflexao_anexa_world_view() {
     assert_eq!(world_view, Some(expected_wv));
     // A matriz combinada (transform) é a mesma aqui (projeção identidade).
     assert_eq!(transform, Some(expected_wv));
+}
+
+#[test]
+fn d3d8_rs_tss_mapeiam_para_draw_state() {
+    // Mapeamento RS/TSS -> DrawState (Fase 3 rodada 2): cada número
+    // de estado setado pelo guest tem de aparecer no snapshot do
+    // draw — incluindo COLORARG0/ALPHAARG0 (26/27), que antes eram
+    // fixados em CURRENT no backend.
+    let mut m = emu_core::Machine::new().unwrap();
+    let (gpu, log) = RecordingGpu::new();
+    m.gpu = Some(Box::new(gpu));
+    m.gpu.as_mut().unwrap().init().unwrap();
+    let base = scratch(&mut m, 0x3000_0000, 0x1000);
+    let dev = create_device(&mut m, base);
+    let rs = |m: &mut emu_core::Machine, state: u32, value: u32| {
+        dev_call(m, 50, dev, &[state, value, 0, 0, 0, 0, 0, 0]);
+    };
+    let tss = |m: &mut emu_core::Machine, stage: u32, ty: u32, value: u32| {
+        dev_call(m, 63, dev, &[stage, ty, value, 0, 0, 0, 0, 0]);
+    };
+    // Alpha test / fog / tfactor.
+    rs(&mut m, 15, 1);
+    rs(&mut m, 24, 128);
+    rs(&mut m, 25, 5);
+    rs(&mut m, 60, 0x80ff_8040);
+    rs(&mut m, 28, 1);
+    rs(&mut m, 35, 3);
+    rs(&mut m, 34, 0xff00_00ff);
+    rs(&mut m, 36, 10.0f32.to_bits());
+    rs(&mut m, 37, 110.0f32.to_bits());
+    // Raster/stencil.
+    rs(&mut m, 7, 0);
+    rs(&mut m, 14, 0);
+    rs(&mut m, 23, 5);
+    rs(&mut m, 22, 3);
+    rs(&mut m, 8, 2);
+    rs(&mut m, 168, 0b0101);
+    rs(&mut m, 171, 2);
+    rs(&mut m, 47, (-2i32) as u32);
+    rs(&mut m, 52, 1);
+    rs(&mut m, 53, 2);
+    rs(&mut m, 54, 3);
+    rs(&mut m, 55, 4);
+    rs(&mut m, 56, 3);
+    rs(&mut m, 57, 7);
+    rs(&mut m, 58, 0x0f);
+    rs(&mut m, 59, 0xf0);
+    // Skinning/pontos.
+    rs(&mut m, 151, 2);
+    rs(&mut m, 154, 4.0f32.to_bits());
+    rs(&mut m, 156, 1);
+    // Stage 0: MULTIPLYADD c/ ARG0=TFACTOR, sampler completo.
+    tss(&mut m, 0, 1, 25);
+    tss(&mut m, 0, 2, 2);
+    tss(&mut m, 0, 3, 0);
+    tss(&mut m, 0, 26, 3);
+    tss(&mut m, 0, 4, 26);
+    tss(&mut m, 0, 5, 2);
+    tss(&mut m, 0, 6, 1);
+    tss(&mut m, 0, 27, 0);
+    tss(&mut m, 0, 28, 5);
+    tss(&mut m, 0, 11, 0x0001_0002);
+    tss(&mut m, 0, 16, 2);
+    tss(&mut m, 0, 17, 2);
+    tss(&mut m, 0, 18, 2);
+    tss(&mut m, 0, 13, 3);
+    tss(&mut m, 0, 14, 4);
+    tss(&mut m, 0, 25, 5);
+    tss(&mut m, 0, 15, 0xff11_2233);
+    tss(&mut m, 0, 19, 0.5f32.to_bits());
+    tss(&mut m, 0, 20, 2);
+    tss(&mut m, 0, 21, 4);
+    // Stage 1 explícito (entra na cadeia), stage 2 DISABLE encerra.
+    tss(&mut m, 1, 1, 7);
+    tss(&mut m, 2, 1, 1);
+    // Matrizes: WORLD translação, VIEW escala, PROJ identidade.
+    let ident = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let mut world = ident;
+    world[12] = 3.0;
+    let mut view = ident;
+    view[0] = 2.0;
+    write_matrix(&mut m, base + 0x100, &world);
+    dev_call(&mut m, 37, dev, &[256, base + 0x100, 0, 0, 0, 0, 0, 0]);
+    write_matrix(&mut m, base + 0x100, &view);
+    dev_call(&mut m, 37, dev, &[2, base + 0x100, 0, 0, 0, 0, 0, 0]);
+    write_matrix(&mut m, base + 0x100, &ident);
+    dev_call(&mut m, 37, dev, &[3, base + 0x100, 0, 0, 0, 0, 0, 0]);
+
+    let (vb, _content, _gpu_id) = create_vb(&mut m, 64, 0x144, base + 0x200);
+    dev_call(&mut m, 83, dev, &[0, vb, 28, 0, 0, 0, 0, 0]);
+    dev_call(&mut m, 70, dev, &[4, 0, 1, 0, 0, 0, 0, 0]);
+
+    let state = {
+        let log = log.lock().unwrap();
+        log.iter()
+            .find_map(|c| match c {
+                GpuCommand::Draw { state, .. } => Some(state.clone()),
+                _ => None,
+            })
+            .expect("draw emitido")
+    };
+    assert_eq!(state.alpha_test, 1 | (128 << 1) | (5 << 9));
+    assert_eq!(state.texture_factor, 0x80ff_8040);
+    assert!(state.fog.enable && state.fog.table_mode == 3);
+    assert_eq!(state.fog.color, 0xff00_00ff);
+    assert_eq!((state.fog.start, state.fog.end), (10.0, 110.0));
+    assert_eq!(state.raster.z_enable, Some(false));
+    assert_eq!(state.raster.z_write, Some(false));
+    assert_eq!(state.raster.z_func, 5);
+    assert_eq!(state.raster.cull_mode, Some(3));
+    assert_eq!(state.raster.fill_mode, 2);
+    assert_eq!(state.raster.color_write, 0b0101);
+    assert_eq!(state.raster.blend_op, 2);
+    assert_eq!(state.raster.zbias, -2);
+    assert!(state.raster.stencil.enable);
+    assert_eq!(
+        (
+            state.raster.stencil.fail,
+            state.raster.stencil.zfail,
+            state.raster.stencil.pass,
+            state.raster.stencil.func,
+            state.raster.stencil.reference,
+            state.raster.stencil.mask,
+            state.raster.stencil.write_mask
+        ),
+        (2, 3, 4, 3, 7, 0x0f, 0xf0)
+    );
+    assert_eq!(state.stage_count, 2);
+    let s0 = state.stages[0];
+    assert_eq!((s0.color_op, s0.color_arg1, s0.color_arg2, s0.color_arg0), (25, 2, 0, 3));
+    assert_eq!((s0.alpha_op, s0.alpha_arg1, s0.alpha_arg2, s0.alpha_arg0), (26, 2, 1, 0));
+    assert_eq!(s0.result_arg, 5);
+    assert_eq!(s0.texcoord_index, 0x0001_0002);
+    assert_eq!(
+        (s0.sampler.mag, s0.sampler.min, s0.sampler.mip),
+        (2, 2, 2)
+    );
+    assert_eq!(
+        (s0.sampler.addr_u, s0.sampler.addr_v, s0.sampler.addr_w),
+        (3, 4, 5)
+    );
+    assert_eq!(s0.sampler.border_color, 0xff11_2233);
+    assert_eq!(s0.sampler.lod_bias(), 0.5);
+    assert_eq!(s0.sampler.max_mip_level, 2);
+    assert_eq!(s0.sampler.max_anisotropy, 4);
+    assert_eq!(state.stages[1].color_op, 7);
+    assert_eq!(state.vertex_blend, 2);
+    assert_eq!(state.point_size, 4.0);
+    assert!(state.point_sprite);
+    // Viewport: sem SetViewport, None (não o default 1024x768).
+    assert_eq!(state.viewport, None);
+    assert_eq!(state.world, Some(world));
+    assert_eq!(state.view, Some(view));
+    // view_proj = VIEW x PROJ (sem WORLD).
+    assert_eq!(state.view_proj, Some(view));
+
+    // Depois de SetViewport, o snapshot carrega o viewport.
+    write_u32s(
+        &mut m,
+        base + 0x300,
+        &[10, 20, 320, 240, 0.0f32.to_bits(), 1.0f32.to_bits()],
+    );
+    dev_call(&mut m, 40, dev, &[base + 0x300, 0, 0, 0, 0, 0, 0, 0]);
+    dev_call(&mut m, 70, dev, &[4, 0, 1, 0, 0, 0, 0, 0]);
+    let log = log.lock().unwrap();
+    let states: Vec<_> = log
+        .iter()
+        .filter_map(|c| match c {
+            GpuCommand::Draw { state, .. } => Some(state.clone()),
+            _ => None,
+        })
+        .collect();
+    let vp = states[1].viewport.expect("viewport após SetViewport");
+    assert_eq!((vp.x, vp.y, vp.width, vp.height), (10.0, 20.0, 320.0, 240.0));
 }
