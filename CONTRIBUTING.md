@@ -30,6 +30,35 @@ Clear/Present/`BeginScene`/draws, saves a screenshot and prints a verdict
 deterministic for a given instruction budget, which makes before/after
 comparisons exact.
 
+### Pixel gate (mandatory for video changes)
+
+Counters alone do not catch visual regressions: on 2026-12-16 a
+viewport/render-target merge passed with exact counters and one game's
+screenshot, and broke the others (Antz non-black pixels fell
+9.26% → 3.93% at 500M instructions). So **before merging anything that
+touches video** (D3D8, GPU/Vulkan backend, viewport, clear, present,
+shaders, render targets), run the pixel gate locally with your own
+copies of the test games and include its output in the PR:
+
+```sh
+PIXEL_GATE_ANTZ_EXE=<path/to/antzextremeracing.exe> \
+PIXEL_GATE_BATMAN_EXE=<path/to/Batman.exe> \
+    python3 tools/pixel-gate.py --case antz --case batman
+```
+
+It runs each game headless at a fixed instruction budget, compares the
+screenshot's non-black pixel percentage (and frame/draw counters)
+against the versioned baseline in `tools/pixel-gate-baseline.json`, and
+exits non-zero on deviation beyond the documented tolerance — or when
+there is no screenshot at all (no evidence is a failure, not a skip).
+Game files are not in this repo, so CI cannot run those cases; CI runs
+the versioned `pixeltest` case instead (a test PE generated from
+`tests/src/pixeltest.c`: black clear + white quad over the left half of
+the back buffer, ~50% non-black). The local game cases are the ones
+that catch real-game regressions — do not skip them because CI is
+green. Only update the baseline (`--update-baseline`) for an intended,
+explained visual change, in the same commit.
+
 No binaries are committed (the only exception is `gradle-wrapper.jar`,
 the standard Gradle wrapper artifact). The test PEs under `tests/src/`
 are built on demand with `tools/build-tests.sh` (zig cc, or
@@ -74,6 +103,9 @@ what exists and what doesn't. In rough order of impact:
 - **Regression controls.** Before/after a change, the test games should
   reach the same deterministic checkpoints (instruction budget → same
   frame/draw counts). If a count moves, explain why in the PR.
+- **Pixel gate for video.** Any change touching rendering must pass
+  `tools/pixel-gate.py` locally on the test games (see above) before
+  merge — exact counters plus one screenshot are not proof.
 - **No game files, ever.** No game binaries, assets, or CD images in the
   repo, issues, or PRs. Screenshots of games running in the emulator are
   fine.
