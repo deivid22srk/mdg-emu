@@ -1,0 +1,34 @@
+{
+  "cases": {
+    "antz": {
+      "budget": 500000000,
+      "draws": 266,
+      "env": {
+        "EMU_CMDLINE": "-C2"
+      },
+      "frames": 33,
+      "nonblack_pct": 9.26,
+      "note": "Antz Extreme Racing 500M com -C2; baseline medido 2026-12-16 (pré-regressão de viewport) e reconfirmado no master atual. Exe via PIXEL_GATE_ANTZ_EXE (jogo não está no repo).",
+      "tolerance_pp": 0.5
+    },
+    "batman": {
+      "budget": 500000000,
+      "draws": 700,
+      "env": {},
+      "frames": 102,
+      "nonblack_pct": 8.14,
+      "note": "Batman: Vengeance (Data/Batman.exe) 500M; baseline 2026-12-16, limpo em todos os builds do bisect. Exe via PIXEL_GATE_BATMAN_EXE.",
+      "tolerance_pp": 0.5
+    },
+    "pixeltest": {
+      "budget": 5000000,
+      "env": {},
+      "exe": "tests/pixeltest.exe",
+      "nonblack_pct": 50.0,
+      "note": "Caso versionado (CI): PE gerado da fonte tests/src/pixeltest.c por tools/build-tests.sh. Clear preto + quad branco XYZRHW cobrindo a metade esquerda do back buffer 640x480 => ~50% não-pretos. Pega clear/draw/viewport quebrado sem precisar de jogo.",
+      "status_every": 1000000,
+      "tolerance_pp": 1.0
+    }
+  },
+  "comment": "Baseline do gate de pixels (tools/pixel-gate.py). nonblack_pct = % de pixels com algum canal RGB > 8 no screenshot final do run headless determinístico (EMU_VULKAN=1, orçamento de instruções fixo). tolerance_pp em pontos percentuais: 0.5pp é ~10x menor que a regressão de viewport de 2026-12-16 (Antz 9.26% -> 3.93%) e maior que ruído de arredondamento de driver. frames/draws são exatos (run determinístico). Atualizar só com mudança visual intencional justificada no commit (--update-baseline)."
+}
