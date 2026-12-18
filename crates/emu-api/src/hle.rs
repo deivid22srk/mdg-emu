@@ -147,6 +147,13 @@ pub trait HleContext {
         0.0
     }
 
+    /// Control/status word x87 vivos (diagnóstico de exceção float:
+    /// as máscaras FCW dizem se a exceção devia ter trapado).
+    /// Implementação padrão: (0, 0).
+    fn fpu_control_status(&self) -> (u16, u16) {
+        (0, 0)
+    }
+
     /// Registradores atuais.
     fn regs(&self) -> &Registers;
 

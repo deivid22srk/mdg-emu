@@ -190,9 +190,15 @@ impl Timeline {
 }
 
 /// Mede duração (ms), tamanho de vídeo e se há stream de vídeo de
-/// um arquivo do VFS pelo cabeçalho: AVI (`avih`: µs/frame × frames)
+/// um arquivo do VFS pelo cabeçalho: AVI (`avih` + streams `strh`)
 /// ou WAV (chunk `data`). `(0,0,0,false)` = desconhecido (arquivo
 /// ausente ou formato não medido).
+///
+/// `has_video` vem dos streams (`strh` `vids`), não do mero fato de
+/// ser AVI: um AVI só-áudio (stream `auds`, sem `vids`) NÃO é vídeo
+/// e não completa na hora no modo parede — o áudio audível mantém a
+/// duração real, como o WAV. Sem nenhum `strh` legível (cabeçalho
+/// truncado/mínimo), infere vídeo de dimensões não-zero no `avih`.
 fn probe_media(m: &mut Machine, path: &str) -> (u64, u32, u32, bool) {
     let h = m.file_open(path, false, false);
     if h == 0 {
@@ -208,39 +214,105 @@ fn probe_media(m: &mut Machine, path: &str) -> (u64, u32, u32, bool) {
     if !is_avi && !is_wav {
         return (0, 0, 0, false);
     }
-    let mut off = 12usize;
-    let (mut rate, mut channels, mut bits) = (0u64, 0u64, 0u64);
-    while off + 8 <= head.len() {
-        let id = &head[off..off + 4];
-        let size = u32::from_le_bytes(head[off + 4..off + 8].try_into().unwrap()) as usize;
-        let body = &head[off + 8..(off + 8 + size).min(head.len())];
-        if is_avi && id == b"avih" && body.len() >= 40 {
-            let us_per_frame = u32::from_le_bytes(body[0..4].try_into().unwrap()) as u64;
-            let total_frames = u32::from_le_bytes(body[16..20].try_into().unwrap()) as u64;
-            let width = u32::from_le_bytes(body[32..36].try_into().unwrap());
-            let height = u32::from_le_bytes(body[36..40].try_into().unwrap());
-            return (us_per_frame * total_frames / 1000, width, height, true);
-        }
-        if is_wav && id == b"fmt " && body.len() >= 16 {
-            channels = u16::from_le_bytes(body[2..4].try_into().unwrap()) as u64;
-            rate = u32::from_le_bytes(body[4..8].try_into().unwrap()) as u64;
-            bits = u16::from_le_bytes(body[14..16].try_into().unwrap()) as u64;
-        }
-        if is_wav && id == b"data" {
-            let frame = channels * (bits / 8);
-            if rate > 0 && frame > 0 {
-                return ((size as u64 / frame) * 1000 / rate, 0, 0, false);
-            }
-            return (0, 0, 0, false);
-        }
-        // LIST chunks (hdrl/strl) contêm subchunks: desce neles.
-        if id == b"LIST" && body.len() >= 4 {
-            off += 12;
-            continue;
-        }
-        off += 8 + size + (size & 1);
+    #[derive(Default)]
+    struct Probe {
+        avih_ms: u64,
+        width: u32,
+        height: u32,
+        saw_strh: bool,
+        has_video: bool,
+        video_ms: u64,
+        audio_ms: u64,
+        wav_rate: u64,
+        wav_channels: u64,
+        wav_bits: u64,
+        wav_ms: Option<u64>,
     }
-    (0, 0, 0, false)
+    fn walk(head: &[u8], mut off: usize, end: usize, is_avi: bool, pr: &mut Probe) {
+        while off + 8 <= end && off + 8 <= head.len() {
+            let id = &head[off..off + 4];
+            let size = u32::from_le_bytes(head[off + 4..off + 8].try_into().unwrap()) as usize;
+            let body_start = off + 8;
+            let body_end = body_start.saturating_add(size).min(end).min(head.len());
+            let body = &head[body_start..body_end];
+            if is_avi && id == b"avih" && body.len() >= 40 {
+                let us_per_frame = u32::from_le_bytes(body[0..4].try_into().unwrap()) as u64;
+                let total_frames = u32::from_le_bytes(body[16..20].try_into().unwrap()) as u64;
+                pr.avih_ms = us_per_frame * total_frames / 1000;
+                pr.width = u32::from_le_bytes(body[32..36].try_into().unwrap());
+                pr.height = u32::from_le_bytes(body[36..40].try_into().unwrap());
+            } else if is_avi && id == b"strh" && body.len() >= 36 {
+                // AVISTREAMHEADER: fccType, ..., dwScale, dwRate,
+                // dwStart, dwLength. Duração = length*scale/rate s.
+                pr.saw_strh = true;
+                let scale = u32::from_le_bytes(body[20..24].try_into().unwrap()) as u64;
+                let rate = u32::from_le_bytes(body[24..28].try_into().unwrap()) as u64;
+                let length = u32::from_le_bytes(body[32..36].try_into().unwrap()) as u64;
+                let ms = if rate > 0 {
+                    length.saturating_mul(scale).saturating_mul(1000) / rate
+                } else {
+                    0
+                };
+                if &body[0..4] == b"vids" {
+                    pr.has_video = true;
+                    pr.video_ms = pr.video_ms.max(ms);
+                } else if &body[0..4] == b"auds" {
+                    pr.audio_ms = pr.audio_ms.max(ms);
+                }
+            } else if !is_avi && id == b"fmt " && body.len() >= 16 {
+                pr.wav_channels = u16::from_le_bytes(body[2..4].try_into().unwrap()) as u64;
+                pr.wav_rate = u32::from_le_bytes(body[4..8].try_into().unwrap()) as u64;
+                pr.wav_bits = u16::from_le_bytes(body[14..16].try_into().unwrap()) as u64;
+            } else if !is_avi && id == b"data" {
+                let frame = pr.wav_channels * (pr.wav_bits / 8);
+                pr.wav_ms = Some(if pr.wav_rate > 0 && frame > 0 {
+                    ((size as u64 / frame) * 1000) / pr.wav_rate
+                } else {
+                    0
+                });
+                return;
+            } else if id == b"LIST" && body.len() >= 4 {
+                // Só desce no cabeçalho (hdrl/strl); `movi` é dados.
+                if &body[0..4] == b"hdrl" || &body[0..4] == b"strl" {
+                    walk(head, body_start + 4, body_end, is_avi, pr);
+                }
+            }
+            let next = body_start.saturating_add(size).saturating_add(size & 1);
+            if next <= off {
+                break;
+            }
+            off = next;
+        }
+    }
+    let mut pr = Probe::default();
+    walk(&head, 12, head.len(), is_avi, &mut pr);
+    if is_wav {
+        return (pr.wav_ms.unwrap_or(0), 0, 0, false);
+    }
+    let has_video = if pr.saw_strh {
+        pr.has_video
+    } else {
+        pr.width > 0 && pr.height > 0
+    };
+    // Duração: com vídeo, a do `avih` (como sempre — controles
+    // determinísticos intactos); só-áudio prefere a do stream
+    // `auds` (frames do avih não descrevem o áudio); sem avih,
+    // a maior dos streams.
+    let duration_ms = if has_video && pr.avih_ms > 0 {
+        pr.avih_ms
+    } else if !has_video && pr.audio_ms > 0 {
+        pr.audio_ms
+    } else if pr.avih_ms > 0 {
+        pr.avih_ms
+    } else {
+        pr.video_ms.max(pr.audio_ms)
+    };
+    let (width, height) = if has_video {
+        (pr.width, pr.height)
+    } else {
+        (0, 0)
+    };
+    (duration_ms, width, height, has_video)
 }
 
 fn render_file(m: &mut Machine, file: &str) {
@@ -1052,41 +1124,84 @@ fn media_event(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) ->
         }
         9 => {
             // WaitForCompletion(msTimeout, *pEvCode): espera de
-            // verdade — avança o relógio virtual pelo menor entre o
-            // timeout e o que falta do vídeo (um wait não queima
-            // instruções do guest). Timeout expirado sem completar
-            // devolve E_ABORT, como no Windows.
+            // verdade até completar ou o timeout vencer — timeout
+            // infinito só devolve EC_COMPLETE (nunca E_ABORT
+            // prematuro). `advance_clock` no modo parede dorme o
+            // host em fatias de no máximo 250 ms por chamada (para o
+            // pause responder), então UMA chamada não basta: um WAV
+            // de 2 s devolvia E_ABORT após ~250 ms mesmo com timeout
+            // infinito (crítico rodada 1). Aqui a espera repete em
+            // fatias até completar/timeout. No determinístico cada
+            // fatia avança o relógio virtual (um wait não queima
+            // instruções do guest). Se `advance_clock` não moveu nem
+            // o relógio guest nem o de parede (outra thread pronta:
+            // a atual bloqueou até a deadline e o escalonador precisa
+            // rodar), devolve E_ABORT em vez de girar — parcial
+            // declarado p/ multithread.
             let timeout_ms = args[0] as i32;
-            let now = m.now_micros();
-            if !m.dshow.complete(now) {
-                if m.dshow.state == STATE_RUNNING {
+            let host_start = std::time::Instant::now();
+            let mut waited_ms: u64 = 0;
+            loop {
+                let now = m.now_micros();
+                if m.dshow.complete(now) {
+                    break;
+                }
+                // Quanto ainda pode esperar nesta fatia.
+                let budget_ms: Option<u64> = if timeout_ms < 0 {
+                    None
+                } else {
+                    Some((timeout_ms as u64).saturating_sub(waited_ms))
+                };
+                if budget_ms == Some(0) {
+                    break;
+                }
+                let want_ms = if m.dshow.state == STATE_RUNNING {
                     let remaining_ms = m.dshow.duration_ms - m.dshow.position_ms(now);
-                    let wait_ms = if timeout_ms < 0 {
-                        remaining_ms
-                    } else {
-                        remaining_ms.min(timeout_ms as u64)
-                    };
-                    if wait_ms > 0 {
-                        m.advance_clock(wait_ms * 1000);
+                    match budget_ms {
+                        Some(b) => remaining_ms.min(b),
+                        None => remaining_ms,
                     }
                 } else if timeout_ms > 0 {
-                    // Pausado/parado: a posição não anda, mas a espera
-                    // consome o timeout de verdade (relógio virtual
-                    // avança) antes do E_ABORT — devolver na hora
-                    // fazia loops de espera do guest girarem sem o
-                    // tempo passar. Timeout infinito pausado nunca
-                    // completaria: E_ABORT imediato em vez de travar
-                    // o emulador para sempre (parcial declarado).
-                    m.advance_clock(timeout_ms as u64 * 1000);
+                    // Pausado/parado: a posição não anda, mas a
+                    // espera consome o timeout de verdade antes do
+                    // E_ABORT — devolver na hora fazia loops de
+                    // espera do guest girarem sem o tempo passar.
+                    budget_ms.unwrap_or(0)
+                } else {
+                    // Pausado com timeout infinito nunca completaria:
+                    // E_ABORT imediato em vez de travar o emulador
+                    // para sempre (parcial declarado).
+                    break;
+                };
+                if want_ms == 0 {
+                    break;
                 }
+                let before_guest = m.now_micros();
+                let before_host = host_start.elapsed();
+                m.advance_clock(want_ms.saturating_mul(1000));
+                let guest_delta_ms = m.now_micros().saturating_sub(before_guest) / 1000;
+                let host_delta_ms = (host_start.elapsed() - before_host).as_millis() as u64;
+                // O tempo esperado é o maior dos dois relógios: no
+                // determinístico o guest salta; na parede o host
+                // dorme (e o guest acompanha).
+                let progressed = guest_delta_ms.max(host_delta_ms);
+                if progressed == 0 {
+                    break; // bloqueou p/ outra thread: não gira
+                }
+                waited_ms = waited_ms.saturating_add(progressed);
             }
             if m.dshow.complete(m.now_micros()) {
                 if args[1] != 0 {
                     m.memory_write_u32(args[1], EC_COMPLETE)?;
                 }
+                // Diag só na PRIMEIRA entrega: WaitForCompletion
+                // repetido (poll do guest) inundava o teto de 40 do
+                // anel e suprimia completes reais posteriores.
+                if !m.dshow.event_delivered {
+                    diag_complete("WaitForCompletion", m);
+                }
                 m.dshow.event_delivered = true;
                 log("IMediaEvent::WaitForCompletion() -> EC_COMPLETE (S_OK)");
-                diag_complete("WaitForCompletion", m);
                 Ok(S_OK)
             } else {
                 log("IMediaEvent::WaitForCompletion() -> E_ABORT (timeout)");
@@ -1296,9 +1411,14 @@ fn media_seeking(m: &mut Machine, index: usize, _this: Address, args: &[u32; 8])
                     }
                     m.dshow.event_delivered = false;
                     // AM_SEEKING_ReturnTime (0x8): devolve a posição
-                    // resultante no próprio pCurrent.
+                    // resultante no próprio pCurrent — a posição
+                    // OBSERVÁVEL (a mesma de GetCurrentPosition), não
+                    // o base_ms cru: com instant_complete rodando,
+                    // GetCurrentPosition devolve a duração, e o
+                    // ReturnTime devolvia o alvo do seek (inconsistência
+                    // do crítico rodada 1).
                     if args[1] & 0x8 != 0 {
-                        write_rt(m, args[0], m.dshow.base_ms);
+                        write_rt(m, args[0], m.dshow.position_ms(now));
                     }
                 }
             }

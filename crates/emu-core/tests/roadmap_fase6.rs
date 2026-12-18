@@ -1170,3 +1170,255 @@ fn directshow_video_parede_completa_na_hora_wav_e_virtual_nao() {
     assert_eq!(get_event(&mut m), 0x8000_4004, "virtual espera a duração");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// AVI com streams declarados (`strh`): `streams` = (tipo, scale,
+/// rate, length). `avih` 40 ms/frame × 50 = 2000 ms, 640x480.
+fn make_avi(streams: &[(&[u8; 4], u32, u32, u32)]) -> Vec<u8> {
+    let mut hdrl = Vec::new();
+    hdrl.extend_from_slice(b"hdrl");
+    hdrl.extend_from_slice(b"avih");
+    hdrl.extend_from_slice(&56u32.to_le_bytes());
+    let mut avih = [0u8; 56];
+    avih[0..4].copy_from_slice(&40_000u32.to_le_bytes());
+    avih[16..20].copy_from_slice(&50u32.to_le_bytes());
+    avih[32..36].copy_from_slice(&640u32.to_le_bytes());
+    avih[36..40].copy_from_slice(&480u32.to_le_bytes());
+    hdrl.extend_from_slice(&avih);
+    for (kind, scale, rate, length) in streams {
+        let mut strl = Vec::new();
+        strl.extend_from_slice(b"strl");
+        strl.extend_from_slice(b"strh");
+        strl.extend_from_slice(&56u32.to_le_bytes());
+        let mut strh = [0u8; 56];
+        strh[0..4].copy_from_slice(*kind);
+        strh[20..24].copy_from_slice(&scale.to_le_bytes());
+        strh[24..28].copy_from_slice(&rate.to_le_bytes());
+        strh[32..36].copy_from_slice(&length.to_le_bytes());
+        strl.extend_from_slice(&strh);
+        hdrl.extend_from_slice(b"LIST");
+        hdrl.extend_from_slice(&(strl.len() as u32).to_le_bytes());
+        hdrl.extend_from_slice(&strl);
+    }
+    let mut avi = Vec::new();
+    avi.extend_from_slice(b"RIFF");
+    avi.extend_from_slice(&0u32.to_le_bytes());
+    avi.extend_from_slice(b"AVI ");
+    avi.extend_from_slice(b"LIST");
+    avi.extend_from_slice(&(hdrl.len() as u32).to_le_bytes());
+    avi.extend_from_slice(&hdrl);
+    avi
+}
+
+/// Crítico rodada 1, bônus: AVI só-áudio contava has_video=true e
+/// completava na hora na parede. Stream `auds` sem `vids` mantém a
+/// duração real (áudio audível, como WAV); com `vids` segue
+/// instantâneo.
+#[test]
+fn directshow_avi_so_audio_nao_completa_na_hora() {
+    let audio = make_avi(&[(b"auds", 1, 8000, 16_000)]); // 2000 ms de áudio
+    let video = make_avi(&[(b"vids", 1, 25, 50), (b"auds", 1, 8000, 16_000)]);
+    let dir = temp_game_dir(&[("soaudio.avi", audio), ("comvideo.avi", video)]);
+    let ds = |m: &mut emu_core::Machine, kind: &str, idx: usize, args: [u32; 8]| {
+        emu_core::directshow::dispatch(m, kind, idx, 0, &args)
+            .unwrap()
+            .0
+    };
+    let render = |m: &mut emu_core::Machine, name: &str| {
+        write_wide(m, SCRATCH + 0x100, name);
+        assert_eq!(
+            ds(
+                m,
+                "IGraphBuilder",
+                13,
+                [SCRATCH + 0x100, 0, 0, 0, 0, 0, 0, 0]
+            ),
+            0
+        );
+    };
+    let mut m = new_machine();
+    m.files.set_root(dir.clone());
+    m.set_wallclock(true);
+    render(&mut m, "soaudio.avi");
+    assert!(!m.dshow.has_video, "auds sem vids não é vídeo");
+    assert!(!m.dshow.instant_complete);
+    assert_eq!(m.dshow.duration_ms, 2000, "duração do stream auds");
+    assert_eq!((m.dshow.width, m.dshow.height), (0, 0));
+    assert_eq!(ds(&mut m, "IMediaControl", 7, [0; 8]), 0); // Run
+    assert_eq!(
+        ds(
+            &mut m,
+            "IMediaEvent",
+            8,
+            [
+                SCRATCH + 0x300,
+                SCRATCH + 0x304,
+                SCRATCH + 0x308,
+                0,
+                0,
+                0,
+                0,
+                0
+            ]
+        ),
+        0x8000_4004,
+        "AVI só-áudio não completa na hora"
+    );
+    render(&mut m, "comvideo.avi");
+    assert!(m.dshow.has_video && m.dshow.instant_complete);
+    assert_eq!(m.dshow.duration_ms, 2000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Crítico rodada 1 (3b): WaitForCompletion de WAV na parede devolvia
+/// E_ABORT após ~250 ms (teto de uma fatia de advance_clock) mesmo
+/// com timeout infinito. Agora repete em fatias até completar;
+/// timeout finito continua expirando no prazo.
+#[test]
+fn directshow_wait_parede_wav_infinito_completa_finito_expira() {
+    let dir = temp_game_dir(&[("curto.wav", make_wav(700)), ("longo.wav", make_wav(2000))]);
+    let ds = |m: &mut emu_core::Machine, kind: &str, idx: usize, args: [u32; 8]| {
+        emu_core::directshow::dispatch(m, kind, idx, 0, &args)
+            .unwrap()
+            .0
+    };
+    let render_run = |m: &mut emu_core::Machine, name: &str| {
+        write_wide(m, SCRATCH + 0x100, name);
+        assert_eq!(
+            ds(
+                m,
+                "IGraphBuilder",
+                13,
+                [SCRATCH + 0x100, 0, 0, 0, 0, 0, 0, 0]
+            ),
+            0
+        );
+        assert_eq!(ds(m, "IMediaControl", 7, [0; 8]), 0); // Run
+    };
+    let mut m = new_machine();
+    m.files.set_root(dir.clone());
+    m.set_wallclock(true);
+    // Infinito: espera os 700 ms reais e completa (não E_ABORT a 250).
+    render_run(&mut m, "curto.wav");
+    let t0 = std::time::Instant::now();
+    assert_eq!(
+        ds(
+            &mut m,
+            "IMediaEvent",
+            9,
+            [0xFFFF_FFFF, SCRATCH + 0x300, 0, 0, 0, 0, 0, 0]
+        ),
+        0,
+        "timeout infinito completa, nunca E_ABORT prematuro"
+    );
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x300).unwrap(), 1); // EC_COMPLETE
+    let elapsed = t0.elapsed().as_millis();
+    assert!(
+        (600..3000).contains(&elapsed),
+        "esperou a duração real: {elapsed} ms"
+    );
+    // Finito curto: expira no prazo com E_ABORT.
+    render_run(&mut m, "longo.wav");
+    let t0 = std::time::Instant::now();
+    assert_eq!(
+        ds(
+            &mut m,
+            "IMediaEvent",
+            9,
+            [100, SCRATCH + 0x300, 0, 0, 0, 0, 0, 0]
+        ),
+        0x8000_4004
+    );
+    let elapsed = t0.elapsed().as_millis();
+    assert!(
+        (80..600).contains(&elapsed),
+        "timeout finito expirou no prazo: {elapsed} ms"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Crítico rodada 1 (3a+3c): SetPositions com ReturnTime devolve a
+/// posição observável (igual a GetCurrentPosition) mesmo com
+/// instant_complete; e o diag de EC_COMPLETE não repete a cada
+/// WaitForCompletion (dedup por event_delivered).
+#[test]
+fn directshow_returntime_consistente_e_diag_complete_dedup() {
+    let dir = temp_game_dir(&[
+        ("logo.avi", make_avi(&[(b"vids", 1, 25, 50)])),
+        ("dedup-unico-r2.wav", make_wav(100)),
+    ]);
+    let ds = |m: &mut emu_core::Machine, kind: &str, idx: usize, args: [u32; 8]| {
+        emu_core::directshow::dispatch(m, kind, idx, 0, &args)
+            .unwrap()
+            .0
+    };
+    let render = |m: &mut emu_core::Machine, name: &str| {
+        write_wide(m, SCRATCH + 0x100, name);
+        assert_eq!(
+            ds(
+                m,
+                "IGraphBuilder",
+                13,
+                [SCRATCH + 0x100, 0, 0, 0, 0, 0, 0, 0]
+            ),
+            0
+        );
+    };
+    let read_rt_ms = |m: &mut emu_core::Machine, addr: u32| -> u64 {
+        let mut b = [0u8; 8];
+        m.mem.read(addr, &mut b).unwrap();
+        u64::from_le_bytes(b) / 10_000
+    };
+    let mut m = new_machine();
+    m.files.set_root(dir.clone());
+    m.set_wallclock(true);
+    render(&mut m, "logo.avi");
+    assert!(m.dshow.instant_complete);
+    assert_eq!(ds(&mut m, "IMediaControl", 7, [0; 8]), 0); // Run
+                                                           // Seek absoluto p/ 100 ms com ReturnTime (1|8): rodando
+                                                           // instantâneo, a posição observável é a duração (2000) — o
+                                                           // ReturnTime tem que dizer o mesmo que GetCurrentPosition.
+    m.mem
+        .write(SCRATCH + 0x200, &(100i64 * 10_000).to_le_bytes())
+        .unwrap();
+    ds(
+        &mut m,
+        "IMediaSeeking",
+        14,
+        [SCRATCH + 0x200, 1 | 8, 0, 0, 0, 0, 0, 0],
+    );
+    let returned = read_rt_ms(&mut m, SCRATCH + 0x200);
+    ds(
+        &mut m,
+        "IMediaSeeking",
+        12,
+        [SCRATCH + 0x300, 0, 0, 0, 0, 0, 0, 0],
+    );
+    let current = read_rt_ms(&mut m, SCRATCH + 0x300);
+    assert_eq!(current, 2000);
+    assert_eq!(returned, current, "ReturnTime == GetCurrentPosition");
+
+    // Dedup do diag: 50 WaitForCompletion após completar geram UMA
+    // linha de EC_COMPLETE p/ este arquivo (antes: 50, estourando o
+    // teto de 40 e suprimindo completes reais).
+    render(&mut m, "dedup-unico-r2.wav");
+    assert_eq!(ds(&mut m, "IMediaControl", 7, [0; 8]), 0); // Run
+    for _ in 0..50 {
+        assert_eq!(
+            ds(
+                &mut m,
+                "IMediaEvent",
+                9,
+                [0xFFFF_FFFF, SCRATCH + 0x300, 0, 0, 0, 0, 0, 0]
+            ),
+            0
+        );
+    }
+    let snap = emu_api::diag::diag_snapshot();
+    let needle = "EC_COMPLETE via WaitForCompletion arquivo=\"dedup-unico-r2.wav\"";
+    assert_eq!(
+        snap.matches(needle).count(),
+        1,
+        "diag de complete deduplicado:\n{snap}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

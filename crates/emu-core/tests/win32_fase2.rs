@@ -809,6 +809,23 @@ fn raise_exception_sem_handler_encerra() {
     assert_eq!(m.exit_code, Some(0xE000_0001));
 }
 
+/// Antz Picnic Panic (celular 2026-12-18, repro QEMU/JIT): o
+/// _fpieee_flt do CRT re-levanta exceção float mascarável
+/// (0xC000008F inexact) e espera RETORNAR (restaura máscaras, sqrt
+/// devolve o resultado). Sem handler SEH, exceção float não encerra
+/// o processo; código não-float continua encerrando (teste acima).
+#[test]
+fn raise_exception_float_sem_handler_nao_encerra() {
+    for code in [0xC000_008Du32, 0xC000_008E, 0xC000_008F, 0xC000_0090, 0xC000_0093] {
+        let mut m = new_machine();
+        assert_eq!(
+            call(&mut m, "kernel32.dll", "RaiseException", &[code, 0, 0, 0]),
+            0
+        );
+        assert_eq!(m.exit_code, None, "code={code:#010x} não devia encerrar");
+    }
+}
+
 // ---------- Rodada 2: bloqueadores do crítico ----------
 
 /// Empilha `push imm32` no código guest em construção.

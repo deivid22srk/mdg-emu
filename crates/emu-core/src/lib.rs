@@ -6014,10 +6014,19 @@ impl Machine {
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
         let mut executed = 0u64;
         // Teto de parede da fatia (JNI): devolve Continue ao vencer,
-        // mesmo com orçamento de instruções sobrando. Checado a cada
-        // 64 iterações — num loop Sleep(100) são ~47 instruções por
-        // corpo, então a checagem cai a cada ~1-2 sleeps; em código
-        // quente, 1 Instant::now() por 64 instruções é ruído.
+        // mesmo com orçamento de instruções sobrando. Checado a CADA
+        // iteração quando armado — raciocínio ciente de JIT: uma
+        // iteração de despacho não é uma instrução, é uma cadeia JIT
+        // inteira (ou um thunk HLE). Num loop guest Sleep(100)+poll
+        // cada iteração pode conter um Sleep de 100 ms de parede;
+        // checar a cada N iterações deixaria passar ~N sleeps entre
+        // checagens (N=64 ≈ 2 s medidos pelo crítico — pause/stop
+        // mortos). Por iteração, o excesso além do teto é no máximo
+        // UMA iteração: teto de 250 ms + um Sleep(100) ≈ 350 ms,
+        // sempre <1 s. Custo: 1 Instant::now() por iteração de
+        // despacho só quando armado (Android/JNI; headless não arma
+        // e não paga nada) — sob JIT a cadeia amortiza, e é o preço
+        // de pause/stop responderem.
         let wall_deadline = if self.run_wall_budget_ms > 0 {
             Some(
                 std::time::Instant::now()
@@ -6026,7 +6035,6 @@ impl Machine {
         } else {
             None
         };
-        let mut wall_check = 0u32;
         // Fatia do escalonador em INSTRUÇÕES guest executadas (não
         // iterações de despacho — sob JIT uma iteração é uma cadeia
         // inteira; ACHADO-020 THR-2).
@@ -6055,12 +6063,8 @@ impl Machine {
                 return Ok(StepResult::Exit(code));
             }
             if let Some(deadline) = wall_deadline {
-                wall_check += 1;
-                if wall_check >= 64 {
-                    wall_check = 0;
-                    if std::time::Instant::now() >= deadline {
-                        return Ok(StepResult::Continue);
-                    }
+                if std::time::Instant::now() >= deadline {
+                    return Ok(StepResult::Continue);
                 }
             }
             if self.status_every != 0 && executed - last_status >= self.status_every {
@@ -6252,7 +6256,8 @@ impl Machine {
                                         if let Some((vk, ch)) = Self::dik_to_vk_char(dik) {
                                             // lParam: repeat=1, scan code (DIK) nos bits 16-23.
                                             let lp = 1 | ((dik as u32) << 16);
-                                            self.msg_queue.push_back((hwnd, 0x0100, vk as u32, lp));
+                                            self.msg_queue
+                                        .push_back((hwnd, 0x0100, vk as u32, lp));
                                             if ch != 0 {
                                                 self.msg_queue
                                                     .push_back((hwnd, 0x0102, ch as u32, lp));
@@ -9570,6 +9575,10 @@ impl HleContext for Machine {
         self.interp.fpu.pop()
     }
 
+    fn fpu_control_status(&self) -> (u16, u16) {
+        (self.interp.fpu.control, self.interp.fpu.status)
+    }
+
     fn regs(&self) -> &Registers {
         &self.regs
     }
@@ -12209,6 +12218,47 @@ mod wallclock_tests {
             t0.elapsed().as_millis()
         );
         assert!(m.instructions < 100_000_000);
+    }
+
+    /// Pior caso do teto de fatia (crítico rodada 1): loop guest
+    /// Sleep(100)+poll no relógio de parede. Sob JIT uma iteração de
+    /// despacho é uma cadeia inteira e pode conter o Sleep inteiro;
+    /// com checagem a cada 64 iterações passavam ~20 sleeps (≈2 s)
+    /// entre checagens. Com checagem por iteração o excesso é um
+    /// único Sleep: teto 250 ms + 100 ms ≈ 350 ms, sempre <1 s.
+    #[test]
+    fn run_teto_de_parede_loop_sleep100_menos_de_1s() {
+        let mut m = Machine::new().unwrap();
+        m.mem
+            .map_region(
+                0x0040_0000,
+                0x1000,
+                emu_api::memory::perms::READ
+                    | emu_api::memory::perms::WRITE
+                    | emu_api::memory::perms::EXEC,
+            )
+            .unwrap();
+        let sleep = m.thunks.register("kernel32.dll", "Sleep");
+        // loop: push 100; call Sleep; jmp loop
+        let mut code = vec![0x68, 100, 0, 0, 0, 0xE8];
+        let rel = sleep.wrapping_sub(0x0040_0000 + 10) as i32;
+        code.extend_from_slice(&rel.to_le_bytes());
+        code.extend_from_slice(&[0xEB, 0xF4]); // jmp -12 -> início
+        m.mem.write(0x0040_0000, &code).unwrap();
+        m.set_wallclock(true);
+        m.start(0x0040_0000, 0x0020_0000);
+        m.set_run_wall_budget_ms(250);
+        let t0 = std::time::Instant::now();
+        let r = m.run(100_000_000).unwrap();
+        let elapsed = t0.elapsed().as_millis();
+        assert!(matches!(r, StepResult::Continue), "{r:?}");
+        assert!(
+            elapsed < 1000,
+            "fatia Sleep(100) levou {elapsed} ms (teto 250 + 1 sleep = ~350)"
+        );
+        // E o teto foi de fato respeitado por baixo: não voltou antes
+        // de dormir (senão o teste passaria sem exercitar o loop).
+        assert!(elapsed >= 200, "voltou cedo demais: {elapsed} ms");
     }
 
     /// Padrões da política: determinístico desligado (controles
