@@ -533,7 +533,10 @@ private fun MainShell(
                         )
                     }
                     composable(Routes.SAVES) {
-                        SavesScreen(onBack = { navController.popBackStack() })
+                        SavesScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                        )
                     }
                     composable(Routes.ABOUT) {
                         AboutScreen(onBack = { navController.popBackStack() })

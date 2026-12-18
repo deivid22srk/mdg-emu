@@ -10,7 +10,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -115,6 +115,47 @@ fn is_budget_exhausted(e: &emu_api::EmuError) -> bool {
     matches!(e, emu_api::EmuError::Internal(msg) if msg.contains("orçamento"))
 }
 
+/// Resultado de um pedido de save/load (save state), com sequência para o
+/// Kotlin distinguir a resposta do pedido atual de uma anterior.
+#[derive(Clone)]
+struct SaveStatus {
+    seq: u64,
+    op: &'static str,
+    state: &'static str,
+    path: String,
+    detail: String,
+}
+
+impl SaveStatus {
+    /// Texto humano (mesmo formato que o app já logava).
+    fn human(&self) -> String {
+        match self.state {
+            "pending" => "pendente".to_string(),
+            "ok" => format!("{} ok: {}", self.op, self.path),
+            "error" => format!("{} falhou ({}): {}", self.op, self.path, self.detail),
+            _ => {
+                if self.detail.is_empty() {
+                    "cancelado: sessão encerrada".to_string()
+                } else {
+                    format!("cancelado: {}", self.detail)
+                }
+            }
+        }
+    }
+
+    /// Wire: `seq\x1fstate\x1fop\x1fpath\x1fdetail` (os campos não contêm US).
+    fn wire(&self) -> String {
+        format!(
+            "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            self.seq,
+            self.state,
+            self.op,
+            self.path,
+            self.detail.replace('\u{1f}', " ")
+        )
+    }
+}
+
 /// Estado global do emulador no app.
 struct EmuState {
     running: AtomicBool,
@@ -139,12 +180,17 @@ struct EmuState {
     /// Resume pediu reancoragem do relógio (ACHADO-046): o loop
     /// reancora ao sair da pausa, antes da próxima fatia.
     resume_reanchor: AtomicBool,
-    /// Pedido de save/load enfileirado: `(é_save, caminho)`. O loop
+    /// Pedido de save/load enfileirado: `(é_save, caminho, seq)`. O loop
     /// executa entre fatias (e durante a pausa); o resultado vai
     /// para `save_status`.
-    save_request: Mutex<Option<(bool, String)>>,
-    /// Último resultado de save/load (lido por `nativeSaveStateStatus`).
-    save_status: Mutex<Option<String>>,
+    save_request: Mutex<Option<(bool, String, u64)>>,
+    /// Último resultado de save/load, com o número de sequência do pedido
+    /// (o Kotlin espera o `seq` do pedido que enfileirou para não confundir
+    /// com o resultado anterior). Lido por `nativeSaveStateStatus` (texto
+    /// humano) e `nativeSaveStateResult` (campos separados por US).
+    save_status: Mutex<Option<SaveStatus>>,
+    /// Próximo número de sequência de pedidos de save/load.
+    save_seq: AtomicU64,
     /// Nível de `onTrimMemory` pendente (-1 = nenhum).
     trim_level: AtomicI32,
     /// Caminho do `.exe` selecionado.
@@ -271,6 +317,7 @@ static STATE: EmuState = EmuState {
     resume_reanchor: AtomicBool::new(false),
     save_request: Mutex::new(None),
     save_status: Mutex::new(None),
+    save_seq: AtomicU64::new(0),
     trim_level: AtomicI32::new(-1),
     game_exe: Mutex::new(None),
     driver_path: Mutex::new(None),
@@ -526,9 +573,14 @@ fn clear_pending_requests() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take();
-    if pending.is_some() {
-        *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some("cancelado: sessão encerrada".to_string());
+    if let Some((is_save, path, seq)) = pending {
+        *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(SaveStatus {
+            seq,
+            op: if is_save { "save" } else { "load" },
+            state: "cancelado",
+            path,
+            detail: "sessão encerrada".to_string(),
+        });
     }
 }
 
@@ -585,27 +637,40 @@ fn apply_pending_requests(machine: &mut emu_core::Machine) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take();
-    if let Some((is_save, path)) = request {
+    if let Some((is_save, path, seq)) = request {
+        let op = if is_save { "save" } else { "load" };
         let result = if is_save {
             machine.save_state_to(std::path::Path::new(&path))
         } else {
             machine.load_state_from(std::path::Path::new(&path))
         };
-        let status = match result {
-            Ok(()) => format!(
-                "{} ok: {path}",
-                if is_save { "save" } else { "load" }
-            ),
+        let (state, detail) = match result {
+            Ok(()) => {
+                let mut detail = String::new();
+                if is_save {
+                    // Miniatura do frame congelado ao lado do `.mgst`
+                    // (`slotN.mgst` → `slotN.png`). Falha de prévia não
+                    // invalida o estado salvo.
+                    let preview = std::path::Path::new(&path).with_extension("png");
+                    if let Err(e) = machine.save_preview_to(&preview) {
+                        detail = format!("prévia indisponível: {e}");
+                    }
+                }
+                ("ok", detail)
+            }
             Err(e) => {
-                let msg = format!(
-                    "{} falhou ({path}): {e}",
-                    if is_save { "save" } else { "load" }
-                );
-                set_last_error(msg.clone());
-                msg
+                let msg = format!("{op} falhou ({path}): {e}");
+                set_last_error(msg);
+                ("error", format!("{e}"))
             }
         };
-        *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+        *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(SaveStatus {
+            seq,
+            op,
+            state,
+            path,
+            detail,
+        });
     }
 }
 
@@ -628,7 +693,7 @@ mod aaudio {
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use emu_audio::{AudioSink, RingBuffer};
+    use emu_audio::{AudioSink, RingBuffer, StreamConverter};
 
     const AAUDIO_OK: i32 = 0;
     const AAUDIO_FORMAT_PCM_I16: i32 = 1;
@@ -642,6 +707,18 @@ mod aaudio {
     const STREAM_RATE_REQUEST: i32 = 48000;
     /// Taxa do modo Pull (Kotlin/AudioTrack): fixa, igual à pedida ao AAudio.
     pub const PULL_RATE: u32 = 48000;
+    /// Colchão inicial de silêncio no ring (100 ms a 48 kHz estéreo): sem
+    /// ele o callback do AAudio/AudioTrack começava a consumir com o anel
+    /// vazio e qualquer jitter do produtor virava underrun (zero no meio do
+    /// stream, chiado). 4800 frames cabem no buffer de 250 ms do AudioTrack
+    /// e no anel de 2 s, e só adiam o início do som em ~100 ms.
+    const PREFILL_FRAMES: usize = 4800;
+
+    /// Enche o início do anel com silêncio (ver [`PREFILL_FRAMES`]).
+    fn prefill_silence(ring: &RingBuffer) {
+        let zeros = vec![0i16; PREFILL_FRAMES * STREAM_CHANNELS as usize];
+        ring.push(&zeros);
+    }
 
     /// Último erro do callback de erro do AAudio (0 = nenhum). O `poll()`
     /// lê e zera — é o sinal de que o stream desconectou e precisa reabrir.
@@ -660,15 +737,16 @@ mod aaudio {
     /// Ring do modo Pull, drenado pelo Kotlin via `nativeAudioRead`.
     static PULL_RING: Mutex<Option<Arc<RingBuffer>>> = Mutex::new(None);
 
-    /// `AAudioAudioBuffer` (AAudio/AAudio.h): buffer do callback.
-    #[repr(C)]
-    struct AudioBuffer {
-        buffer: *mut c_void,
-        num_frames: i32,
-        capacity_frames: i32,
-    }
-
-    type DataCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut AudioBuffer) -> i32;
+    // AAudioDataCallback (AAudio/AAudio.h, API 26+):
+    //   aaudio_data_callback_result_t (*)(AAudioStream*, void* userData,
+    //                                     void* audioData, int32_t numFrames)
+    // O código antigo declarava `AAudioAudioBuffer*` (assinatura que não
+    // existe no NDK) e nunca chegava a rodar porque `AAudioStream_start`/
+    // `AAudioStream_stop` também não existem — o dlopen caía sempre no
+    // fallback Pull. Corrigido: o callback recebe o buffer cru e o número
+    // de frames, e o stream é controlado por requestStart/requestStop.
+    type DataCallback =
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, i32) -> i32;
     type ErrorCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, i32);
     type CreateBuilder = unsafe extern "C" fn(*mut *mut c_void) -> i32;
     type DeleteBuilder = unsafe extern "C" fn(*mut c_void);
@@ -695,38 +773,46 @@ mod aaudio {
         set_channel_count: BuilderSetI32,
         set_sample_rate: BuilderSetI32,
         open_stream: OpenStream,
-        stream_start: StreamStartStop,
-        stream_stop: StreamStartStop,
         stream_close: StreamStartStop,
         request_start: StreamStartStop,
         request_pause: StreamStartStop,
+        request_stop: StreamStartStop,
         stream_get_sample_rate: GetSampleRate,
     }
 
     /// Resolve um símbolo da `libaaudio.so` aberta. `T` é o tipo exato do
     /// símbolo exportado (os tipos acima espelham o AAudio.h público).
-    fn sym<T: Copy>(handle: *mut c_void, name: &str) -> Option<T> {
-        let cname = CString::new(name).ok()?;
+    fn sym<T: Copy>(handle: *mut c_void, name: &str) -> Result<T, String> {
+        let cname = CString::new(name).map_err(|_| format!("nome inválido: {name}"))?;
         let p = unsafe { libc::dlsym(handle, cname.as_ptr()) };
         if p.is_null() {
-            return None;
+            return Err(format!("símbolo ausente: {name}"));
         }
         // SAFETY: `p` é o endereço exportado de `name` em libaaudio e `T` é
         // quem declara o tipo-modelo; transmute_copy apenas relê o ponteiro
         // como o tipo de função pedido.
-        Some(unsafe { std::mem::transmute_copy(&p) })
+        Ok(unsafe { std::mem::transmute_copy(&p) })
     }
 
     /// `dlopen("libaaudio.so")` + resolução dos símbolos do builder/stream.
     /// O handle nunca é fechado (vaza de propósito): a lib vive pelo
     /// processo e nenhuma lib é descarregada com stream aberta depois disso.
-    fn load() -> Option<AaLib> {
-        let name = CString::new("libaaudio.so").ok()?;
+    fn load() -> Result<AaLib, String> {
+        let name = CString::new("libaaudio.so").map_err(|_| "nome inválido".to_string())?;
         let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW) };
         if handle.is_null() {
-            return None;
+            // SAFETY: dlerror devolve C string válida até a próxima chamada.
+            let msg = unsafe {
+                let p = libc::dlerror();
+                if p.is_null() {
+                    "dlopen falhou".to_string()
+                } else {
+                    std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+            return Err(msg);
         }
-        Some(AaLib {
+        Ok(AaLib {
             create_builder: sym(handle, "AAudio_createStreamBuilder")?,
             delete_builder: sym(handle, "AAudioStreamBuilder_delete")?,
             set_data_callback: sym(handle, "AAudioStreamBuilder_setDataCallback")?,
@@ -738,11 +824,10 @@ mod aaudio {
             set_channel_count: sym(handle, "AAudioStreamBuilder_setChannelCount")?,
             set_sample_rate: sym(handle, "AAudioStreamBuilder_setSampleRate")?,
             open_stream: sym(handle, "AAudioStreamBuilder_openStream")?,
-            stream_start: sym(handle, "AAudioStream_start")?,
-            stream_stop: sym(handle, "AAudioStream_stop")?,
             stream_close: sym(handle, "AAudioStream_close")?,
             request_start: sym(handle, "AAudioStream_requestStart")?,
             request_pause: sym(handle, "AAudioStream_requestPause")?,
+            request_stop: sym(handle, "AAudioStream_requestStop")?,
             stream_get_sample_rate: sym(handle, "AAudioStream_getSampleRate")?,
         })
     }
@@ -752,21 +837,18 @@ mod aaudio {
     unsafe extern "C" fn data_callback(
         _stream: *mut c_void,
         user_data: *mut c_void,
-        audio: *mut AudioBuffer,
+        audio_data: *mut c_void,
+        num_frames: i32,
     ) -> i32 {
-        // SAFETY: o AAudio só chama com `user_data`/`audio` válidos durante
-        // a vida do stream; nós conferimos nulos e tamanhos antes de usar.
+        // SAFETY: o AAudio só chama com `user_data`/`audio_data` válidos
+        // durante a vida do stream; conferimos nulos e tamanhos antes de usar.
         unsafe {
-            if user_data.is_null() || audio.is_null() {
-                return AAUDIO_CALLBACK_STOP;
-            }
-            let ring = &*(user_data as *const RingBuffer);
-            let buf = &*audio;
-            if buf.buffer.is_null() || buf.num_frames <= 0 {
+            if user_data.is_null() || audio_data.is_null() || num_frames <= 0 {
                 return AAUDIO_CALLBACK_CONTINUE;
             }
-            let frames = buf.num_frames as usize;
-            let out = std::slice::from_raw_parts_mut(buf.buffer as *mut i16, frames * 2);
+            let ring = &*(user_data as *const RingBuffer);
+            let frames = num_frames as usize;
+            let out = std::slice::from_raw_parts_mut(audio_data as *mut i16, frames * 2);
             ring.pop_into(out);
             AAUDIO_CALLBACK_CONTINUE
         }
@@ -789,6 +871,7 @@ mod aaudio {
         stream: *mut c_void,
         builder: *mut c_void,
         sample_rate: u32,
+        converter: StreamConverter,
         frames: u64,
         pushes: u64,
     }
@@ -803,13 +886,7 @@ mod aaudio {
             if samples.is_empty() || sample_rate == 0 || channels == 0 {
                 return;
             }
-            let converted = emu_audio::convert_format(
-                samples,
-                sample_rate,
-                channels,
-                self.sample_rate,
-                STREAM_CHANNELS,
-            );
+            let converted = self.converter.convert(samples, sample_rate, channels);
             if converted.is_empty() {
                 return;
             }
@@ -843,7 +920,7 @@ mod aaudio {
                     }
                 }
                 if !self.stream.is_null() {
-                    (self.lib.stream_stop)(self.stream);
+                    (self.lib.request_stop)(self.stream);
                     (self.lib.stream_close)(self.stream);
                     self.stream = std::ptr::null_mut();
                 }
@@ -867,6 +944,7 @@ mod aaudio {
     /// stream exclusivo nem compartilhado, ou sem `libaaudio.so`).
     pub struct PullSink {
         ring: Arc<RingBuffer>,
+        converter: StreamConverter,
         frames: u64,
         pushes: u64,
     }
@@ -880,13 +958,7 @@ mod aaudio {
             if samples.is_empty() || sample_rate == 0 || channels == 0 {
                 return;
             }
-            let converted = emu_audio::convert_format(
-                samples,
-                sample_rate,
-                channels,
-                PULL_RATE,
-                STREAM_CHANNELS,
-            );
+            let converted = self.converter.convert(samples, sample_rate, channels);
             if converted.is_empty() {
                 return;
             }
@@ -925,9 +997,11 @@ mod aaudio {
         let ring = Arc::new(RingBuffer::new(
             PULL_RATE as usize * STREAM_CHANNELS as usize * 2,
         ));
+        prefill_silence(&ring);
         *PULL_RING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&ring));
         emu_audio::set_global_sink(Box::new(PullSink {
             ring,
+            converter: StreamConverter::new(PULL_RATE, STREAM_CHANNELS),
             frames: 0,
             pushes: 0,
         }));
@@ -945,14 +1019,18 @@ mod aaudio {
             drop(old);
         }
         FALLBACK_PULL.store(false, Ordering::SeqCst);
-        let Some(lib) = load() else {
-            install_pull("libaaudio.so indisponivel (API < 26?)");
-            return;
+        let lib = match load() {
+            Ok(lib) => lib,
+            Err(why) => {
+                install_pull(&format!("libaaudio.so indisponível: {why}"));
+                return;
+            }
         };
         // ~2 s de estéreo na taxa pedida (amostras intercaladas).
         let ring = Arc::new(RingBuffer::new(
             STREAM_RATE_REQUEST as usize * STREAM_CHANNELS as usize * 2,
         ));
+        prefill_silence(&ring);
         let mut builder: *mut c_void = std::ptr::null_mut();
         // SAFETY: chamadas do AAudio com ponteiros do builder/stream que
         // acabamos de criar; os códigos de retorno são conferidos onde o
@@ -993,11 +1071,11 @@ mod aaudio {
             } else {
                 STREAM_RATE_REQUEST as u32
             };
-            if (lib.stream_start)(stream) != AAUDIO_OK {
+            if (lib.request_start)(stream) != AAUDIO_OK {
                 (lib.stream_close)(stream);
                 (lib.delete_builder)(builder);
                 drop(Arc::from_raw(user_data as *const RingBuffer));
-                install_pull("AAudioStream_start falhou");
+                install_pull("AAudioStream_requestStart falhou");
                 return;
             }
             *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, stream as usize));
@@ -1009,6 +1087,7 @@ mod aaudio {
                 stream,
                 builder,
                 sample_rate,
+                converter: StreamConverter::new(sample_rate, STREAM_CHANNELS),
                 frames: 0,
                 pushes: 0,
             };
@@ -2105,14 +2184,22 @@ fn queue_save_request(is_save: bool, path: String) -> bool {
     if !STATE.running.load(Ordering::SeqCst) || path.is_empty() {
         return false;
     }
+    let seq = STATE.save_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let op = if is_save { "save" } else { "load" };
     *STATE.save_request.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some((is_save, path));
-    *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some("pendente".to_string());
+        Some((is_save, path.clone(), seq));
+    *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(SaveStatus {
+        seq,
+        op,
+        state: "pending",
+        path,
+        detail: String::new(),
+    });
     true
 }
 
-/// `nativeSaveStateStatus() -> String`: último resultado de save/load.
+/// `nativeSaveStateStatus() -> String`: último resultado de save/load
+/// (texto humano: "pendente", "save ok: ...", "load falhou ...").
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSaveStateStatus(
     env: JNIEnv,
@@ -2123,11 +2210,36 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSaveStateStatus(
             .save_status
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .as_ref()
+            .map(SaveStatus::human)
             .unwrap_or_default()
     })
     .unwrap_or_default();
     match env.new_string(status) {
+        Ok(s) => s.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// `nativeSaveStateResult() -> String`: último resultado de save/load em
+/// campos separados por US (`\u{1f}`): `seq, state, op, path, detail`.
+/// `state` ∈ `pending|ok|error|cancelado`. Vazio se nunca houve pedido.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSaveStateResult(
+    env: JNIEnv,
+    _this: JClass,
+) -> jni::sys::jstring {
+    let result = guarded("nativeSaveStateResult", || {
+        STATE
+            .save_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(SaveStatus::wire)
+            .unwrap_or_default()
+    })
+    .unwrap_or_default();
+    match env.new_string(result) {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }

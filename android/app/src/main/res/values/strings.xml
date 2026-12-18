@@ -145,6 +145,7 @@
     <string name="game_override_active">Override ativo</string>
     <string name="drawer_open_menu">Abrir menu do jogo</string>
     <string name="drawer_category_game">Jogo</string>
+    <string name="drawer_category_save_states">Estados salvos</string>
     <string name="drawer_restart_game">Reiniciar</string>
     <string name="drawer_save_state">Salvar estado</string>
     <string name="drawer_load_state">Carregar estado</string>
@@ -442,11 +443,23 @@
     <!-- Estados salvos -->
     <string name="saves_title">Estados salvos</string>
     <string name="saves_empty_title">Nenhum estado salvo ainda</string>
-    <string name="saves_available_short">Slot 1</string>
-    <string name="saves_available_body">Salvar e carregar pelo menu do jogo (slot 1).</string>
-    <string name="saves_empty_body">Durante o jogo, abra o menu e toque em Salvar estado. Os arquivos aparecem aqui.</string>
+    <string name="saves_available_short">5 slots</string>
+    <string name="saves_available_body">Salvar e carregar pelo menu do jogo, com miniatura e data em cada slot.</string>
+    <string name="saves_empty_body">Durante o jogo, abra o menu, entre em Estados salvos e toque em Salvar estado.</string>
+    <string name="saves_slot_title">Slot %1$d</string>
+    <string name="saves_slot_empty">Vazio</string>
+    <string name="saves_slot_size">%1$d KB</string>
+    <string name="saves_usage">%1$d de %2$d slots usados</string>
+    <string name="saves_drawer_hint">Salve o ponto exato do jogo em um dos 5 slots. Carregar volta na hora e retoma o jogo sozinho.</string>
+    <string name="saves_outside_hint">Abra o jogo e use o menu dele para salvar ou carregar. Aqui você pode ver e apagar os estados salvos.</string>
+    <string name="saves_saved_slot">Estado salvo no slot %1$d.</string>
+    <string name="saves_loaded_slot">Estado carregado do slot %1$d.</string>
+    <string name="saves_timeout">Tempo esgotado ao falar com o emulador.</string>
+    <string name="saves_delete">Apagar estado</string>
+    <string name="saves_delete_title">Apagar estado do slot %1$d?</string>
+    <string name="saves_delete_body">O estado salvo e a miniatura desse slot serão removidos.</string>
     <string name="saves_why_title">Como funciona?</string>
-    <string name="saves_why_body">O estado guarda memória, CPU, relógio, threads, arquivos abertos, vídeo e áudio. Carregar é pelo menu do jogo, com o jogo aberto.</string>
+    <string name="saves_why_body">Cada estado guarda memória, CPU, relógio, threads, arquivos abertos, vídeo e áudio, além de uma miniatura do instante salvo. Carregar é pelo menu do jogo, com o jogo aberto, e retoma automaticamente.</string>
 
     <!-- Jogo / overlay -->
     <string name="game_preparing">Preparando o jogo</string>
@@ -491,7 +504,7 @@
     <string name="about_api_level">API %1$d</string>
     <string name="about_core_caps">O que o núcleo faz hoje</string>
     <string name="about_core_caps_body">JIT/interpretador, resolução interna, contador de instruções e limitação do laço. O backend Android de GPU e input ainda está em desenvolvimento.</string>
-    <string name="about_limitations_body">Limitações: sem apresentação de vídeo Android, sem save states, áudio mudo e entrada do guest ainda não encaminhada. Nenhuma opção falsa é mostrada como funcional.</string>
+    <string name="about_limitations_body">Limitações: sem apresentação de vídeo Android, áudio mudo e entrada do guest ainda não encaminhada. Nenhuma opção falsa é mostrada como funcional.</string>
     <string name="about_licenses">Licenças</string>
     <string name="about_licenses_body">Material 3 Expressive e Jetpack Compose: Apache-2.0. Kotlin: Apache-2.0. Rust e crates: MIT/Apache-2.0. O jogo do usuário não é incluído nem distribuído.</string>
     <string name="about_logs">Logs da sessão</string>

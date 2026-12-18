@@ -54,6 +54,7 @@ pub mod ddraw;
 pub mod directshow;
 pub mod dmusic;
 pub mod imalloc;
+pub mod preview;
 pub mod savestate;
 pub mod winmm_audio;
 

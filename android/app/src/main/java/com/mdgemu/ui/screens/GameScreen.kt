@@ -173,12 +173,26 @@ fun GameScreen(
 
     fun openDrawer() {
         drawerPage = GameDrawerPage.List
+        session.refreshSaveSlots()
+        session.clearSaveFeedback()
         viewModel.pauseGame()
         scope.launch { drawerState.open() }
     }
 
     fun resumeFromDrawer() {
         scope.launch { drawerState.close() }.invokeOnCompletion {
+            viewModel.resumeGame()
+        }
+    }
+
+    // Carregar um save state termina com o jogo retomando sozinho: fecha o
+    // drawer e chama resumeGame() (antes o texto ficava preso em
+    // "Carregando estado…" e o usuário precisava tocar em Retomar).
+    var handledLoadToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(session.loadCompletedToken) {
+        if (session.loadCompletedToken != handledLoadToken) {
+            handledLoadToken = session.loadCompletedToken
+            drawerState.close()
             viewModel.resumeGame()
         }
     }

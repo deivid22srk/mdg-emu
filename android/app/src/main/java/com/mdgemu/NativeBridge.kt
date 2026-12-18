@@ -122,6 +122,13 @@ object NativeBridge {
     /** Último resultado de save/load ("pendente", "save ok: ...", erro). */
     external fun nativeSaveStateStatus(): String
 
+    /**
+     * Último resultado de save/load em campos separados por US (`\u001f`):
+     * `seq, state, op, path, detail`; `state` ∈ `pending|ok|error|cancelado`.
+     * Vazio se nunca houve pedido.
+     */
+    external fun nativeSaveStateResult(): String
+
     /** Pressão de memória (onTrimMemory): o loop solta caches entre fatias. */
     external fun nativeTrimMemory(level: Int)
 

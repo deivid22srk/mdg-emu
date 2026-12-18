@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Surface
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
@@ -17,7 +18,6 @@ import com.mdgemu.data.LogStore
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.toPixelSize
 import java.util.concurrent.atomic.AtomicBoolean
-import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Estado visível da sessão de jogo. Vive fora da composição. */
@@ -71,9 +71,39 @@ class GameSession(private val appContext: android.content.Context) {
     var saveFeedback: String? by mutableStateOf(null)
         private set
 
+    /** Slot a que o [saveFeedback] se refere (para mostrar no card certo). */
+    var saveFeedbackSlot: Int? by mutableStateOf<Int?>(null)
+        private set
+
     /** O [saveFeedback] é um erro (cor de erro no drawer). */
     var saveFeedbackError: Boolean by mutableStateOf(false)
         private set
+
+    /** Os 5 slots do jogo ativo (arquivo, existência, data, tamanho). */
+    var saveSlots: List<SaveSlotInfo> by mutableStateOf(emptyList())
+        private set
+
+    /** Slot com save/load em andamento; null = nenhum. */
+    var saveBusySlot: Int? by mutableStateOf<Int?>(null)
+        private set
+
+    /** O pedido em andamento é um load (senão save). */
+    var saveBusyIsLoad: Boolean by mutableStateOf(false)
+        private set
+
+    /**
+     * Incrementa quando um load termina com sucesso; a GameScreen observa
+     * para fechar o drawer e retomar o jogo sozinha (o "Carregando estado…"
+     * não fica mais preso esperando o usuário tocar em Retomar).
+     */
+    var loadCompletedToken: Int by mutableIntStateOf(0)
+        private set
+
+    private var savePollSeq = 0L
+    private var savePollSlot = 0
+    private var savePollIsLoad = false
+    private var savePollDeadline = 0L
+    private val savePollRunnable = Runnable { pollSaveRequest() }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val generation = AtomicInteger(0)
@@ -107,7 +137,6 @@ class GameSession(private val appContext: android.content.Context) {
     private var audioDrainToken: AtomicBoolean? = null
     private val audioPaused = AtomicBoolean(false)
     private var audioStatusLogged = false
-    private var lastSaveStatus = ""
 
     private var launchGame: GameEntry? = null
     private var launchSettings: EffectiveSettings? = null
@@ -136,6 +165,9 @@ class GameSession(private val appContext: android.content.Context) {
         activeGame = game
         launchGame = game
         launchSettings = settings
+        cancelSaveRequest()
+        clearSaveFeedback()
+        refreshSaveSlots()
         state = GameRuntimeState.Preparing
         if (thread?.isAlive == true || audioDrainThread?.isAlive == true) {
             LogStore.log("game", "start enfileirado: sessão anterior encerrando")
@@ -181,45 +213,168 @@ class GameSession(private val appContext: android.content.Context) {
         }
     }
 
-    /** Arquivo do slot 1 do jogo ativo em filesDir/saves/. */
-    private fun saveStateFile(): File? {
-        val game = activeGame ?: return null
-        val safeKey = game.key.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val dir = File(appContext.filesDir, "saves")
-        dir.mkdirs()
-        return File(dir, "$safeKey-slot1.mgst")
+    /** Relê os slots do jogo ativo (chamado ao abrir o drawer e após salvar). */
+    fun refreshSaveSlots() {
+        val game = activeGame
+        saveSlots = if (game == null) emptyList() else readSaveSlots(appContext, game)
     }
 
-    /** Salva o estado (slot 1); o núcleo executa entre fatias. */
-    fun saveState() {
-        val file = saveStateFile() ?: return
+    fun clearSaveFeedback() {
+        saveFeedback = null
+        saveFeedbackSlot = null
+        saveFeedbackError = false
+    }
+
+    /**
+     * Salva o estado no [slot] (1..[SAVE_SLOT_COUNT]); o núcleo executa
+     * entre fatias e grava a miniatura PNG ao lado do `.mgst`. A UI
+     * acompanha o resultado por polling curto (não fica presa em
+     * "Salvando estado…").
+     */
+    fun saveState(slot: Int) {
+        if (saveBusySlot != null) return
+        val game = activeGame ?: return
+        val file = saveSlotStateFile(appContext, game, slot)
         val queued = runCatching {
             NativeBridge.nativeSaveState(file.absolutePath)
         }.getOrDefault(false)
-        saveFeedback = appContext.getString(
-            if (queued) R.string.drawer_save_pending else R.string.drawer_save_refused,
-        )
-        saveFeedbackError = !queued
-        LogStore.log("game", "save state ${if (queued) "enfileirado" else "recusado"}: ${file.name}")
+        if (!queued) {
+            saveFeedback = appContext.getString(R.string.drawer_save_refused)
+            saveFeedbackSlot = slot
+            saveFeedbackError = true
+            LogStore.log("game", "save state slot $slot recusado: ${file.name}")
+            return
+        }
+        saveFeedback = appContext.getString(R.string.drawer_save_pending)
+        saveFeedbackSlot = slot
+        saveFeedbackError = false
+        beginSavePoll(slot, isLoad = false)
+        LogStore.log("game", "save state slot $slot enfileirado: ${file.name}")
     }
 
-    /** Carrega o estado (slot 1); o núcleo executa entre fatias. */
-    fun loadState() {
-        val file = saveStateFile() ?: return
+    /** Carrega o estado do [slot]; ao terminar com sucesso o jogo retoma sozinho. */
+    fun loadState(slot: Int) {
+        if (saveBusySlot != null) return
+        val game = activeGame ?: return
+        val file = saveSlotStateFile(appContext, game, slot)
         if (!file.isFile) {
             saveFeedback = appContext.getString(R.string.drawer_load_missing)
+            saveFeedbackSlot = slot
             saveFeedbackError = true
-            LogStore.log("game", "load state: sem arquivo ${file.name}")
+            LogStore.log("game", "load state slot $slot: sem arquivo ${file.name}")
             return
         }
         val queued = runCatching {
             NativeBridge.nativeLoadState(file.absolutePath)
         }.getOrDefault(false)
-        saveFeedback = appContext.getString(
-            if (queued) R.string.drawer_load_pending else R.string.drawer_save_refused,
-        )
-        saveFeedbackError = !queued
-        LogStore.log("game", "load state ${if (queued) "enfileirado" else "recusado"}: ${file.name}")
+        if (!queued) {
+            saveFeedback = appContext.getString(R.string.drawer_save_refused)
+            saveFeedbackSlot = slot
+            saveFeedbackError = true
+            LogStore.log("game", "load state slot $slot recusado: ${file.name}")
+            return
+        }
+        saveFeedback = appContext.getString(R.string.drawer_load_pending)
+        saveFeedbackSlot = slot
+        saveFeedbackError = false
+        beginSavePoll(slot, isLoad = true)
+        LogStore.log("game", "load state slot $slot enfileirado: ${file.name}")
+    }
+
+    /** Apaga estado + miniatura do slot (não mexe na sessão ativa). */
+    fun deleteSlot(slot: Int) {
+        if (saveBusySlot != null) return
+        val game = activeGame ?: return
+        runCatching { deleteSaveSlot(appContext, game, slot) }
+        if (saveFeedbackSlot == slot) clearSaveFeedback()
+        refreshSaveSlots()
+        LogStore.log("game", "save state slot $slot apagado")
+    }
+
+    private fun beginSavePoll(slot: Int, isLoad: Boolean) {
+        mainHandler.removeCallbacks(savePollRunnable)
+        val immediate = runCatching { NativeBridge.nativeSaveStateResult() }.getOrDefault("")
+        val parsed = parseNativeSaveResult(immediate)
+        savePollSeq = parsed?.seq ?: 0L
+        savePollSlot = slot
+        savePollIsLoad = isLoad
+        savePollDeadline = SystemClock.elapsedRealtime() + SAVE_TIMEOUT_MS
+        saveBusySlot = slot
+        saveBusyIsLoad = isLoad
+        mainHandler.postDelayed(savePollRunnable, SAVE_POLL_INTERVAL_MS)
+    }
+
+    /**
+     * Lê o resultado estruturado do núcleo a cada [SAVE_POLL_INTERVAL_MS]
+     * enquanto há um pedido em andamento. Antes o status só era lido no
+     * `refreshConfig` (a cada 5 s, junto do `refreshStats`) e o drawer
+     * ficava preso em "Carregando estado…" até o usuário tocar em Retomar:
+     * agora o resultado chega em ~100 ms, o slot é atualizado e um load
+     * bem-sucedido sinaliza a GameScreen para fechar o drawer e retomar.
+     */
+    private fun pollSaveRequest() {
+        val busySlot = saveBusySlot ?: return
+        val raw = runCatching { NativeBridge.nativeSaveStateResult() }.getOrDefault("")
+        val result = parseNativeSaveResult(raw)
+        if (result != null && result.seq == savePollSeq && result.isTerminal) {
+            finishSaveRequest(result)
+            return
+        }
+        if (SystemClock.elapsedRealtime() >= savePollDeadline) {
+            mainHandler.removeCallbacks(savePollRunnable)
+            saveBusySlot = null
+            saveBusyIsLoad = false
+            saveFeedback = appContext.getString(R.string.saves_timeout)
+            saveFeedbackSlot = busySlot
+            saveFeedbackError = true
+            refreshSaveSlots()
+            LogStore.log("game", "save/load slot $busySlot: tempo esgotado")
+            return
+        }
+        mainHandler.postDelayed(savePollRunnable, SAVE_POLL_INTERVAL_MS)
+    }
+
+    private fun finishSaveRequest(result: NativeSaveResult) {
+        mainHandler.removeCallbacks(savePollRunnable)
+        val slot = savePollSlot
+        val isLoad = savePollIsLoad
+        saveBusySlot = null
+        saveBusyIsLoad = false
+        val ok = result.isOk
+        val human = when {
+            ok -> "${result.op} ok: ${result.path}"
+            result.state == "cancelado" -> "cancelado: ${result.detail}"
+            else -> "${result.op} falhou (${result.path}): ${result.detail}"
+        }
+        LogStore.log("native", human)
+        refreshSaveSlots()
+        when {
+            ok && isLoad -> {
+                saveFeedback = appContext.getString(R.string.saves_loaded_slot, slot)
+                saveFeedbackSlot = slot
+                saveFeedbackError = false
+                loadCompletedToken += 1
+            }
+            ok -> {
+                saveFeedback = appContext.getString(R.string.saves_saved_slot, slot)
+                saveFeedbackSlot = slot
+                saveFeedbackError = false
+            }
+            else -> {
+                saveFeedback = appContext.getString(
+                    if (isLoad) R.string.drawer_load_failed else R.string.drawer_save_failed,
+                )
+                saveFeedbackSlot = slot
+                saveFeedbackError = true
+            }
+        }
+    }
+
+    private fun cancelSaveRequest() {
+        mainHandler.removeCallbacks(savePollRunnable)
+        saveBusySlot = null
+        saveBusyIsLoad = false
+        savePollSeq = 0L
     }
 
     /**
@@ -243,10 +398,13 @@ class GameSession(private val appContext: android.content.Context) {
      * start em vez de falhar.
      */
     fun stop() {
+        cancelSaveRequest()
+        clearSaveFeedback()
         requestStop()
         launchGame = null
         launchSettings = null
         activeGame = null
+        saveSlots = emptyList()
         state = GameRuntimeState.Idle
         ensureReaper()
     }
@@ -355,25 +513,6 @@ class GameSession(private val appContext: android.content.Context) {
         // celular. O `readback` logado no início da sessão é anterior ao probe
         // e sempre mostra `effective=interpreter`; esta linha é a autoridade
         // sobre o JIT (o `eprintln` do Rust não chega ao logcat).
-        val saveStatus = runCatching { NativeBridge.nativeSaveStateStatus() }.getOrDefault("")
-        if (saveStatus.isNotBlank() && saveStatus != "pendente" && saveStatus != lastSaveStatus) {
-            lastSaveStatus = saveStatus
-            LogStore.log("native", saveStatus)
-            // Feedback visível no drawer (antes só ia p/ o log): o
-            // status do núcleo é "save|load ok: ..." / "... falhou".
-            val failed = saveStatus.contains("falhou") ||
-                saveStatus.startsWith("cancelado")
-            saveFeedback = appContext.getString(
-                when {
-                    saveStatus.startsWith("save ok") -> R.string.drawer_save_done
-                    saveStatus.startsWith("load ok") -> R.string.drawer_load_done
-                    saveStatus.startsWith("save") -> R.string.drawer_save_failed
-                    saveStatus.startsWith("load") -> R.string.drawer_load_failed
-                    else -> R.string.drawer_save_failed
-                },
-            )
-            saveFeedbackError = failed
-        }
         if (!jitStatusLogged) {
             val jit = runCatching { NativeBridge.nativeJitStatus() }.getOrDefault("")
             if (jit.isNotBlank()) {
@@ -726,5 +865,9 @@ class GameSession(private val appContext: android.content.Context) {
         const val START_DELAY_MS = 350L
         /** Amostras (i16 estéreo intercalado) por `nativeAudioRead`. */
         const val PULL_CHUNK_SAMPLES = 2048
+        /** Intervalo de leitura do resultado de save/load enquanto há pedido. */
+        const val SAVE_POLL_INTERVAL_MS = 100L
+        /** Prazo máximo para o núcleo concluir um save/load (o loop é pausado entre fatias). */
+        const val SAVE_TIMEOUT_MS = 30_000L
     }
 }

@@ -18,7 +18,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExitToApp
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
@@ -43,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +61,7 @@ import com.mdgemu.GameEntry
 import com.mdgemu.GameRuntimeState
 import com.mdgemu.GameSession
 import com.mdgemu.R
+import com.mdgemu.SAVE_SLOT_COUNT
 import com.mdgemu.data.AppSettings
 import com.mdgemu.data.ControlMode
 import com.mdgemu.data.CpuMode
@@ -70,6 +71,7 @@ import com.mdgemu.data.StickKeyMap
 import com.mdgemu.ui.components.InfoPill
 import com.mdgemu.ui.components.LabeledSlider
 import com.mdgemu.ui.components.OptionPillRow
+import com.mdgemu.ui.components.SaveSlotCard
 import com.mdgemu.ui.components.SectionCard
 import com.mdgemu.ui.components.SettingsDivider
 import com.mdgemu.ui.components.SwitchRow
@@ -79,6 +81,7 @@ import com.mdgemu.ui.theme.spacing
 /** Páginas do drawer do jogo: lista de categorias + um nível por categoria. */
 enum class GameDrawerPage {
     List,
+    SaveStates,
     Performance,
     Controls,
     Video,
@@ -208,51 +211,30 @@ fun GameDrawerSheet(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
-                val canSave = state is GameRuntimeState.Running ||
-                    state is GameRuntimeState.Paused
-                FilledTonalButton(
-                    onClick = { session.saveState() },
-                    enabled = canSave,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Filled.Save, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
-                    Text(
-                        text = stringResource(R.string.drawer_save_state),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false,
-                    )
-                }
-                OutlinedButton(
-                    onClick = { session.loadState() },
-                    enabled = canSave,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                    Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
-                    Text(
-                        text = stringResource(R.string.drawer_load_state),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false,
-                    )
-                }
-            }
-            // Resultado do save/load (antes só ia p/ o log).
-            session.saveFeedback?.let { feedback ->
+            // Entrada para a página de save states (estilo PPSSPP): 5
+            // slots com miniatura, data/hora e ações Salvar/Carregar. Antes
+            // eram dois botões soltos de slot único, com o texto preso em
+            // "Carregando estado…" até tocar em Retomar.
+            val usedSlots = session.saveSlots.count { it.exists }
+            FilledTonalButton(
+                onClick = { onPageChange(GameDrawerPage.SaveStates) },
+                enabled = game != null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = MaterialTheme.spacing.touchTarget),
+            ) {
+                Icon(Icons.Filled.Save, contentDescription = null)
+                Spacer(Modifier.padding(horizontal = MaterialTheme.spacing.xs))
                 Text(
-                    text = feedback,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (session.saveFeedbackError) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.padding(
-                        top = MaterialTheme.spacing.xs,
-                    ),
+                    text = stringResource(R.string.drawer_category_save_states),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = stringResource(R.string.saves_usage, usedSlots, SAVE_SLOT_COUNT),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
                 )
             }
 
@@ -272,6 +254,10 @@ fun GameDrawerSheet(
 
             when (page) {
                 GameDrawerPage.List -> DrawerCategoryList(onPageChange)
+                GameDrawerPage.SaveStates -> SaveStatesDrawerPage(
+                    session = session,
+                    state = state,
+                )
                 GameDrawerPage.Performance -> {
                     if (game != null) {
                         GamePerformanceOverrideCard(
@@ -310,6 +296,7 @@ fun GameDrawerSheet(
 @Composable
 private fun drawerPageTitle(page: GameDrawerPage): String = when (page) {
     GameDrawerPage.List -> ""
+    GameDrawerPage.SaveStates -> stringResource(R.string.drawer_category_save_states)
     GameDrawerPage.Performance -> stringResource(R.string.drawer_category_performance)
     GameDrawerPage.Controls -> stringResource(R.string.drawer_category_controls)
     GameDrawerPage.Video -> stringResource(R.string.drawer_category_video)
@@ -386,6 +373,84 @@ private fun DrawerHeader(
             text = stringResource(R.string.settings_apply_restart_hint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * Página "Estados salvos" do drawer: lista os [SAVE_SLOT_COUNT] slots do
+ * jogo ativo no estilo PPSSPP — miniatura do instante salvo, número do
+ * slot, data/hora, tamanho e botões Salvar estado / Carregar estado por
+ * slot. Enquanto um pedido roda, o card do slot mostra spinner + texto e
+ * os demais ficam desabilitados; ao terminar, o resultado aparece no card.
+ * Um load bem-sucedido fecha o drawer e retoma o jogo sozinho (GameScreen
+ * observa `session.loadCompletedToken`).
+ */
+@Composable
+private fun SaveStatesDrawerPage(
+    session: GameSession,
+    state: GameRuntimeState,
+) {
+    val slots = session.saveSlots
+    val busySlot = session.saveBusySlot
+    val canOperate = state is GameRuntimeState.Running ||
+        state is GameRuntimeState.Paused
+    var deleteSlot by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(Unit) { session.refreshSaveSlots() }
+    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md)) {
+        Text(
+            text = stringResource(R.string.saves_drawer_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        slots.forEach { slot ->
+            val isBusy = busySlot == slot.slot
+            SaveSlotCard(
+                slot = slot,
+                enabled = canOperate && busySlot == null,
+                busyLabel = if (isBusy) {
+                    stringResource(
+                        if (session.saveBusyIsLoad) {
+                            R.string.drawer_load_pending
+                        } else {
+                            R.string.drawer_save_pending
+                        },
+                    )
+                } else {
+                    null
+                },
+                feedback = if (session.saveFeedbackSlot == slot.slot) {
+                    session.saveFeedback
+                } else {
+                    null
+                },
+                feedbackError = session.saveFeedbackError,
+                onSave = { session.saveState(slot.slot) },
+                onLoad = { session.loadState(slot.slot) },
+                onDelete = { deleteSlot = slot.slot },
+            )
+        }
+    }
+    deleteSlot?.let { slot ->
+        AlertDialog(
+            onDismissRequest = { deleteSlot = null },
+            title = { Text(stringResource(R.string.saves_delete_title, slot)) },
+            text = { Text(stringResource(R.string.saves_delete_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        session.deleteSlot(slot)
+                        deleteSlot = null
+                    },
+                ) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteSlot = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
         )
     }
 }
