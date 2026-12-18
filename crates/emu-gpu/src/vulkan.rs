@@ -889,6 +889,14 @@ pub struct VulkanGpu {
     present_err_present: u64,
     present_last_err: String,
     present_first_err: String,
+    /// Draws derrubados no `prepare_draw` (pipeline/shader/upload):
+    /// antes só iam p/ o eprintln, um por draw, sem contador no
+    /// status — uma falha de pipeline no Adreno (ex.: SPIR-V inválido
+    /// recusado) sumia sem vestígio contável. `draw_err` no
+    /// present_status + primeiro/último motivo aqui.
+    draws_ignored_err: u64,
+    draws_ignored_first_err: String,
+    draws_ignored_last_err: String,
 
     surface_loader: Option<ash::khr::surface::Instance>,
     swapchain_loader: Option<ash::khr::swapchain::Device>,
@@ -1646,6 +1654,9 @@ impl VulkanGpu {
             present_err_present: 0,
             present_last_err: String::new(),
             present_first_err: String::new(),
+            draws_ignored_err: 0,
+            draws_ignored_first_err: String::new(),
+            draws_ignored_last_err: String::new(),
             surface_loader,
             swapchain_loader,
             surface,
@@ -1692,7 +1703,8 @@ impl VulkanGpu {
                 || std::env::var_os("EMU_FORCE_PHONE_GPU").is_some())
                 && std::env::var_os("EMU_NO_VS").is_none(),
             use_push_wv: max_push >= 136
-                && !device_name.to_lowercase().contains("llvmpipe")
+                && (!device_name.to_lowercase().contains("llvmpipe")
+                    || std::env::var_os("EMU_FORCE_PHONE_GPU").is_some())
                 && std::env::var_os("EMU_NO_VS").is_none()
                 && std::env::var_os("EMU_NO_PUSH_WV").is_none(),
             no_modulate: std::env::var_os("EMU_NO_MODULATE").is_some(),
@@ -6290,7 +6302,9 @@ impl VulkanGpu {
             for i in 0..8 {
                 key[i] = (stage_texs[i], state.stages[i].sampler);
             }
-            let set = self.combo_descriptor_set(key).ok();
+            // Sem set válido o FS de cadeia amostaria descriptor
+            // não-amarrado (uso inválido): derruba o draw, não o frame.
+            let set = Some(self.combo_descriptor_set(key)?);
             cpu_pass!(
                 FsKey::Chain(spec_fs),
                 d.blend,
@@ -6392,7 +6406,9 @@ impl VulkanGpu {
                 };
                 let mut key = [(None, SamplerState::DEFAULT); 8];
                 key[0] = (stage_texs[0], state.stages[0].sampler);
-                let set = self.combo_descriptor_set(key).ok();
+                // Sem set válido o FS de cadeia amostaria descriptor
+                // não-amarrado (uso inválido): derruba o draw, não o frame.
+                let set = Some(self.combo_descriptor_set(key)?);
                 cpu_pass!(
                     FsKey::Chain(spec_fs),
                     d.blend,
@@ -6646,7 +6662,21 @@ impl VulkanGpu {
                     match self.prepare_draw(*d, slot, drawlog) {
                         Ok(Some(p)) => prepared.push(PreparedOp::Draw(p)),
                         Ok(None) => {}
-                        Err(e) => eprintln!("[vulkan] draw ignorado: {e}"),
+                        Err(e) => {
+                            // Conta e guarda o motivo (ver
+                            // `draws_ignored_err`): log só quando o
+                            // motivo muda, p/ não inundar o logcat a
+                            // cada frame com o mesmo erro.
+                            let msg = format!("{e}");
+                            self.draws_ignored_err += 1;
+                            if self.draws_ignored_first_err.is_empty() {
+                                self.draws_ignored_first_err = msg.clone();
+                            }
+                            if msg != self.draws_ignored_last_err {
+                                eprintln!("[vulkan] draw ignorado: {msg}");
+                                self.draws_ignored_last_err = msg;
+                            }
+                        }
                     }
                 }
             }
@@ -7278,7 +7308,12 @@ impl VulkanGpu {
             )
         };
         let (sx, sy) = clear_rect_scale(viewport, t_extent);
-        let scaled = |x: i32, y: i32| ((x as f32 * sx).round() as i32, (y as f32 * sy).round() as i32);
+        let scaled = |x: i32, y: i32| {
+            (
+                (x as f32 * sx).round() as i32,
+                (y as f32 * sy).round() as i32,
+            )
+        };
         let clear_rects: Vec<vk::ClearRect> = if rects.is_empty() {
             match viewport {
                 Some(vp) => {
@@ -8025,6 +8060,15 @@ fn decode_dxt(
 
 /// Cria um módulo de shader a partir de palavras SPIR-V.
 fn create_shader_module(device: &ash::Device, words: &[u32]) -> EmuResult<vk::ShaderModule> {
+    // SPIR-V inválido nunca chega ao driver: o llvmpipe aceita (ex.:
+    // tipo duplicado do chain_fs da Fase 3), o compilador do Adreno
+    // pode travar/derrubar o device na criação do pipeline — e o guest
+    // congela dentro do primeiro Present sem nenhum erro contado.
+    // Falhar aqui derruba só o draw, com o motivo no log.
+    if let Err(e) = spirv::validate_module(words) {
+        eprintln!("[emu-gpu] SPIR-V inválido recusado antes do driver: {e}");
+        return Err(EmuError::Gpu(format!("SPIR-V inválido: {e}")));
+    }
     let ci = vk::ShaderModuleCreateInfo::default().code(words);
     // SAFETY: `words` é SPIR-V válido (verificado por `validate_module`).
     unsafe { device.create_shader_module(&ci, None) }
@@ -8426,7 +8470,8 @@ impl GpuBackend for VulkanGpu {
                                 < 0.01
                     }
                 };
-                if color.is_some() && rects.is_empty() && render_target.is_none() && viewport_total {
+                if color.is_some() && rects.is_empty() && render_target.is_none() && viewport_total
+                {
                     // Clear total do back buffer: draws pendentes do
                     // back buffer seriam apagados — descarta só eles
                     // (otimização histórica) e registra o clear inicial.
@@ -8779,7 +8824,7 @@ impl GpuBackend for VulkanGpu {
             return None;
         }
         Some(format!(
-            "present ok={} recreated={} suboptimal={} recreate_us_avg={} acquire_err={} blit_err={} submit_err={} present_err={} xform={}->{} first={} last={}",
+            "present ok={} recreated={} suboptimal={} recreate_us_avg={} acquire_err={} blit_err={} submit_err={} present_err={} draw_err={} draw_first={} xform={}->{} first={} last={}",
             self.present_ok,
             self.present_recreated,
             self.present_suboptimal,
@@ -8792,6 +8837,8 @@ impl GpuBackend for VulkanGpu {
             self.present_err_blit,
             self.present_err_submit,
             self.present_err_present,
+            self.draws_ignored_err,
+            self.draws_ignored_first_err,
             transform_name(self.surface_transform),
             transform_name(self.pre_transform),
             self.present_first_err,
@@ -9132,12 +9179,16 @@ impl GpuBackend for VulkanGpu {
         {
             self.destroy_surface_chain()?;
             if self.surface_loader.is_none() {
-                self.surface_loader =
-                    Some(ash::khr::surface::Instance::new(&self._entry, &self.instance));
+                self.surface_loader = Some(ash::khr::surface::Instance::new(
+                    &self._entry,
+                    &self.instance,
+                ));
             }
             if self.swapchain_loader.is_none() {
-                self.swapchain_loader =
-                    Some(ash::khr::swapchain::Device::new(&self.instance, &self.device));
+                self.swapchain_loader = Some(ash::khr::swapchain::Device::new(
+                    &self.instance,
+                    &self.device,
+                ));
             }
             let android = ash::khr::android_surface::Instance::new(&self._entry, &self.instance);
             let ci = vk::AndroidSurfaceCreateInfoKHR::default().window(window as *mut _);
@@ -9802,8 +9853,7 @@ fn clear_rect_scale(viewport: Option<Viewport>, t_extent: Extent2D) -> (f32, f32
     let anchored = vp.x.abs() < 0.5 && vp.y.abs() < 0.5;
     let same_aspect = vp.width > 0.0
         && vp.height > 0.0
-        && ((vp.width / vp.height) - (t_extent.width as f32 / t_extent.height.max(1) as f32))
-            .abs()
+        && ((vp.width / vp.height) - (t_extent.width as f32 / t_extent.height.max(1) as f32)).abs()
             < 0.01;
     if anchored && same_aspect {
         (
@@ -14547,7 +14597,11 @@ mod tests {
             height: 768,
         };
         assert_eq!(clear_rect_scale(Some(vp), target), (1.6, 1.6));
-        let sub = Viewport { width: 512.0, height: 512.0, ..vp };
+        let sub = Viewport {
+            width: 512.0,
+            height: 512.0,
+            ..vp
+        };
         assert_eq!(clear_rect_scale(Some(sub), target), (1.0, 1.0));
         assert_eq!(clear_rect_scale(None, target), (1.0, 1.0));
     }
@@ -14639,7 +14693,12 @@ mod tests {
             no_blend,
         );
         gpu.submit(GpuCommand::Clear {
-            color: Some(ClearColor { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }),
+            color: Some(ClearColor {
+                r: 0.0,
+                g: 0.0,
+                b: 1.0,
+                a: 1.0,
+            }),
             depth: None,
             stencil: None,
             rects: vec![[128, 0, 256, 256]],
@@ -14651,13 +14710,21 @@ mod tests {
         let px = gpu.readback().unwrap();
         assert!(fase3_px(&px, 64, 128)[2] > 200, "esquerda fica vermelha");
         let right = fase3_px(&px, 192, 128);
-        assert!(right[0] > 200 && right[2] < 10, "direita vira azul: {right:?}");
+        assert!(
+            right[0] > 200 && right[2] < 10,
+            "direita vira azul: {right:?}"
+        );
         // Clear escalado: viewport guest 128x128 ancorado mesmo
         // aspecto do alvo 256x256; rect guest [64,0,128,128] vira
         // metade direita inteira do alvo.
         fase3_clear(&mut gpu);
         gpu.submit(GpuCommand::Clear {
-            color: Some(ClearColor { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }),
+            color: Some(ClearColor {
+                r: 0.0,
+                g: 1.0,
+                b: 0.0,
+                a: 1.0,
+            }),
             depth: None,
             stencil: None,
             rects: vec![[64, 0, 128, 128]],
@@ -14674,8 +14741,14 @@ mod tests {
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
         let px = gpu.readback().unwrap();
-        assert!(fase3_px(&px, 200, 128)[1] > 200, "clear escalado cobre x=200");
-        assert!(fase3_px(&px, 64, 128)[1] < 10, "clear escalado não cobre x=64");
+        assert!(
+            fase3_px(&px, 200, 128)[1] > 200,
+            "clear escalado cobre x=200"
+        );
+        assert!(
+            fase3_px(&px, 64, 128)[1] < 10,
+            "clear escalado não cobre x=64"
+        );
         // Clear sem rects com viewport sub-retângulo NÃO é total:
         // apaga só o viewport (esquerda), preserva o draw à direita.
         fase3_clear(&mut gpu);
@@ -14688,7 +14761,12 @@ mod tests {
             no_blend,
         );
         gpu.submit(GpuCommand::Clear {
-            color: Some(ClearColor { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }),
+            color: Some(ClearColor {
+                r: 0.0,
+                g: 0.0,
+                b: 1.0,
+                a: 1.0,
+            }),
             depth: None,
             stencil: None,
             rects: Vec::new(),
@@ -14705,7 +14783,10 @@ mod tests {
         .unwrap();
         gpu.submit(GpuCommand::Present).unwrap();
         let px = gpu.readback().unwrap();
-        assert!(fase3_px(&px, 64, 128)[0] > 200, "viewport clear pinta esquerda");
+        assert!(
+            fase3_px(&px, 64, 128)[0] > 200,
+            "viewport clear pinta esquerda"
+        );
         assert!(fase3_px(&px, 192, 128)[2] > 200, "direita preserva o draw");
         // Fog fantasma: alpha test NEVER mata o passe principal;
         // o passe de fog (EQUAL) não pode pintar por cima.
@@ -14758,8 +14839,12 @@ mod tests {
             data.extend_from_slice(&u.to_le_bytes());
             data.extend_from_slice(&v.to_le_bytes());
         }
-        gpu.submit(GpuCommand::UpdateBuffer { buffer: vb, offset: 0, data })
-            .unwrap();
+        gpu.submit(GpuCommand::UpdateBuffer {
+            buffer: vb,
+            offset: 0,
+            data,
+        })
+        .unwrap();
         gpu.submit(GpuCommand::SetBlend {
             enable: false,
             src: Blend::One,

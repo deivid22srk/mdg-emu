@@ -349,7 +349,9 @@ mod spv {
     pub const COMPOSITE_CONSTRUCT: u32 = 80;
     pub const COMPOSITE_EXTRACT: u32 = 81;
     pub const SAMPLED_IMAGE: u32 = 86;
-    pub const IMAGE_SAMPLE_IMPLICIT_LOD: u32 = 98;
+    // OpImageSampleImplicitLod = 87 (98 é OpImageSparseSampleImplicitLod,
+    // com operandos diferentes — o tex emitia instrução inválida).
+    pub const IMAGE_SAMPLE_IMPLICIT_LOD: u32 = 87;
     pub const F_NEGATE: u32 = 127;
     pub const F_ADD: u32 = 129;
     pub const F_SUB: u32 = 131;
@@ -392,7 +394,6 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
     }
     let mut b = Builder::new();
     Builder::instr(&mut b.caps, spv::CAPABILITY, &[1]); // Shader
-    Builder::instr(&mut b.caps, spv::MEMORY_MODEL, &[0, 1]); // Logical GLSL450
     let glsl = b.id();
     // OpExtInstImport "GLSL.std.450"
     let name: Vec<u32> = {
@@ -410,15 +411,22 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
     };
     let mut import = vec![glsl];
     import.extend(name);
+    // Ordem de seções SPIR-V: OpExtInstImport antes do OpMemoryModel.
     Builder::instr(&mut b.caps, spv::EXT_INST_IMPORT, &import);
+    Builder::instr(&mut b.caps, spv::MEMORY_MODEL, &[0, 1]); // Logical GLSL450
 
     let void_ty = b.id();
     let float_ty = b.id();
+    let vec2_ty = b.id();
     let vec4_ty = b.id();
     let bool_ty = b.id();
     let bvec4_ty = b.id();
     Builder::instr(&mut b.types, spv::TYPE_VOID, &[void_ty]);
     Builder::instr(&mut b.types, spv::TYPE_FLOAT, &[float_ty, 32]);
+    // vec2 declarado uma vez só: o tex o reusava declarando de novo a
+    // cada instrução — tipo não-agregado duplicado, SPIR-V inválido
+    // (o llvmpipe aceita; o Adreno não).
+    Builder::instr(&mut b.types, spv::TYPE_VECTOR, &[vec2_ty, float_ty, 2]);
     Builder::instr(&mut b.types, spv::TYPE_VECTOR, &[vec4_ty, float_ty, 4]);
     Builder::instr(&mut b.types, spv::TYPE_BOOL, &[bool_ty]);
     Builder::instr(&mut b.types, spv::TYPE_VECTOR, &[bvec4_ty, bool_ty, 4]);
@@ -486,7 +494,11 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
     };
     let _ = (image_ty, sampler_ty);
 
-    let mut location_counter = 0u32;
+    // Convenção de locations VS↔PS: difusa/especular (oD/v) em
+    // 0..=1, texcoords (oT/t) em 2+N. Determinística por registrador:
+    // o contador sequencial anterior pulava locations quando um
+    // registrador era escrito duas vezes e colidia v1 com t0 no PS —
+    // interface inválida/mismatch entre os dois módulos.
     let mut declare_input = |b: &mut Builder,
                              inputs: &mut HashMap<(u32, u32), u32>,
                              interface: &mut Vec<u32>,
@@ -556,8 +568,11 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
                 (ShaderKind::Vertex, reg::ATTROUT)
                 | (ShaderKind::Vertex, reg::TEXCRDOUT)
                 | (ShaderKind::Vertex, reg::OUTPUT) => {
-                    let loc = location_counter;
-                    location_counter += 1;
+                    let loc = if dest.ty == reg::ATTROUT {
+                        dest.num
+                    } else {
+                        2 + dest.num
+                    };
                     declare_output(
                         &mut b,
                         &mut outputs,
@@ -596,28 +611,41 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
                     );
                 }
                 (ShaderKind::Pixel, reg::INPUT) => {
+                    // v0 = difusa (location 0), v1 = especular (1).
                     declare_input(
                         &mut b,
                         &mut inputs,
                         &mut interface,
                         src.ty,
                         src.num,
-                        Some(0),
+                        Some(src.num),
                     );
                 }
                 (ShaderKind::Pixel, reg::TEXCRDOUT) => {
-                    // tN no PS é entrada de texcoord.
+                    // tN no PS é entrada de texcoord (location 2+N).
                     declare_input(
                         &mut b,
                         &mut inputs,
                         &mut interface,
                         src.ty,
                         src.num,
-                        Some(1 + src.num),
+                        Some(2 + src.num),
                     );
                 }
                 _ => {}
             }
+        }
+        if program.kind == ShaderKind::Pixel && ins.opcode == op::TEXCOORD {
+            // texcoord rN lê tN (location 2+N).
+            let stage = ins.dest.map(|d| d.num).unwrap_or(0);
+            declare_input(
+                &mut b,
+                &mut inputs,
+                &mut interface,
+                reg::TEXCRDOUT,
+                stage,
+                Some(2 + stage),
+            );
         }
         if program.kind == ShaderKind::Pixel && ins.opcode == op::TEX {
             let stage = ins.dest.map(|d| d.num).unwrap_or(0);
@@ -644,7 +672,7 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
                     &mut interface,
                     reg::TEXCRDOUT,
                     stage,
-                    Some(1 + stage),
+                    Some(2 + stage),
                 );
             }
         }
@@ -825,23 +853,13 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
             };
             let mut value = ctx.shuffle(base, src.swizzle);
             // Modificadores de fonte PS/VS 1.x.
-            value = match src.modifier {
-                0 => value,
-                1 => ctx.bin(spv::F_NEGATE, value, value), // placeholder corrigido abaixo
-                _ => value,
-            };
             if src.modifier == 1 {
-                // _neg: OpFNegate (o bin acima gerou lixo; refaz).
-                // Nota: a instrução anterior é inofensiva (resultado não usado).
+                // _neg: um único OpFNegate. (Antes saía um FNegate
+                // binário com operando a mais — instrução inválida —
+                // seguido de negações redundantes.)
                 let id = ctx.b.id();
                 ctx.emit(spv::F_NEGATE, &[vec4_ty, id, value]);
-                // value já é o resultado do bin; negar de novo volta ao
-                // original — então usa-se o base negado:
-                let id2 = ctx.b.id();
-                let shuffled = ctx.shuffle(base, src.swizzle);
-                ctx.emit(spv::F_NEGATE, &[vec4_ty, id2, shuffled]);
-                value = id2;
-                let _ = id;
+                value = id;
             } else if src.modifier == 2 {
                 // _bias: x - 0.5
                 let half = ctx.const_vec([0.5; 4]);
@@ -1086,8 +1104,6 @@ pub fn translate(program: &Program, constants: &[(u32, [f32; 4])]) -> Result<Vec
                 };
                 let cx = extract(&mut ctx, coord, 0);
                 let cy = extract(&mut ctx, coord, 1);
-                let vec2_ty = ctx.b.id();
-                Builder::instr(&mut ctx.b.types, spv::TYPE_VECTOR, &[vec2_ty, float_ty, 2]);
                 let coord2 = ctx.b.id();
                 ctx.emit(spv::COMPOSITE_CONSTRUCT, &[vec2_ty, coord2, cx, cy]);
                 let sampled = ctx.b.id();
@@ -1187,11 +1203,58 @@ pub fn validate_spirv(words: &[u32]) -> Result<()> {
     let bound = words[3];
     let mut i = 5;
     let mut in_function = false;
+    let mut saw_memory_model = false;
+    // Tipo não-agregado duplicado / location duplicada / import fora
+    // de ordem: inválidos que o llvmpipe aceita e o Adreno não (foi a
+    // classe do PRESENT=0 da Fase 3).
+    let mut type_decls: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut vars: Vec<(u32, u32)> = Vec::new();
+    let mut locations: Vec<(u32, u32)> = Vec::new();
     while i < words.len() {
         let wc = (words[i] >> 16) as usize;
         let opcode = words[i] & 0xffff;
         if wc == 0 || i + wc > words.len() {
             return Err(ShaderError::Unsupported("instrução SPIR-V truncada".into()));
+        }
+        if opcode == spv::MEMORY_MODEL {
+            saw_memory_model = true;
+        }
+        if opcode == spv::EXT_INST_IMPORT && saw_memory_model {
+            return Err(ShaderError::Unsupported(
+                "OpExtInstImport após OpMemoryModel".into(),
+            ));
+        }
+        if matches!(
+            opcode,
+            spv::TYPE_VOID
+                | spv::TYPE_BOOL
+                | spv::TYPE_FLOAT
+                | spv::TYPE_VECTOR
+                | spv::TYPE_IMAGE
+                | spv::TYPE_SAMPLER
+                | spv::TYPE_SAMPLED_IMAGE
+                | spv::TYPE_POINTER
+                | spv::TYPE_FUNCTION
+        ) && wc >= 2
+        {
+            let key = (opcode, words[i + 2..i + wc].to_vec());
+            if type_decls.contains(&key) {
+                return Err(ShaderError::Unsupported(format!(
+                    "tipo não-agregado duplicado (opcode {opcode})"
+                )));
+            }
+            type_decls.push(key);
+        }
+        if opcode == spv::VARIABLE && wc >= 4 {
+            vars.push((words[i + 2], words[i + 3]));
+        }
+        if opcode == spv::DECORATE && wc == 4 && words[i + 2] == spv::DECORATION_LOCATION {
+            locations.push((words[i + 1], words[i + 3]));
+        }
+        if opcode == spv::F_NEGATE && wc != 4 {
+            return Err(ShaderError::Unsupported(
+                "OpFNegate com nº de operandos errado".into(),
+            ));
         }
         // Tipos/constantes são de escopo de módulo: após o OpFunction
         // o módulo é inválido (mesma regra do chain_fs, rodada 2).
@@ -1222,6 +1285,18 @@ pub fn validate_spirv(words: &[u32]) -> Result<()> {
             in_function = false;
         }
         i += wc;
+    }
+    for (a, &(var_a, loc_a)) in locations.iter().enumerate() {
+        for &(var_b, loc_b) in &locations[a + 1..] {
+            if loc_a == loc_b && var_a != var_b {
+                let sc = |v: u32| vars.iter().find(|(id, _)| *id == v).map(|(_, s)| *s);
+                if sc(var_a).is_some() && sc(var_a) == sc(var_b) {
+                    return Err(ShaderError::Unsupported(format!(
+                        "location {loc_a} duplicada"
+                    )));
+                }
+            }
+        }
     }
     if bound == 0 {
         return Err(ShaderError::Unsupported("bound zero".into()));
@@ -1375,6 +1450,74 @@ mod tests {
         ];
         let err = translate(&parse(&bad).unwrap(), &[]).unwrap_err();
         assert!(format!("{err}").contains("m4x4"), "erro: {err}");
+    }
+
+    #[test]
+    fn ps_dois_tex_neg_e_v0_v1_sem_tipo_duplicado() {
+        // Regressão PRESENT=0/Adreno: cada tex redeclarava vec2
+        // (tipo duplicado), o _neg emitia FNegate binário inválido e
+        // v0/v1 caíam os dois na location 0.
+        // ps.1.4: texld r0,t0,s0; texld r1,t1,s1; add r0,r0,-r1;
+        // add r0,r0,v1; mul oC0,r0,v0; end
+        let neg_r1 = src(reg::TEMP, 1) | (1 << 24);
+        let tokens = [
+            0xffff_0104,
+            op::TEX,
+            dest(reg::TEMP, 0),
+            src(reg::TEXCRDOUT, 0),
+            src(reg::SAMPLER, 0),
+            op::TEX,
+            dest(reg::TEMP, 1),
+            src(reg::TEXCRDOUT, 1),
+            src(reg::SAMPLER, 1),
+            op::ADD,
+            dest(reg::TEMP, 0),
+            src(reg::TEMP, 0),
+            neg_r1,
+            op::ADD,
+            dest(reg::TEMP, 0),
+            src(reg::TEMP, 0),
+            src(reg::INPUT, 1),
+            op::MUL,
+            dest(reg::COLOROUT, 0),
+            src(reg::TEMP, 0),
+            src(reg::INPUT, 0),
+            0x0000_ffff,
+        ];
+        let words = translate(&parse(&tokens).unwrap(), &[]).unwrap();
+        validate_spirv(&words).unwrap();
+        // Amostragem é OpImageSampleImplicitLod (87), 2 vezes.
+        let mut samples = 0;
+        let mut i = 5;
+        while i < words.len() {
+            let wc = (words[i] >> 16) as usize;
+            if words[i] & 0xffff == 87 {
+                samples += 1;
+            }
+            assert_ne!(words[i] & 0xffff, 98, "opcode 98 não é amostragem");
+            i += wc;
+        }
+        assert_eq!(samples, 2);
+        // VS com saída escrita duas vezes não pula location:
+        // mov oT0,c0; mov oT0,c1; mov oD0,c2; mov oPos,c3; end
+        let vs = [
+            0xfffe_0101,
+            op::MOV,
+            dest(reg::TEXCRDOUT, 0),
+            src(reg::CONST, 0),
+            op::MOV,
+            dest(reg::TEXCRDOUT, 0),
+            src(reg::CONST, 1),
+            op::MOV,
+            dest(reg::ATTROUT, 0),
+            src(reg::CONST, 2),
+            op::MOV,
+            dest(reg::RASTOUT, 0),
+            src(reg::CONST, 3),
+            0x0000_ffff,
+        ];
+        let words = translate(&parse(&vs).unwrap(), &[]).unwrap();
+        validate_spirv(&words).unwrap();
     }
 
     #[test]

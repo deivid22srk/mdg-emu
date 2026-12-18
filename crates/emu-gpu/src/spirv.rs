@@ -349,7 +349,11 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     // Locations: pos=0, normal=1 (se houver), difusa seguinte, uv por último.
     let col_loc = if with_normal { 2 } else { 1 };
     let uv_loc = if with_col {
-        if with_normal { 3 } else { 2 }
+        if with_normal {
+            3
+        } else {
+            2
+        }
     } else if with_normal {
         2
     } else {
@@ -603,8 +607,17 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         } else {
             b.instr(op::VECTOR_SHUFFLE, &[vec2, ncam2, ncam, ncam, 0, 1]);
         }
+        // A esfera é sempre vec2: com uv_dim=3 o `ncam2` acima é vec3 e
+        // usá-lo num OpVectorTimesScalar de resultado vec2 é SPIR-V
+        // inválido (tipo do operando != tipo do resultado) — o llvmpipe
+        // tolera, o Adreno pode rejeitar o pipeline.
+        let ncam_xy = b.id();
+        b.instr(op::VECTOR_SHUFFLE, &[vec2, ncam_xy, ncam, ncam, 0, 1]);
         let sphere_scaled = b.id();
-        b.instr(op::VECTOR_TIMES_SCALAR, &[vec2, sphere_scaled, ncam2, f05]);
+        b.instr(
+            op::VECTOR_TIMES_SCALAR,
+            &[vec2, sphere_scaled, ncam_xy, f05],
+        );
         let sphere2 = b.id();
         b.instr(op::F_ADD, &[vec2, sphere2, sphere_scaled, c05]);
         let sphere = if uv_dim == 3 {
@@ -1146,7 +1159,10 @@ pub fn pass_fs(
     atest_ref: u32,
     point_sprite: bool,
 ) -> Vec<u32> {
-    let coord_dim = if dim == 1 { 2 } else { 3 };
+    // dim 0 = passe sem textura (difusa/fog): a UV de entrada continua
+    // vec2, casando com a saída do VS — vec3 aqui deixava o componente 2
+    // da location 1 sem produtor (erro de validação de interface).
+    let coord_dim = if dim == 2 || dim == 3 { 3 } else { 2 };
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]);
     b.instr(op::MEMORY_MODEL, &[0, 1]);
@@ -1269,6 +1285,9 @@ pub fn diffuse_fs_atest(atest_func: u32, atest_ref: u32) -> Vec<u32> {
 /// Saídas: difusa(0), uv0(1), specular(2, se houver), extras(3...).
 /// Só load/store (regra llvmpipe).
 pub fn passthrough_vs_ex(uv_dim: u32, extra_uvs: u8, specular: bool, point_size: bool) -> Vec<u32> {
+    // OpTypeVector só aceita 2..=4 componentes: fora disso o módulo
+    // inteiro é inválido (vec1/vec5) — nunca emitir.
+    let uv_dim = uv_dim.clamp(2, 4);
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]);
     b.instr(op::MEMORY_MODEL, &[0, 1]);
@@ -1706,15 +1725,14 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
     let vec2 = b.id();
     let vec3 = b.id();
     let vec4 = b.id();
-    // O UV0 reusa o tipo vetorial da sua dimensão: declarar um
-    // segundo `OpTypeVector float N` é SPIR-V inválido ("Duplicate
-    // non-aggregate type declarations", spirv-val) — o llvmpipe
-    // tolera, o Adreno rejeita o pipeline e o Present nunca sai
-    // (present_ok=0 nos dois jogos no celular, Fase 3).
+    // Sem tipo duplicado (ver pass_fs): uv0 vec2/vec3/vec4 reusa o tipo
+    // já declarado — era o SPIR-V inválido do primeiro frame do Antz
+    // (cadeia/alpha-test com uv0_dim=2 declarava vec2 duas vezes).
     let vec_uv0 = match spec.uv0_dim {
         2 => vec2,
         3 => vec3,
-        _ => vec4,
+        4 => vec4,
+        _ => b.id(),
     };
     // Tipos de imagem por dimensão presente.
     let mut image_ty = [0u32; 4];
@@ -1728,12 +1746,11 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
     let ptr_in_vec4 = b.id();
     let ptr_in_vec3 = b.id();
     let ptr_in_vec2 = b.id();
-    // Idem p/ o ponteiro do UV0 (duplicar OpTypePointer também é
-    // inválido).
     let ptr_in_uv0 = match spec.uv0_dim {
         2 => ptr_in_vec2,
         3 => ptr_in_vec3,
-        _ => ptr_in_vec4,
+        4 => ptr_in_vec4,
+        _ => b.id(),
     };
     let ptr_out_vec4 = b.id();
     let mut ptr_sampled = [0u32; 4];
@@ -1795,6 +1812,9 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
     b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
     b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    if !matches!(spec.uv0_dim, 2 | 3 | 4) {
+        b.instr(op::TYPE_VECTOR, &[vec_uv0, float, spec.uv0_dim]);
+    }
     for dim in 1..=3usize {
         if image_ty[dim] != 0 {
             b.instr(
@@ -1807,6 +1827,9 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
     b.instr(op::TYPE_POINTER, &[ptr_in_vec4, storage::INPUT, vec4]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec3, storage::INPUT, vec3]);
     b.instr(op::TYPE_POINTER, &[ptr_in_vec2, storage::INPUT, vec2]);
+    if !matches!(spec.uv0_dim, 2 | 3 | 4) {
+        b.instr(op::TYPE_POINTER, &[ptr_in_uv0, storage::INPUT, vec_uv0]);
+    }
     b.instr(op::TYPE_POINTER, &[ptr_out_vec4, storage::OUTPUT, vec4]);
     for dim in 1..=3usize {
         if image_ty[dim] != 0 {
@@ -1924,27 +1947,35 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
         let mut texel = one4;
         if stage.dim != 0 {
             let dim = stage.dim as usize;
-            let coord = if i == 0 {
+            // Coordenada bruta do stage + sua dimensão. Amostrar imagem
+            // 2D exige vec2 e 3D/Cube exige vec3: entregar a dimensão
+            // errada (ex.: stage 0 Cube com uv0 vec2, ou stage extra
+            // sem UV própria caindo no uv0 vec2) é SPIR-V inválido —
+            // coage com shuffle (corta) ou construct com 0 (completa).
+            let (raw, raw_dim) = if i == 0 {
                 if spec.point_sprite && dim == 1 {
-                    point_coord
+                    (point_coord, 2)
                 } else {
-                    uv0
+                    (uv0, spec.uv0_dim)
                 }
             } else if (i - 1) < extra_uvs.len() {
-                let e = extra_uvs[i - 1];
-                if dim == 1 {
-                    let xy = b.id();
-                    b.instr(op::VECTOR_SHUFFLE, &[vec2, xy, e, e, 0, 1]);
-                    xy
-                } else {
-                    e
-                }
-            } else if dim == 1 && spec.uv0_dim == 3 {
+                (extra_uvs[i - 1], 3)
+            } else {
+                (uv0, spec.uv0_dim)
+            };
+            let want_dim = if dim == 1 { 2 } else { 3 };
+            let coord = if raw_dim == want_dim {
+                raw
+            } else if want_dim == 2 {
                 let xy = b.id();
-                b.instr(op::VECTOR_SHUFFLE, &[vec2, xy, uv0, uv0, 0, 1]);
+                b.instr(op::VECTOR_SHUFFLE, &[vec2, xy, raw, raw, 0, 1]);
                 xy
             } else {
-                uv0
+                let x = ctx.extract(&mut b, raw, 0);
+                let y = ctx.extract(&mut b, raw, 1);
+                let xyz = b.id();
+                b.instr(op::COMPOSITE_CONSTRUCT, &[vec3, xyz, x, y, f0]);
+                xyz
             };
             let sampled = b.id();
             b.instr(op::LOAD, &[sampled_ty[dim], sampled, tex_vars[i]]);
@@ -2103,13 +2134,27 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
     // id -> storage class das OpVariable; ids de interface dos OpEntryPoint.
     let mut vars: Vec<(u32, u32)> = Vec::new();
     let mut entry_interfaces: Vec<u32> = Vec::new();
-    // Tipos não-agregados já declarados: (opcode, operandos sem o id
-    // de resultado). Declarar o mesmo tipo duas vezes é SPIR-V
-    // inválido ("Duplicate non-aggregate type declarations",
-    // spirv-val) — o llvmpipe tolera e o Adreno rejeita o pipeline
-    // (foi o present_ok=0 da Fase 3 no celular: chain_fs declarava
-    // vec2 e um segundo OpTypeVector float 2 p/ o UV0).
-    let mut seen_types: Vec<(u16, Vec<u32>)> = Vec::new();
+    // Declarações de tipo não-agregado já vistas (opcode + operandos sem
+    // o id do resultado): duplicar é SPIR-V inválido ("Duplicate
+    // non-aggregate type declarations are not allowed") — o llvmpipe
+    // aceita, o compilador do Adreno não. Foi o defeito do chain_fs /
+    // pass_fs / vs_ex da Fase 3 (vec2/vec3 declarados duas vezes).
+    let mut type_decls: Vec<(u16, Vec<u32>)> = Vec::new();
+    // Tipagem mínima p/ pegar mismatch operando×resultado (ex.: o
+    // OpVectorTimesScalar vec2 sobre vec3 do transform_vs com normal +
+    // UV vec3) e coordenada de amostragem com dimensão errada — mesma
+    // classe de inválido que o llvmpipe aceita e o Adreno não.
+    // vec_dim: tipo -> nº de componentes (escalar = 1);
+    // image_dim: tipo imagem -> Dim; sampled_image: tipo -> tipo imagem;
+    // pointee: tipo ponteiro -> tipo apontado; value_ty: id -> tipo.
+    let mut vec_dim: Vec<(u32, u32)> = Vec::new();
+    let mut image_dim: Vec<(u32, u32)> = Vec::new();
+    let mut sampled_image: Vec<(u32, u32)> = Vec::new();
+    let mut pointee: Vec<(u32, u32)> = Vec::new();
+    let mut value_ty: Vec<(u32, u32)> = Vec::new();
+    let mut locations: Vec<(u32, u32)> = Vec::new(); // (variável, location)
+    let mut saw_memory_model = false;
+    let lookup = |m: &[(u32, u32)], k: u32| m.iter().find(|(a, _)| *a == k).map(|(_, v)| *v);
     let mut i = 5;
     let mut saw_entry_point = false;
     let mut in_function = false;
@@ -2194,13 +2239,13 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
         ) && wc >= 2
         {
             let key = (opcode, words[i + 2..i + wc].to_vec());
-            if seen_types.contains(&key) {
+            if type_decls.contains(&key) {
                 return Err(format!(
-                    "tipo duplicado (opcode {opcode}, operandos {:?}) na palavra {i}",
+                    "tipo não-agregado duplicado (opcode {opcode}, operandos {:?}) na palavra {i}",
                     key.1
                 ));
             }
-            seen_types.push(key);
+            type_decls.push(key);
         }
         if opcode == op::FUNCTION {
             in_function = true;
@@ -2233,7 +2278,147 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
                 words[i + 1]
             ));
         }
+        // Ordem de seções: OpExtInstImport vem antes do OpMemoryModel.
+        if opcode == op::MEMORY_MODEL {
+            saw_memory_model = true;
+        }
+        if opcode == op::EXT_INST_IMPORT && saw_memory_model {
+            return Err("OpExtInstImport após OpMemoryModel (ordem de seções)".into());
+        }
+        if opcode == op::DECORATE && wc == 4 && words[i + 2] == decoration::LOCATION {
+            locations.push((words[i + 1], words[i + 3]));
+        }
+        // Registro de tipos.
+        match opcode {
+            op::TYPE_FLOAT | op::TYPE_INT | op::TYPE_BOOL if wc >= 2 => {
+                vec_dim.push((words[i + 1], 1));
+            }
+            op::TYPE_VECTOR if wc == 4 => {
+                if !(2..=4).contains(&words[i + 3]) {
+                    return Err(format!(
+                        "OpTypeVector com {} componentes (só 2..=4)",
+                        words[i + 3]
+                    ));
+                }
+                vec_dim.push((words[i + 1], words[i + 3]));
+            }
+            op::TYPE_IMAGE if wc >= 4 => image_dim.push((words[i + 1], words[i + 3])),
+            op::TYPE_SAMPLED_IMAGE if wc == 3 => sampled_image.push((words[i + 1], words[i + 2])),
+            op::TYPE_POINTER if wc == 4 => pointee.push((words[i + 1], words[i + 3])),
+            _ => {}
+        }
+        // Resultado tipado: operando 0 = tipo, operando 1 = id.
+        if wc >= 3
+            && matches!(
+                opcode,
+                op::CONSTANT
+                    | op::CONSTANT_COMPOSITE
+                    | op::VARIABLE
+                    | op::LOAD
+                    | op::F_ADD
+                    | op::F_SUB
+                    | op::F_MUL
+                    | op::F_DIV
+                    | op::F_NEGATE
+                    | op::VECTOR_TIMES_SCALAR
+                    | op::VECTOR_SHUFFLE
+                    | op::COMPOSITE_CONSTRUCT
+                    | op::COMPOSITE_EXTRACT
+                    | op::SELECT
+                    | op::EXT_INST
+                    | op::IMAGE_SAMPLE_IMPLICIT_LOD
+                    | op::MATRIX_TIMES_VECTOR
+                    | op::DOT
+                    | op::I_EQUAL
+                    | op::I_NOT_EQUAL
+                    | op::F_ORD_EQUAL
+                    | op::F_ORD_NOT_EQUAL
+                    | op::F_ORD_LESS_THAN
+                    | op::F_ORD_GREATER_THAN
+                    | op::F_ORD_LESS_THAN_EQUAL
+                    | op::F_ORD_GREATER_THAN_EQUAL
+            )
+        {
+            value_ty.push((words[i + 2], words[i + 1]));
+        }
+        // Aritmética: tipo dos operandos == tipo do resultado.
+        let arith_ops: &[usize] = match opcode {
+            op::F_ADD | op::F_SUB | op::F_MUL | op::F_DIV if wc == 5 => &[3, 4],
+            op::F_NEGATE if wc == 4 => &[3],
+            op::VECTOR_TIMES_SCALAR if wc == 5 => &[3],
+            op::SELECT if wc == 6 => &[4, 5],
+            _ => &[],
+        };
+        for &o in arith_ops {
+            if let Some(t) = lookup(&value_ty, words[i + o]) {
+                if t != words[i + 1] {
+                    return Err(format!(
+                        "opcode {opcode} na palavra {i}: operando id {} tem tipo {t}, resultado tipo {}",
+                        words[i + o],
+                        words[i + 1]
+                    ));
+                }
+            }
+        }
+        if opcode == op::VECTOR_SHUFFLE && wc >= 6 {
+            if let Some(d) = lookup(&vec_dim, words[i + 1]) {
+                if wc - 5 != d as usize {
+                    return Err(format!(
+                        "OpVectorShuffle na palavra {i}: {} componentes p/ resultado de {d}",
+                        wc - 5
+                    ));
+                }
+            }
+        }
+        if opcode == op::IMAGE_SAMPLE_IMPLICIT_LOD && wc >= 5 {
+            // [tipo, id, sampled image, coordenada]: Dim 1 (2D) pede
+            // vec2; Dim 2/3 (3D/Cube) pede vec3.
+            if let (Some(si_ty), Some(coord_ty)) = (
+                lookup(&value_ty, words[i + 3]),
+                lookup(&value_ty, words[i + 4]),
+            ) {
+                if let (Some(img), Some(cd)) = (
+                    lookup(&sampled_image, si_ty).and_then(|t| lookup(&image_dim, t)),
+                    lookup(&vec_dim, coord_ty),
+                ) {
+                    let want = if img == 1 { 2 } else { 3 };
+                    if cd != want {
+                        return Err(format!(
+                            "amostragem na palavra {i}: imagem Dim={img} com coordenada de {cd} componentes (esperado {want})"
+                        ));
+                    }
+                }
+            }
+        }
+        if opcode == op::STORE && wc == 3 {
+            if let (Some(ptr_ty), Some(val_ty)) = (
+                lookup(&value_ty, words[i + 1]),
+                lookup(&value_ty, words[i + 2]),
+            ) {
+                if let Some(pt) = lookup(&pointee, ptr_ty) {
+                    if pt != val_ty {
+                        return Err(format!(
+                            "OpStore na palavra {i}: valor tipo {val_ty} em ponteiro p/ tipo {pt}"
+                        ));
+                    }
+                }
+            }
+        }
         i += wc;
+    }
+    // Location duplicada na mesma storage class (Input/Output) é
+    // interface inválida.
+    for (a, &(var_a, loc_a)) in locations.iter().enumerate() {
+        for &(var_b, loc_b) in &locations[a + 1..] {
+            if loc_a == loc_b && var_a != var_b {
+                let sc = |v: u32| vars.iter().find(|(id, _)| *id == v).map(|(_, s)| *s);
+                if sc(var_a).is_some() && sc(var_a) == sc(var_b) {
+                    return Err(format!(
+                        "location {loc_a} duplicada (variáveis {var_a} e {var_b})"
+                    ));
+                }
+            }
+        }
     }
     if !saw_entry_point {
         return Err("sem OpEntryPoint".into());
@@ -2274,12 +2459,12 @@ mod tests {
     fn vs_transform_e_estruturalmente_valido() {
         for with_col in [true, false] {
             for with_normal in [true, false] {
-            for uv_dim in [2u32, 3] {
-            let words = transform_vs(with_col, with_normal, uv_dim, false);
-            validate_module(&words).unwrap();
-            // OpMatrixTimesVector (145) presente.
-            assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
-            }
+                for uv_dim in [2u32, 3] {
+                    let words = transform_vs(with_col, with_normal, uv_dim, false);
+                    validate_module(&words).unwrap();
+                    // OpMatrixTimesVector (145) presente.
+                    assert!(words.iter().any(|w| (*w & 0xffff) as u16 == 145));
+                }
             }
         }
     }
@@ -2349,7 +2534,10 @@ mod tests {
         for words in [modulated_fs(), modulated_cube_fs(), modulated_volume_fs()] {
             validate_module(&words).unwrap();
             assert!(has(&words, op::IMAGE_SAMPLE_IMPLICIT_LOD));
-            assert!(has(&words, op::F_MUL), "MODULATE de 1 passe precisa de OpFMul");
+            assert!(
+                has(&words, op::F_MUL),
+                "MODULATE de 1 passe precisa de OpFMul"
+            );
         }
     }
 
@@ -2438,6 +2626,247 @@ mod tests {
         // PointSize decorado no VS ex.
         let vs = passthrough_vs_ex(2, 0, false, true);
         assert!(vs.windows(3).any(|w| w[2] == built_in::POINT_SIZE));
+    }
+
+    #[test]
+    fn nenhum_modulo_declara_tipo_duplicado() {
+        // Regressão PRESENT=0 no Adreno: chain_fs/pass_fs/vs_ex
+        // declaravam vec2/vec3 (e os ponteiros) duas vezes quando a UV
+        // tinha a mesma dimensão de um tipo já declarado. SPIR-V
+        // inválido ("Duplicate non-aggregate type declarations") — o
+        // llvmpipe aceita e o headless passava; o compilador do Adreno
+        // não, e o guest congelava no primeiro Present (Antz, alpha
+        // test + cadeia com uv0_dim=2). validate_module agora rejeita
+        // duplicado; varre todas as combinações dos emissores.
+        for dim in [0u32, 1, 2, 3] {
+            for mode in [0u8, 1] {
+                for point_sprite in [false, true] {
+                    validate_module(&pass_fs(dim, mode, 5, 0, point_sprite))
+                        .unwrap_or_else(|e| panic!("pass_fs dim={dim} mode={mode}: {e}"));
+                }
+            }
+        }
+        for uv_dim in [2u32, 3, 4] {
+            for extra_uvs in [0u8, 1, 7] {
+                for specular in [false, true] {
+                    for point_size in [false, true] {
+                        validate_module(&passthrough_vs_ex(
+                            uv_dim, extra_uvs, specular, point_size,
+                        ))
+                        .unwrap_or_else(|e| panic!("vs_ex uv_dim={uv_dim}: {e}"));
+                    }
+                }
+            }
+            for with_col in [false, true] {
+                for with_normal in [false, true] {
+                    for push_wv in [false, true] {
+                        if uv_dim <= 3 {
+                            validate_module(&transform_vs(with_col, with_normal, uv_dim, push_wv))
+                                .unwrap_or_else(|e| panic!("transform_vs uv_dim={uv_dim}: {e}"));
+                        }
+                    }
+                }
+            }
+            if uv_dim <= 3 {
+                validate_module(&rhw_vs(uv_dim))
+                    .unwrap_or_else(|e| panic!("rhw_vs uv_dim={uv_dim}: {e}"));
+            }
+        }
+        for uv0_dim in [2u32, 3] {
+            for stage_dim in [0u32, 1, 2, 3] {
+                for point_sprite in [false, true] {
+                    let spec = FsSpec {
+                        stages: vec![
+                            FsStage {
+                                dim: stage_dim,
+                                color_op: 4,
+                                color_arg1: 2,
+                                color_arg2: 0,
+                                color_arg0: 1,
+                                alpha_op: 2,
+                                alpha_arg1: 2,
+                                alpha_arg2: 1,
+                                alpha_arg0: 1,
+                                result_arg: 1,
+                            },
+                            FsStage {
+                                dim: stage_dim,
+                                color_op: 7,
+                                color_arg1: 2,
+                                color_arg2: 1,
+                                color_arg0: 1,
+                                alpha_op: 4,
+                                alpha_arg1: 2,
+                                alpha_arg2: 0,
+                                alpha_arg0: 1,
+                                result_arg: 1,
+                            },
+                        ],
+                        atest_func: 5,
+                        atest_ref: 0,
+                        tfactor: 0xffff_ffff,
+                        point_sprite,
+                        specular: true,
+                        extra_uvs: 1,
+                        uv0_dim,
+                    };
+                    validate_module(&chain_fs(&spec)).unwrap_or_else(|e| {
+                        panic!("chain_fs uv0_dim={uv0_dim} stage_dim={stage_dim}: {e}")
+                    });
+                }
+            }
+        }
+    }
+
+    /// (location -> componentes) das variáveis Input/Output de um módulo.
+    fn interface_dims(words: &[u32], storage_class: u32) -> Vec<(u32, u32)> {
+        let mut vec_dim: Vec<(u32, u32)> = Vec::new();
+        let mut pointee: Vec<(u32, u32)> = Vec::new();
+        let mut vars: Vec<(u32, u32, u32)> = Vec::new(); // id, ptr_ty, storage
+        let mut locs: Vec<(u32, u32)> = Vec::new();
+        let mut i = 5;
+        while i < words.len() {
+            let wc = (words[i] >> 16) as usize;
+            let opcode = (words[i] & 0xffff) as u16;
+            match opcode {
+                op::TYPE_FLOAT | op::TYPE_INT | op::TYPE_BOOL => vec_dim.push((words[i + 1], 1)),
+                op::TYPE_VECTOR => vec_dim.push((words[i + 1], words[i + 3])),
+                op::TYPE_POINTER => pointee.push((words[i + 1], words[i + 3])),
+                op::VARIABLE => vars.push((words[i + 2], words[i + 1], words[i + 3])),
+                op::DECORATE if wc == 4 && words[i + 2] == decoration::LOCATION => {
+                    locs.push((words[i + 1], words[i + 3]))
+                }
+                _ => {}
+            }
+            i += wc;
+        }
+        let get = |m: &[(u32, u32)], k: u32| m.iter().find(|(a, _)| *a == k).map(|(_, v)| *v);
+        vars.iter()
+            .filter(|(_, _, sc)| *sc == storage_class)
+            .filter_map(|(id, ptr_ty, _)| {
+                let loc = get(&locs, *id)?;
+                let dim = get(&pointee, *ptr_ty).and_then(|t| get(&vec_dim, t))?;
+                Some((loc, dim))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn interface_vs_fs_casa_nos_pares_usados() {
+        // Todo input do FS (location/componentes) precisa de output do
+        // VS na mesma location com >= componentes — senão o pipeline é
+        // inválido no Adreno mesmo com cada módulo válido sozinho.
+        let check = |vs: &[u32], fs: &[u32], nome: &str| {
+            validate_module(vs).unwrap();
+            validate_module(fs).unwrap();
+            let outs = interface_dims(vs, storage::OUTPUT);
+            for (loc, dim) in interface_dims(fs, storage::INPUT) {
+                let vs_dim = outs
+                    .iter()
+                    .find(|(l, _)| *l == loc)
+                    .map(|(_, d)| *d)
+                    .unwrap_or_else(|| panic!("{nome}: FS pede location {loc} sem VS"));
+                assert!(
+                    vs_dim >= dim,
+                    "{nome}: location {loc} VS vec{vs_dim} < FS vec{dim}"
+                );
+            }
+        };
+        for dim in [0u32, 1, 2, 3] {
+            let uv = if dim >= 2 { 3 } else { 2 };
+            check(
+                &passthrough_vs_ex(uv, 2, true, true),
+                &pass_fs(dim, 0, 5, 0, false),
+                "vs_ex+pass",
+            );
+            check(
+                &passthrough_vs_ex(uv, 2, true, false),
+                &chain_fs(&FsSpec {
+                    stages: vec![
+                        FsStage {
+                            dim,
+                            color_op: 4,
+                            color_arg1: 2,
+                            color_arg2: 0,
+                            color_arg0: 1,
+                            alpha_op: 4,
+                            alpha_arg1: 2,
+                            alpha_arg2: 0,
+                            alpha_arg0: 1,
+                            result_arg: 1,
+                        },
+                        FsStage {
+                            dim: 3,
+                            color_op: 4,
+                            color_arg1: 2,
+                            color_arg2: 1,
+                            color_arg0: 1,
+                            alpha_op: 4,
+                            alpha_arg1: 2,
+                            alpha_arg2: 1,
+                            alpha_arg0: 1,
+                            result_arg: 1,
+                        },
+                    ],
+                    atest_func: 5,
+                    atest_ref: 0,
+                    tfactor: 0,
+                    point_sprite: false,
+                    specular: true,
+                    extra_uvs: 2,
+                    uv0_dim: uv,
+                }),
+                "vs_ex+chain",
+            );
+        }
+        // Pares históricos (GPU e CPU simples).
+        check(&passthrough_vs(), &textured_fs(), "passthrough+textured");
+        check(&passthrough_vs(), &modulated_fs(), "passthrough+modulated");
+        check(&passthrough_vs3(), &cube_fs(), "passthrough3+cube");
+        check(&passthrough_vs3(), &volume_fs(), "passthrough3+volume");
+        check(&passthrough_vs(), &diffuse_fs(), "passthrough+diffuse");
+        for with_col in [false, true] {
+            for with_normal in [false, true] {
+                for push_wv in [false, true] {
+                    check(
+                        &transform_vs(with_col, with_normal, 2, push_wv),
+                        &modulated_fs(),
+                        "transform+modulated",
+                    );
+                    check(
+                        &transform_vs(with_col, with_normal, 3, push_wv),
+                        &modulated_cube_fs(),
+                        "transform3+cube",
+                    );
+                }
+            }
+        }
+        check(&rhw_vs(2), &textured_fs(), "rhw+textured");
+        check(&rhw_vs(3), &cube_fs(), "rhw3+cube");
+        // Cadeia com stage Cube mas uv0 vec2 (stage 0 sem textura):
+        // a coordenada é completada no shader, não inválida.
+        validate_module(&chain_fs(&FsSpec {
+            stages: vec![FsStage {
+                dim: 3,
+                color_op: 4,
+                color_arg1: 2,
+                color_arg2: 0,
+                color_arg0: 1,
+                alpha_op: 4,
+                alpha_arg1: 2,
+                alpha_arg2: 0,
+                alpha_arg0: 1,
+                result_arg: 1,
+            }],
+            atest_func: 0,
+            atest_ref: 0,
+            tfactor: 0,
+            point_sprite: false,
+            specular: false,
+            extra_uvs: 0,
+            uv0_dim: 2,
+        }))
+        .unwrap();
     }
 
     #[test]
