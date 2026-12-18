@@ -2899,6 +2899,22 @@ def render_md(sections):
         "opcodes (setcc, sbb, div, string ops, shifts by `%cl`, 1-operand mul, SSE)."
     )
     lines.append("")
+    # Seção manual (editor de controles v2): vive no gerador, não só no
+    # progress.md — editada à mão no .md, o --check do CI quebrava
+    # (master e199f1f/d756635: "out of date: docs/progress.md").
+    lines.append("")
+    lines.append('## 2026-12-17 — Editor de controles v2 (missão "nível Winlator")')
+    lines.append("")
+    lines.append("Fase 0-5a na `feat/directinput-real`: matriz de paridade (Winlator @dce5d3f:")
+    lines.append("94 teclas/9 mouse/24 gamepad), catálogo canônico com paridade Rust↔Kotlin")
+    lines.append("(108/11/25), modelo v2 + migração, ControlsEngine puro + renderer único")
+    lines.append("(`ControlElementsLayer`) consumido pelo jogo para perfis customizados")
+    lines.append("(E-01: antes, perfis não renderizavam no jogo), editor com undo/redo/teste/")
+    lines.append("lista/painel/seletor, import/export SAF sanitizado, 5 modelos, perfil misto")
+    lines.append("sinalizado. Docs: `docs/controls-editor/`. Testes JVM novos (18) + paridade")
+    lines.append("nos dois lados. Pendências honestas: E-23/E-26 exigem aparelho; gatilho")
+    lines.append("analógico exige JNI/Rust novo (reservado).")
+    lines.append("")
     return "\n".join(lines)
 
 
