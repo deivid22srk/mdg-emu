@@ -2,13 +2,13 @@
   "cases": {
     "antz": {
       "budget": 500000000,
-      "draws": 266,
+      "draws": 16613,
       "env": {
         "EMU_CMDLINE": "-C2"
       },
-      "frames": 33,
-      "nonblack_pct": 9.26,
-      "note": "Antz Extreme Racing 500M com -C2; baseline medido 2026-12-16 (pré-regressão de viewport) e reconfirmado no master atual. Exe via PIXEL_GATE_ANTZ_EXE (jogo não está no repo).",
+      "frames": 887,
+      "nonblack_pct": 95.8,
+      "note": "Antz Extreme Racing 500M com -C2; baseline atualizado 2026-12-18 no merge da Fase 3 (mudanca visual intencional: titulo renderiza tela cheia, frames 33->887, draws 266->16613, screenshot md5 24221114d0405e02a722a571a4afee78 identico a evidencia fase3-r2). Exe via PIXEL_GATE_ANTZ_EXE (jogo nao esta no repo).",
       "tolerance_pp": 0.5
     },
     "batman": {
