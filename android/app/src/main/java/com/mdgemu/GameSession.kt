@@ -82,14 +82,29 @@ class GameSession(private val appContext: android.content.Context) {
     private var surface: Surface? = null
     private var surfaceWidth = 0
     private var surfaceHeight = 0
+
+    // Thread do loop nativo. `@Volatile`: quem a lê é a main thread,
+    // mas a referência só é limpa no post do reaper (main) ou no post
+    // de fim natural da própria thread (main) — nunca de outra thread.
+    @Volatile
     private var thread: Thread? = null
+
+    // Reaper: thread de fundo que faz join no loop nativo + dreno de
+    // áudio e avisa a main quando morreram. É ele que permite parar
+    // SEM join na main thread (ver [requestStop]).
+    private var reaperThread: Thread? = null
+    private var logFinalStatusOnDeath = false
 
     // Dreno de áudio (modo Pull): só existe quando o AAudio falha no Rust.
     // A thread espera `nativeAudioNeedsPull()` a sessão inteira (o AAudio
     // pode cair para Pull no meio da sessão se a reabertura após desconexão
     // falhar) e drena para um AudioTrack enquanto a sessão está ativa.
+    // Cada sessão tem seu token: parar uma sessão não desliga o dreno
+    // da próxima, e o reaper só libera o próximo start com o dreno
+    // antigo morto (dois drenos lendo o ring roubariam amostras um do
+    // outro).
     private var audioDrainThread: Thread? = null
-    private val audioDrainRunning = AtomicBoolean(false)
+    private var audioDrainToken: AtomicBoolean? = null
     private val audioPaused = AtomicBoolean(false)
     private var audioStatusLogged = false
     private var lastSaveStatus = ""
@@ -110,23 +125,24 @@ class GameSession(private val appContext: android.content.Context) {
             )
             return
         }
-        stopInternal()
-        if (thread?.isAlive == true) {
-            // Sobreposição de threads (ACHADO-046): a sessão anterior
-            // ainda não morreu — iniciar outra por cima corromperia o
-            // estado global do núcleo. Recusa com erro visível.
-            state = GameRuntimeState.Error(
-                GameErrorKind.START_FAILED,
-                "sessão anterior ainda encerrando",
-            )
-            LogStore.log("game", "prepare recusado: thread anterior viva")
-            return
-        }
+        // Para a sessão anterior SEM bloquear a main thread. Se a
+        // thread antiga ainda estiver viva (fatia longa, Present
+        // esperando imagem do swapchain), o launch fica enfileirado
+        // em Preparing e o reaper dispara o start quando ela morrer
+        // — antes isto era join de até 1,5 s na UI a cada tentativa
+        // (ANR) seguido do erro "sessão anterior ainda encerrando",
+        // e o usuário ficava preso sem conseguir reiniciar.
+        requestStop()
         activeGame = game
         launchGame = game
         launchSettings = settings
         state = GameRuntimeState.Preparing
-        maybeStart()
+        if (thread?.isAlive == true || audioDrainThread?.isAlive == true) {
+            LogStore.log("game", "start enfileirado: sessão anterior encerrando")
+            ensureReaper()
+        } else {
+            maybeStart()
+        }
     }
 
     fun attachSurface(surface: Surface, width: Int, height: Int) {
@@ -219,11 +235,20 @@ class GameSession(private val appContext: android.content.Context) {
         }
     }
 
-    /** Encerra a sessão e volta a Idle. Seguro para chamar várias vezes. */
+    /**
+     * Encerra a sessão e volta a Idle, sem bloquear a main thread.
+     * Seguro para chamar várias vezes (inclusive de `onDestroy`).
+     * Se a thread nativa demorar a morrer, ela fica com o reaper: a
+     * biblioteca continua usável e o próximo [prepare] enfileira o
+     * start em vez de falhar.
+     */
     fun stop() {
-        stopInternal()
+        requestStop()
+        launchGame = null
+        launchSettings = null
         activeGame = null
         state = GameRuntimeState.Idle
+        ensureReaper()
     }
 
     /** Atualiza o limitador/FPS sem reiniciar (o núcleo lê o valor no loop). */
@@ -358,75 +383,115 @@ class GameSession(private val appContext: android.content.Context) {
         }
     }
 
-    private fun stopInternal() {
+    /**
+     * Pede a parada da sessão atual SEM bloquear quem chama (main
+     * thread): avisa o núcleo, desliga o dreno de áudio e invalida a
+     * geração. Quem espera as threads morrerem é o reaper
+     * ([ensureReaper]), numa thread de fundo.
+     *
+     * Por que não join aqui: a thread nativa só checa o flag de stop
+     * ENTRE fatias de 5M instruções, e dentro da fatia um Present pode
+     * esperar imagem/fence do swapchain. Com a sessão pausada e a
+     * superfície morrendo (sair do jogo, background), essa espera pode
+     * passar de segundos — o join na main congelava a UI (ANR "não
+     * está respondendo"), impedia até o `surfaceDestroyed` de ser
+     * entregue (ele vem pela main) e, ao estourar o orçamento, o
+     * próximo start era recusado com "sessão anterior ainda
+     * encerrando" para sempre. Agora: stop é instantâneo, o start
+     * seguinte enfileira em Preparing e sai sozinho quando a thread
+     * antiga morre (as esperas do Vulkan também ganharam timeout —
+     * ver `acquire_swap_image`/`wait_pending` no emu-gpu).
+     */
+    private fun requestStop() {
         generation.incrementAndGet()
         mainHandler.removeCallbacks(startRunnable)
-        // Teto TOTAL de join na thread principal: antes eram até
-        // ~5 s por thread (áudio + emulador = ~10 s na UI = ANR).
-        // Agora as duas dividem um orçamento só; thread que não
-        // morreu mantém a referência e bloqueia o próximo start
-        // (sem sobreposição), como antes.
-        val deadline = SystemClock.elapsedRealtime() + STOP_JOIN_BUDGET_MS
         // Para o dreno de áudio antes do núcleo (o `nativeStop` do Rust
         // fecha o stream; o dreno não deve mais ler depois disso).
-        // Interrupt acorda os sleeps do dreno (até 1 s no retry).
-        audioDrainRunning.set(false)
+        // Interrupt acorda os sleeps do dreno (até 1 s no retry); quem
+        // confirma a morte é o reaper, sem travar a UI.
+        audioDrainToken?.set(false)
         audioDrainThread?.interrupt()
-        joinSliced(audioDrainThread, minOf(deadline, SystemClock.elapsedRealtime() + 300))
-        if (audioDrainThread?.isAlive != true) audioDrainThread = null
         audioPaused.set(false)
         val wasActive = state is GameRuntimeState.Running ||
             state is GameRuntimeState.Paused ||
             state is GameRuntimeState.Preparing
+        if (wasActive) logFinalStatusOnDeath = true
         // SEMPRE avisa o núcleo quando havia sessão (ACHADO-046): o
         // prepare antigo passava notifyNative=false e a thread velha
-        // seguia rodando por cima da nova.
+        // seguia rodando por cima da nova. O nativeStop também limpa
+        // o flag de pausa — sessão pausada parada não fica presa no
+        // sleep de pausa do loop.
         if (wasActive || thread?.isAlive == true) {
             runCatching { NativeBridge.nativeStop() }
         }
-        joinSliced(thread, deadline)
-        // Só solta a referência se morreu; viva, ela bloqueia o
-        // próximo prepare/maybeStartNow (sem sobreposição).
-        if (thread?.isAlive != true) thread = null
-        launchGame = null
-        launchSettings = null
         fpsEstimator.reset()
+    }
+
+    /**
+     * Garante um reaper esperando o loop nativo + dreno atuais. Ao
+     * morrerem, a main limpa as referências, loga o status final e,
+     * se houver launch enfileirado ([prepare] durante o encerramento),
+     * dispara o start. Sem sobreposição: nenhum `nativeStart` novo
+     * roda com a thread antiga viva (estado global do núcleo).
+     */
+    private fun ensureReaper() {
+        if (reaperThread?.isAlive == true) return
+        val emuThread = thread?.takeIf { it.isAlive }
+        val audioThread = audioDrainThread?.takeIf { it.isAlive }
+        if (emuThread == null && audioThread == null) {
+            // Nada vivo: limpa referências mortas e loga na hora.
+            onThreadsDead(thread, audioDrainThread)
+            return
+        }
+        reaperThread = Thread({
+            // Join sem timeout, mas fora da main: se a thread nativa
+            // estiver presa numa espera do driver, a UI segue viva e
+            // o start enfileirado só sai quando ela realmente morrer.
+            emuThread?.join()
+            audioThread?.join()
+            mainHandler.post { onThreadsDead(emuThread, audioThread) }
+        }, "mdg-emu-reaper").also {
+            it.isDaemon = true
+            it.start()
+        }
+    }
+
+    /** Main thread: as threads da sessão anterior morreram. */
+    private fun onThreadsDead(emuThread: Thread?, audioThread: Thread?) {
+        reaperThread = null
+        if (thread === emuThread) thread = null
+        if (audioDrainThread === audioThread) {
+            audioDrainThread = null
+            audioDrainToken = null
+        }
+        if (logFinalStatusOnDeath) {
+            logFinalStatusOnDeath = false
+            logFinalSessionStatus()
+        }
         gpuStatusLogged = false
         presentStatusLogged = false
         jitStatusLogged = false
         audioStatusLogged = false
-        if (wasActive) {
-            // Status final do Present (totais da sessão): fecha o diagnóstico
-            // da tela branca mesmo que o primeiro log não tenha aparecido.
-            // O resumo de CPU vai anexado a ele quando há Present.
-            val present = runCatching { NativeBridge.nativePresentStatus() }.getOrDefault("")
-            if (present.isNotBlank()) LogStore.log("native", present)
-            // Sem Present (sem GPU), o resumo de CPU não tem onde ir: loga
-            // sozinho — é o diagnóstico de onde o JIT rodou (núcleo,
-            // cluster, migrações, afinidade) na sessão sem apresentação.
-            if (present.isBlank()) {
-                val cpu = runCatching { NativeBridge.nativeCpuStatus() }.getOrDefault("")
-                if (cpu.isNotBlank()) LogStore.log("native", "cpu: $cpu")
-            }
-            LogStore.log("game", "sessão encerrada")
+        // Launch enfileirado durante o encerramento: agora pode sair.
+        if (state is GameRuntimeState.Preparing && launchGame != null) {
+            maybeStart()
         }
     }
 
-    /**
-     * Join em fatias de 100 ms até [deadlineMs] (elapsedRealtime);
-     * devolve sem matar a thread. O chamador divide um orçamento
-     * total entre as threads (ver [stopInternal]).
-     */
-    private fun joinSliced(t: Thread?, deadlineMs: Long) {
-        if (t == null) return
-        while (t.isAlive) {
-            val remaining = deadlineMs - SystemClock.elapsedRealtime()
-            if (remaining <= 0) break
-            t.join(minOf(100L, remaining))
+    private fun logFinalSessionStatus() {
+        // Status final do Present (totais da sessão): fecha o diagnóstico
+        // da tela branca mesmo que o primeiro log não tenha aparecido.
+        // O resumo de CPU vai anexado a ele quando há Present.
+        val present = runCatching { NativeBridge.nativePresentStatus() }.getOrDefault("")
+        if (present.isNotBlank()) LogStore.log("native", present)
+        // Sem Present (sem GPU), o resumo de CPU não tem onde ir: loga
+        // sozinho — é o diagnóstico de onde o JIT rodou (núcleo,
+        // cluster, migrações, afinidade) na sessão sem apresentação.
+        if (present.isBlank()) {
+            val cpu = runCatching { NativeBridge.nativeCpuStatus() }.getOrDefault("")
+            if (cpu.isNotBlank()) LogStore.log("native", "cpu: $cpu")
         }
-        if (t.isAlive) {
-            LogStore.log("game", "thread ${t.name} ainda viva após join")
-        }
+        LogStore.log("game", "sessão encerrada")
     }
 
     /**
@@ -446,8 +511,12 @@ class GameSession(private val appContext: android.content.Context) {
         val game = launchGame ?: return
         val settings = launchSettings ?: return
         val currentSurface = surface ?: return
-        if (thread?.isAlive == true) return
+        // Sessão anterior ainda encerrando: o reaper chama maybeStart
+        // de novo quando as threads morrerem (sem sobreposição).
+        if (thread?.isAlive == true || audioDrainThread?.isAlive == true) return
         thread = null
+        audioDrainThread = null
+        audioDrainToken = null
 
         val config = settings.resolution.toPixelSize(
             surfaceWidth.coerceAtLeast(1),
@@ -567,19 +636,19 @@ class GameSession(private val appContext: android.content.Context) {
      */
     private fun startAudioDrain() {
         if (audioDrainThread?.isAlive == true) return
-        audioDrainThread = null
-        audioDrainRunning.set(true)
+        val token = AtomicBoolean(true)
+        audioDrainToken = token
         audioDrainThread = Thread({
             var audioTrack: AudioTrack? = null
             val buf = ShortArray(PULL_CHUNK_SAMPLES)
             try {
-                while (audioDrainRunning.get()) {
+                while (token.get()) {
                     if (!runCatching { NativeBridge.nativeAudioNeedsPull() }.getOrDefault(false)) {
                         Thread.sleep(200)
                         continue
                     }
                     if (audioTrack == null) {
-                        audioTrack = createPullTrack() ?: run {
+                        audioTrack = createPullTrack(token) ?: run {
                             // Sem AudioTrack (taxa inválida, sem recurso):
                             // tenta de novo em 1 s em vez de girar.
                             Thread.sleep(1_000)
@@ -615,9 +684,9 @@ class GameSession(private val appContext: android.content.Context) {
      * mas a espera é mantida por segurança). `null` se não der para criar
      * (o dreno tenta de novo).
      */
-    private fun createPullTrack(): AudioTrack? {
+    private fun createPullTrack(token: AtomicBoolean): AudioTrack? {
         val deadline = SystemClock.elapsedRealtime() + 2_000
-        while (audioDrainRunning.get() && SystemClock.elapsedRealtime() < deadline) {
+        while (token.get() && SystemClock.elapsedRealtime() < deadline) {
             if (runCatching { NativeBridge.nativeAudioRateReady() }.getOrDefault(false)) break
             Thread.sleep(50)
         }
@@ -655,8 +724,6 @@ class GameSession(private val appContext: android.content.Context) {
 
     private companion object {
         const val START_DELAY_MS = 350L
-        /** Orçamento total de join no stop (UI; longe do ANR de 5 s). */
-        const val STOP_JOIN_BUDGET_MS = 1_500L
         /** Amostras (i16 estéreo intercalado) por `nativeAudioRead`. */
         const val PULL_CHUNK_SAMPLES = 2048
     }

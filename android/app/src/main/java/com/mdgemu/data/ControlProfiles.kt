@@ -335,6 +335,10 @@ fun migrateGamepadLayout(layout: GamepadLayout): ControlProfile {
                     ControlBinding(BindingTarget.GAMEPAD, EmuInput.STICK_RIGHT, "R"),
                 ),
                 label = "Analógico direito",
+                // Sem axis=1 o stick direito alimentava o eixo esquerdo
+                // (o engine também infere pela ligação, p/ perfis já
+                // salvos sem o campo).
+                options = ElementOptions(axis = 1),
                 visible = !hidden(GamepadCluster.STICK_RIGHT),
             ),
         )

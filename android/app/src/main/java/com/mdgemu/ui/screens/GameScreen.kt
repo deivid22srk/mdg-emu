@@ -69,12 +69,16 @@ import com.mdgemu.EmuInput
 import com.mdgemu.GameRuntimeState
 import com.mdgemu.GameErrorKind
 import com.mdgemu.R
+import com.mdgemu.data.BindingTarget
+import com.mdgemu.data.ControlElement
+import com.mdgemu.data.ControlElementType
 import com.mdgemu.data.ControlMode
 import com.mdgemu.data.PadOutputMode
 import com.mdgemu.data.Dik
 import com.mdgemu.data.CpuMode
 import com.mdgemu.data.StickKeyMap
 import com.mdgemu.ui.components.AnalogKeyMapper
+import com.mdgemu.ui.components.ControlKeyMetrics
 import com.mdgemu.ui.components.GamepadOverlay
 import com.mdgemu.ui.components.KeyboardAsGamepadMapper
 import com.mdgemu.ui.components.KeyboardAsGamepadOverlay
@@ -267,13 +271,26 @@ fun GameScreen(
             )
 
             if (settings.showFps) {
+                // Deslocado para a direita do ombro L (canto superior
+                // esquerdo do overlay): antes o L ficava sobre o HUD.
+                val clearShoulder = settings.touchControlsEnabled &&
+                    effective.controlMode != ControlMode.TOUCH_MOUSE
                 StatsPill(
                     session = session,
                     state = state,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .windowInsetsPadding(WindowInsets.displayCutout)
-                        .padding(MaterialTheme.spacing.md),
+                        .padding(
+                            start = if (clearShoulder) {
+                                MaterialTheme.spacing.xl +
+                                    ControlKeyMetrics.gamepadExtraSize +
+                                    MaterialTheme.spacing.sm
+                            } else {
+                                MaterialTheme.spacing.md
+                            },
+                            top = MaterialTheme.spacing.md,
+                        ),
                 )
             }
 
@@ -368,29 +385,77 @@ fun GameScreen(
             if (settings.touchControlsEnabled &&
                 (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
             ) {
-                // Renderer único (E-01, ADR D4): o MESMO composable do
-                // editor desenha QUALQUER perfil com elementos visíveis
-                // (padrões incluídos — C1-01 da rodada 1 do Crítico).
-                // C1-01 (rodada 1 do Crítico): TODOS os perfis com
-                // elementos visíveis — inclusive os padrão — passam a
-                // usar o renderer único; editar o perfil padrão agora
-                // afeta o jogo de verdade. Sem elementos visíveis,
-                // cai no overlay legado.
-                val profileElements = run {
-                    val p = effective.controlProfile
-                    if (p.elements.any { it.visible }) p.elements else null
+                // Perfil com elementos visíveis desenha na camada de
+                // elementos (padrões incluídos — editar o padrão afeta
+                // o jogo). Exceções, onde a camada NÃO pode preemptar o
+                // overlay do modo: mouse por toque (o perfil efetivo
+                // desse modo é o padrão do gamepad — mostrar gamepad no
+                // modo mouse era regressão do merge) e gamepad físico
+                // conectado (o overlay virtual some, como no legado;
+                // teclado virtual fica, o pad não digita). Sem
+                // elementos visíveis, cai no overlay legado do modo.
+                val hideForPhysicalPad = effective.controlMode != ControlMode.KEYBOARD &&
+                    physicalGamepadConnected && settings.gamepadEnabled
+                val profileElements = remember(
+                    effective.controlProfile,
+                    effective.controlMode,
+                    effective.analogSticks,
+                    effective.leftHanded,
+                    hideForPhysicalPad,
+                ) {
+                    if (effective.controlMode == ControlMode.TOUCH_MOUSE || hideForPhysicalPad) {
+                        null
+                    } else {
+                        profileOverlayElements(
+                            elements = effective.controlProfile.elements,
+                            analogSticks = effective.analogSticks,
+                            leftHanded = effective.leftHanded,
+                        )
+                    }
                 }
                 if (profileElements != null) {
-                    val engineListener = remember(viewModel) {
+                    // Teclado-como-gamepad: as teclas do perfil viram
+                    // botões/eixos do pad (mesmo mapper do legado), não
+                    // teclado do guest.
+                    val padMapper = remember(viewModel) {
+                        KeyboardAsGamepadMapper(
+                            onInput = viewModel::sendTouchInput,
+                            onAxis = viewModel::sendTouchAxis,
+                        )
+                    }
+                    DisposableEffect(padMapper) { onDispose { padMapper.releaseAll() } }
+                    val engineListener = remember(
+                        viewModel,
+                        effective.controlMode,
+                        effective.padOutputMode,
+                        effective.leftStickKeys,
+                        padMapper,
+                        stickMapper,
+                    ) {
                         object : EngineListener {
                             override fun onPadButton(code: Int, pressed: Boolean) =
                                 viewModel.sendTouchInput(code, pressed)
 
-                            override fun onPadAxis(stick: Int, x: Float, y: Float) =
-                                viewModel.sendTouchAxis(stick, x, y)
+                            override fun onPadAxis(stick: Int, x: Float, y: Float) {
+                                if (stick == EmuInput.STICK_LEFT &&
+                                    effective.padOutputMode == PadOutputMode.KEYBOARD_MOUSE &&
+                                    effective.leftStickKeys != StickKeyMap.OFF
+                                ) {
+                                    // Analógico mapeado para teclas: só
+                                    // teclas, sem eixo (como no legado).
+                                    stickMapper.onAxis(x, y)
+                                } else {
+                                    viewModel.sendTouchAxis(stick, x, y)
+                                }
+                            }
 
-                            override fun onKey(dik: Int, pressed: Boolean) =
-                                viewModel.sendKey(dik, pressed)
+                            override fun onKey(dik: Int, pressed: Boolean) {
+                                if (effective.controlMode == ControlMode.KEYBOARD_AS_GAMEPAD) {
+                                    padMapper.onKey(dik, pressed)
+                                } else {
+                                    viewModel.sendKey(dik, pressed)
+                                }
+                            }
 
                             override fun onMouseButton(code: Int, pressed: Boolean) =
                                 viewModel.sendTouchMouseButton(code, pressed)
@@ -416,6 +481,11 @@ fun GameScreen(
                     ControlElementsLayer(
                         elements = profileElements,
                         engine = engine,
+                        // Opacidade/tamanho do touch das configurações:
+                        // a camada os ignorava e o overlay saía maior e
+                        // mais opaco que o configurado.
+                        globalOpacity = effective.touchOpacity,
+                        touchScale = effective.touchScale,
                         modifier = Modifier
                             .fillMaxSize()
                             .windowInsetsPadding(WindowInsets.displayCutout),
@@ -764,6 +834,42 @@ internal fun gamepadOverlayVisible(
 ): Boolean = touchControlsEnabled && controlMode != ControlMode.KEYBOARD &&
     controlMode != ControlMode.TOUCH_MOUSE &&
     !(physicalGamepadConnected && gamepadEnabled)
+
+/**
+ * Elementos do perfil como o overlay deve desenhá-los, ou `null` sem
+ * elemento visível (o chamador cai no overlay legado do modo).
+ *
+ * - Analógicos desligados nas configurações escondem os sticks (o
+ *   legado respeitava o toggle; a camada de elementos, não).
+ * - Canhoto espelha os clusters (D-pad/face/sticks trocam de lado,
+ *   como no legado), mas NÃO os ombros nem SELECT/START: L continua
+ *   no canto superior esquerdo e SELECT à esquerda de START.
+ */
+internal fun profileOverlayElements(
+    elements: List<ControlElement>,
+    analogSticks: Boolean,
+    leftHanded: Boolean,
+): List<ControlElement>? {
+    val visible = elements.filter { it.visible }
+        .filter { analogSticks || it.type != ControlElementType.STICK }
+    if (visible.isEmpty()) return null
+    if (!leftHanded) return visible
+    val keepSide = setOf(
+        EmuInput.SHOULDER_L, EmuInput.SHOULDER_R, EmuInput.SELECT, EmuInput.START,
+    )
+    return visible.map { element ->
+        val fixed = element.bindings.size == 1 &&
+            element.bindings[0].target == BindingTarget.GAMEPAD &&
+            element.bindings[0].code in keepSide
+        // Só clusters do gamepad espelham: tecla de teclado virtual
+        // (ou extra de tecla) fica onde o perfil a pôs.
+        val gamepadCluster = element.type == ControlElementType.STICK ||
+            element.type == ControlElementType.D_PAD ||
+            (element.bindings.isNotEmpty() &&
+                element.bindings.all { it.target == BindingTarget.GAMEPAD })
+        if (fixed || !gamepadCluster) element else element.copy(x = 1f - element.x)
+    }
+}
 
 /**
  * Tempo que cada tecla fica segurada ao digitar o nome no guest (ms).

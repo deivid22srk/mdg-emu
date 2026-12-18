@@ -467,11 +467,17 @@ fun ControlEditorScreen(
                     lastTrace = testEngine.trace.lastOrNull()
                 }
             }
-            Column(Modifier.fillMaxSize().padding(inner).navigationBarsPadding()) {
+            // Fundo preto: o modo Testar é a prévia do overlay sobre o
+            // jogo (paleta preto/branco translúcida), não sobre o tema.
+            Column(
+                Modifier.fillMaxSize().padding(inner).navigationBarsPadding()
+                    .background(androidx.compose.ui.graphics.Color.Black),
+            ) {
                 Text(
                     text = lastTrace?.let { testTraceLabel(it.label, it.target) }
                         ?: stringResource(R.string.control_editor_test_hint),
                     style = MaterialTheme.typography.bodyMedium,
+                    color = androidx.compose.ui.graphics.Color.White,
                     modifier = Modifier.padding(MaterialTheme.spacing.sm),
                 )
                 ControlElementsLayer(

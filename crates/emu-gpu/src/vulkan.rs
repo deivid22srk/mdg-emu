@@ -20,6 +20,26 @@ use emu_api::{EmuError, EmuResult};
 
 use crate::spirv;
 
+/// Teto de espera do `vkAcquireNextImageKHR` (ns). Era `u64::MAX`:
+/// com a superfície morrendo/pausada (sair do jogo, background, drawer
+/// aberto) o compositor para de devolver imagens e a thread do
+/// emulador ficava presa DENTRO da fatia para sempre — o flag de stop
+/// do `nativeStop` só é checado entre fatias, então a sessão nunca
+/// encerrava e nenhum jogo novo iniciava. 250 ms é folga de sobra
+/// para a fila FIFO normal (vsync de 60 Hz devolve imagem em ~16 ms,
+/// mesmo com 2-3 frames enfileirados); estourar vira erro de Present
+/// contado (o guest ignora, `let _ =` no D3D8) e o próximo Present
+/// tenta de novo — perder um frame é invisível, travar a sessão não.
+const ACQUIRE_TIMEOUT_NS: u64 = 250_000_000;
+
+/// Teto de espera das fences de frame (ns), pelo mesmo motivo: GPU/
+/// driver preso não pode segurar a thread do emulador para sempre.
+/// A fence do slot é esperada 2 frames depois do submit, então
+/// 250 ms já é um frame muito pesado; no timeout o erro sobe SEM
+/// limpar o flag de pendente — a próxima chamada espera de novo e
+/// nada é reusado antes da hora (sem use-after-free na GPU).
+const FENCE_TIMEOUT_NS: u64 = 250_000_000;
+
 /// Alocador free-list simples (estilo VMA, só CPU — sem Vulkan) sobre um
 /// intervalo `[0, capacity)`: blocos ordenados por offset, first-fit com
 /// alinhamento, split do resto e coalescência de vizinhos livres no
@@ -2240,7 +2260,7 @@ impl VulkanGpu {
             let res = unsafe {
                 swl.acquire_next_image(
                     self.swapchain,
-                    u64::MAX,
+                    ACQUIRE_TIMEOUT_NS,
                     self.frame_image_available[self.frame_slot],
                     vk::Fence::null(),
                 )
@@ -2477,14 +2497,14 @@ impl VulkanGpu {
     fn wait_pending(&mut self) -> EmuResult<()> {
         if self.frame_pending {
             // SAFETY: fence válida e já submetida.
-            unsafe { self.device.wait_for_fences(&[self.fence], true, u64::MAX) }
+            unsafe { self.device.wait_for_fences(&[self.fence], true, FENCE_TIMEOUT_NS) }
                 .map_err(|e| EmuError::Gpu(format!("wait_for_fences: {e}")))?;
             self.frame_pending = false;
         }
         for slot in 0..2 {
             if self.frame_pending_slot[slot] {
                 let f = self.frame_fences[slot];
-                unsafe { self.device.wait_for_fences(&[f], true, u64::MAX) }
+                unsafe { self.device.wait_for_fences(&[f], true, FENCE_TIMEOUT_NS) }
                     .map_err(|e| EmuError::Gpu(format!("wait_for_fences(frame): {e}")))?;
                 self.frame_pending_slot[slot] = false;
             }
@@ -2528,7 +2548,7 @@ impl VulkanGpu {
     fn wait_frame_slot(&mut self, slot: usize) -> EmuResult<()> {
         if self.frame_pending_slot[slot] {
             let f = self.frame_fences[slot];
-            unsafe { self.device.wait_for_fences(&[f], true, u64::MAX) }
+            unsafe { self.device.wait_for_fences(&[f], true, FENCE_TIMEOUT_NS) }
                 .map_err(|e| EmuError::Gpu(format!("wait_for_fences(frame slot): {e}")))?;
             self.frame_pending_slot[slot] = false;
         }
