@@ -277,7 +277,7 @@ fn fvf_from_vs_declaration(decl: &[u32]) -> u32 {
             7..=14 => {
                 let coord = reg - 7;
                 fvf |= (coord as u32) << 8; // TEXn
-                // Tamanho da coordenada nos bits (16 + 2*coord).
+                                            // Tamanho da coordenada nos bits (16 + 2*coord).
                 let size_bits = match dtype {
                     0 | 4 | 5 | 6 => 3, // 1 float/dword
                     1 | 7 => 0,         // 2 floats/dwords
@@ -337,75 +337,75 @@ fn get_shader_data(
 /// do D3D9.
 fn render_state_default(state: u32) -> u32 {
     match state {
-        7 => 1,   // D3DRS_ZENABLE = D3DZB_TRUE
-        8 => 3,   // D3DRS_FILLMODE = D3DFILL_SOLID
-        9 => 2,   // D3DRS_SHADEMODE = D3DSHADE_GOURAUD
-        10 => 0,  // D3DRS_LINEPATTERN
-        14 => 1,  // D3DRS_ZWRITEENABLE = TRUE
-        15 => 0,  // D3DRS_ALPHATESTENABLE = FALSE
-        16 => 1,  // D3DRS_LASTPIXEL = TRUE
-        19 => 2,  // D3DRS_SRCBLEND = D3DBLEND_ONE
-        20 => 1,  // D3DRS_DESTBLEND = D3DBLEND_ZERO
-        22 => 3,  // D3DRS_CULLMODE = D3DCULL_CCW
-        23 => 4,  // D3DRS_ZFUNC = D3DCMP_LESSEQUAL
-        24 => 0,  // D3DRS_ALPHAREF
-        25 => 8,  // D3DRS_ALPHAFUNC = D3DCMP_ALWAYS
-        26 => 0,  // D3DRS_DITHERENABLE = FALSE
-        27 => 0,  // D3DRS_ALPHABLENDENABLE = FALSE
-        28 => 0,  // D3DRS_FOGENABLE = FALSE
-        29 => 0,  // D3DRS_SPECULARENABLE = FALSE
-        30 => 0,  // D3DRS_ZVISIBLE = FALSE
-        34 => 0,  // D3DRS_FOGCOLOR
-        35 => 0,  // D3DRS_FOGTABLEMODE = D3DFOG_NONE
-        36 => 0,  // D3DRS_FOGSTART (0.0f)
-        37 => 0x3f80_0000, // D3DRS_FOGEND (1.0f)
-        38 => 0x3f80_0000, // D3DRS_FOGDENSITY (1.0f)
-        40 => 0,  // D3DRS_EDGEANTIALIAS = FALSE
-        47 => 0,  // D3DRS_ZBIAS
-        48 => 0,  // D3DRS_RANGEFOGENABLE = FALSE
-        52 => 0,  // D3DRS_STENCILENABLE = FALSE
-        53 => 1,  // D3DRS_STENCILFAIL = D3DSTENCILOP_KEEP
-        54 => 1,  // D3DRS_STENCILZFAIL = KEEP
-        55 => 1,  // D3DRS_STENCILPASS = KEEP
-        56 => 8,  // D3DRS_STENCILFUNC = D3DCMP_ALWAYS
-        57 => 0,  // D3DRS_STENCILREF
-        58 => 0xffff_ffff, // D3DRS_STENCILMASK
-        59 => 0xffff_ffff, // D3DRS_STENCILWRITEMASK
-        60 => 0xffff_ffff, // D3DRS_TEXTUREFACTOR (branco)
-        128..=135 => 0, // D3DRS_WRAP0..7
-        136 => 1, // D3DRS_CLIPPING = TRUE
-        137 => 1, // D3DRS_LIGHTING = TRUE
-        139 => 0, // D3DRS_AMBIENT
-        140 => 0, // D3DRS_FOGVERTEXMODE = D3DFOG_NONE
-        141 => 1, // D3DRS_COLORVERTEX = TRUE
-        142 => 1, // D3DRS_LOCALVIEWER = TRUE
-        143 => 0, // D3DRS_NORMALIZENORMALS = FALSE
-        145 => 1, // D3DRS_DIFFUSEMATERIALSOURCE = D3DMCS_COLOR1
-        146 => 2, // D3DRS_SPECULARMATERIALSOURCE = D3DMCS_COLOR2
-        147 => 0, // D3DRS_AMBIENTMATERIALSOURCE = D3DMCS_MATERIAL
-        148 => 0, // D3DRS_EMISSIVEMATERIALSOURCE = D3DMCS_MATERIAL
-        151 => 0, // D3DRS_VERTEXBLEND = D3DVBF_DISABLE
-        152 => 0, // D3DRS_CLIPPLANEENABLE
-        153 => 0, // D3DRS_SOFTWAREVERTEXPROCESSING = FALSE
+        7 => 1,             // D3DRS_ZENABLE = D3DZB_TRUE
+        8 => 3,             // D3DRS_FILLMODE = D3DFILL_SOLID
+        9 => 2,             // D3DRS_SHADEMODE = D3DSHADE_GOURAUD
+        10 => 0,            // D3DRS_LINEPATTERN
+        14 => 1,            // D3DRS_ZWRITEENABLE = TRUE
+        15 => 0,            // D3DRS_ALPHATESTENABLE = FALSE
+        16 => 1,            // D3DRS_LASTPIXEL = TRUE
+        19 => 2,            // D3DRS_SRCBLEND = D3DBLEND_ONE
+        20 => 1,            // D3DRS_DESTBLEND = D3DBLEND_ZERO
+        22 => 3,            // D3DRS_CULLMODE = D3DCULL_CCW
+        23 => 4,            // D3DRS_ZFUNC = D3DCMP_LESSEQUAL
+        24 => 0,            // D3DRS_ALPHAREF
+        25 => 8,            // D3DRS_ALPHAFUNC = D3DCMP_ALWAYS
+        26 => 0,            // D3DRS_DITHERENABLE = FALSE
+        27 => 0,            // D3DRS_ALPHABLENDENABLE = FALSE
+        28 => 0,            // D3DRS_FOGENABLE = FALSE
+        29 => 0,            // D3DRS_SPECULARENABLE = FALSE
+        30 => 0,            // D3DRS_ZVISIBLE = FALSE
+        34 => 0,            // D3DRS_FOGCOLOR
+        35 => 0,            // D3DRS_FOGTABLEMODE = D3DFOG_NONE
+        36 => 0,            // D3DRS_FOGSTART (0.0f)
+        37 => 0x3f80_0000,  // D3DRS_FOGEND (1.0f)
+        38 => 0x3f80_0000,  // D3DRS_FOGDENSITY (1.0f)
+        40 => 0,            // D3DRS_EDGEANTIALIAS = FALSE
+        47 => 0,            // D3DRS_ZBIAS
+        48 => 0,            // D3DRS_RANGEFOGENABLE = FALSE
+        52 => 0,            // D3DRS_STENCILENABLE = FALSE
+        53 => 1,            // D3DRS_STENCILFAIL = D3DSTENCILOP_KEEP
+        54 => 1,            // D3DRS_STENCILZFAIL = KEEP
+        55 => 1,            // D3DRS_STENCILPASS = KEEP
+        56 => 8,            // D3DRS_STENCILFUNC = D3DCMP_ALWAYS
+        57 => 0,            // D3DRS_STENCILREF
+        58 => 0xffff_ffff,  // D3DRS_STENCILMASK
+        59 => 0xffff_ffff,  // D3DRS_STENCILWRITEMASK
+        60 => 0xffff_ffff,  // D3DRS_TEXTUREFACTOR (branco)
+        128..=135 => 0,     // D3DRS_WRAP0..7
+        136 => 1,           // D3DRS_CLIPPING = TRUE
+        137 => 1,           // D3DRS_LIGHTING = TRUE
+        139 => 0,           // D3DRS_AMBIENT
+        140 => 0,           // D3DRS_FOGVERTEXMODE = D3DFOG_NONE
+        141 => 1,           // D3DRS_COLORVERTEX = TRUE
+        142 => 1,           // D3DRS_LOCALVIEWER = TRUE
+        143 => 0,           // D3DRS_NORMALIZENORMALS = FALSE
+        145 => 1,           // D3DRS_DIFFUSEMATERIALSOURCE = D3DMCS_COLOR1
+        146 => 2,           // D3DRS_SPECULARMATERIALSOURCE = D3DMCS_COLOR2
+        147 => 0,           // D3DRS_AMBIENTMATERIALSOURCE = D3DMCS_MATERIAL
+        148 => 0,           // D3DRS_EMISSIVEMATERIALSOURCE = D3DMCS_MATERIAL
+        151 => 0,           // D3DRS_VERTEXBLEND = D3DVBF_DISABLE
+        152 => 0,           // D3DRS_CLIPPLANEENABLE
+        153 => 0,           // D3DRS_SOFTWAREVERTEXPROCESSING = FALSE
         154 => 0x3f80_0000, // D3DRS_POINTSIZE (1.0f)
         155 => 0x3f80_0000, // D3DRS_POINTSIZE_MIN (1.0f)
-        156 => 0, // D3DRS_POINTSPRITEENABLE = FALSE
-        157 => 0, // D3DRS_POINTSCALEENABLE = FALSE
+        156 => 0,           // D3DRS_POINTSPRITEENABLE = FALSE
+        157 => 0,           // D3DRS_POINTSCALEENABLE = FALSE
         158 => 0x3f80_0000, // D3DRS_POINTSCALE_A (1.0f)
-        159 => 0, // D3DRS_POINTSCALE_B (0.0f)
-        160 => 0, // D3DRS_POINTSCALE_C (0.0f)
-        161 => 1, // D3DRS_MULTISAMPLEANTIALIAS = TRUE
+        159 => 0,           // D3DRS_POINTSCALE_B (0.0f)
+        160 => 0,           // D3DRS_POINTSCALE_C (0.0f)
+        161 => 1,           // D3DRS_MULTISAMPLEANTIALIAS = TRUE
         162 => 0xffff_ffff, // D3DRS_MULTISAMPLEMASK
-        163 => 0, // D3DRS_PATCHEDGESTYLE = D3DPATCHEDGE_DISCRETE
+        163 => 0,           // D3DRS_PATCHEDGESTYLE = D3DPATCHEDGE_DISCRETE
         164 => 0x3f80_0000, // D3DRS_PATCHSEGMENTS (1.0f)
-        165 => 0, // D3DRS_DEBUGMONITORTOKEN
+        165 => 0,           // D3DRS_DEBUGMONITORTOKEN
         166 => 0x4270_0000, // D3DRS_POINTSIZE_MAX (60.0f)
-        167 => 0, // D3DRS_INDEXEDVERTEXBLENDENABLE = FALSE
+        167 => 0,           // D3DRS_INDEXEDVERTEXBLENDENABLE = FALSE
         168 => 0x0000_000f, // D3DRS_COLORWRITEENABLE (todos)
-        170 => 0, // D3DRS_TWEENFACTOR (0.0f)
-        171 => 1, // D3DRS_BLENDOP = D3DBLENDOP_ADD
-        172 => 0, // D3DRS_POSITIONORDER
-        173 => 0, // D3DRS_NORMALORDER
+        170 => 0,           // D3DRS_TWEENFACTOR (0.0f)
+        171 => 1,           // D3DRS_BLENDOP = D3DBLENDOP_ADD
+        172 => 0,           // D3DRS_POSITIONORDER
+        173 => 0,           // D3DRS_NORMALORDER
         _ => 0,
     }
 }
@@ -716,10 +716,22 @@ fn combined_transform(m: &Machine) -> [f32; 16] {
 /// textura sai direita.
 fn ortho_screen_to_ndc(w: f32, h: f32) -> [f32; 16] {
     [
-        2.0 / w, 0.0, 0.0, 0.0, //
-        0.0, 2.0 / h, 0.0, 0.0, //
-        0.0, 0.0, 1.0, 0.0, //
-        -1.0, -1.0, 0.0, 1.0,
+        2.0 / w,
+        0.0,
+        0.0,
+        0.0, //
+        0.0,
+        2.0 / h,
+        0.0,
+        0.0, //
+        0.0,
+        0.0,
+        1.0,
+        0.0, //
+        -1.0,
+        -1.0,
+        0.0,
+        1.0,
     ]
 }
 
@@ -1184,12 +1196,7 @@ fn xform_store(m: &mut Machine, slot: usize, mat: [f32; 16], state: u32) {
     if changed && m.transform_log_lines < 40 {
         m.transform_logged[slot] = Some(mat);
         m.transform_log_lines += 1;
-        eprintln!(
-            "[xform] {}({}) {}",
-            XFORM_NAMES[slot],
-            state,
-            fmt_mat(&mat)
-        );
+        eprintln!("[xform] {}({}) {}", XFORM_NAMES[slot], state, fmt_mat(&mat));
     }
 }
 /// conteúdo do buffer no `Present`: reutilizar um único buffer faria
@@ -1309,8 +1316,7 @@ fn d3d_fmt_name(fmt: u32) -> &'static str {
 /// 36=`A16B16G16R16` tem 8. Depth: 70/73/80=2 bytes, 71/75/77/79=4.
 fn d3d_fmt_bpp(fmt: u32) -> u32 {
     match fmt {
-        21 | 22 | 31 | 32 | 33 | 34 | 35 | 62 | 63 | 64 | 65 | 67 | 71 | 75 | 77
-        | 79 => 4,
+        21 | 22 | 31 | 32 | 33 | 34 | 35 | 62 | 63 | 64 | 65 | 67 | 71 | 75 | 77 | 79 => 4,
         20 => 3,
         23 | 24 | 25 | 26 | 29 | 30 | 40 | 51 | 60 | 61 | 70 | 73 | 80 => 2,
         27 | 28 | 41 | 50 | 52 => 1,
@@ -1571,7 +1577,11 @@ fn capture_state_block(m: &Machine, device: Address) -> StateBlock {
     with_dev_state(m, device, |st| {
         block.render_states = st.render_states.clone();
         block.tss = st.tss.clone();
-        block.material = if st.material_set { Some(st.material) } else { None };
+        block.material = if st.material_set {
+            Some(st.material)
+        } else {
+            None
+        };
         block.lights = st.lights.clone();
         block.clip_planes = st.clip_planes.clone();
         block.vs_constants = st.vs_constants.clone();
@@ -1695,7 +1705,7 @@ fn submit_texture_upload_region(
     // de `rh` linhas com `row_pitch = rw * bpp`.
     let row_bytes = (rw as usize).saturating_mul(bpp as usize);
     let total = row_bytes
-            .saturating_mul(rh as usize)
+        .saturating_mul(rh as usize)
         .saturating_mul(rd as usize);
     let slice_pitch = src_pitch.saturating_mul(mh);
     // Zero-copy (Fase 4, ACHADO-051): região já contígua na memória do
@@ -2302,9 +2312,8 @@ fn ensure_texture_surface_bits(m: &mut Machine, surf: Address) {
 /// `GetDeviceState`/`GetDeviceData` são polados por frame: só os 8
 /// primeiros e depois 1 a cada 128 (com o total acumulado) para o anel
 /// não afogar de polls.
-static DI_TRACE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::VecDeque<String>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Default::default()));
+static DI_TRACE: std::sync::LazyLock<std::sync::Mutex<std::collections::VecDeque<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Default::default()));
 static DI_GDS_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static DI_GDD_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -2635,8 +2644,8 @@ fn did_instance(
     let prod = product_name.as_bytes();
     let n = prod.len().min(259);
     buf[300..300 + n].copy_from_slice(&prod[..n]); // tszProductName[260]
-    // guidFFDriver (0x230) fica zero (sem force feedback); wUsagePage/wUsage
-    // (0x240/0x242) ficam zero.
+                                                   // guidFFDriver (0x230) fica zero (sem force feedback); wUsagePage/wUsage
+                                                   // (0x240/0x242) ficam zero.
     buf
 }
 
@@ -2699,9 +2708,9 @@ fn didevcaps(kind: u32) -> [u8; 44] {
     put(12, axes); // dwAxes
     put(16, buttons); // dwButtons
     put(20, povs); // dwPOVs
-    // dwFFSamplePeriod (24), dwFFMinTimeResolution (28),
-    // dwFirmwareRevision (32), dwHardwareRevision (36),
-    // dwFFDriverVersion (40): zero (sem force feedback).
+                   // dwFFSamplePeriod (24), dwFFMinTimeResolution (28),
+                   // dwFirmwareRevision (32), dwHardwareRevision (36),
+                   // dwFFDriverVersion (40): zero (sem force feedback).
     buf
 }
 
@@ -3151,7 +3160,7 @@ fn diprop_default_dword(id: u32) -> Option<u32> {
         DIPROP_FFLOAD => Some(0),
         DIPROP_GRANULARITY => Some(1),
         DIPROP_APPDATA => Some(0),
-        DIPROP_AUTOCENTER => Some(1), // TRUE
+        DIPROP_AUTOCENTER => Some(1),      // TRUE
         DIPROP_CALIBRATIONMODE => Some(0), // DIPROPCALIBRATIONMODE_COOKED
         _ => None,
     }
@@ -3195,8 +3204,7 @@ static DI_BUFFERS: std::sync::LazyLock<std::sync::Mutex<HashMap<Address, DiBuffe
 
 /// Contador global de sequência dos eventos com buffer (Wine: global por
 /// objeto `dinput`, começa em 1).
-static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(1);
+static DI_EVENT_SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
 /// Um objeto do formato de dados (`DIOBJECTDATAFORMAT` parseado): offset
 /// no buffer de estado + família (botão / eixo relativo / POV / eixo ABS).
@@ -3273,7 +3281,12 @@ fn di_apply_axis_props(this: Address, buf: &mut [u8]) {
         None => return,
     };
     for &obj in objs.iter() {
-        let DiFormatObj { ofs, is_button, is_rel, is_pov } = obj;
+        let DiFormatObj {
+            ofs,
+            is_button,
+            is_rel,
+            is_pov,
+        } = obj;
         let o = ofs as usize;
         if is_button || is_rel || is_pov || o + 4 > buf.len() {
             continue;
@@ -3312,9 +3325,7 @@ fn di_apply_axis_props(this: Address, buf: &mut [u8]) {
             }
         }
         let out = match range {
-            Some((lmin, lmax)) => {
-                lmin as f64 + (norm + 1.0) / 2.0 * (lmax - lmin) as f64
-            }
+            Some((lmin, lmax)) => lmin as f64 + (norm + 1.0) / 2.0 * (lmax - lmin) as f64,
             None => norm * 1000.0,
         };
         let out = out.round() as i32;
@@ -3325,11 +3336,16 @@ fn di_apply_axis_props(this: Address, buf: &mut [u8]) {
 /// Lê uma propriedade DWORD guardada (`SetProperty`) — `None` quando NÃO
 /// setada (o default do Wine vale e o fill é identidade, R-02).
 fn di_prop_set_dword(this: Address, id: u32, obj: u32) -> Option<u32> {
-    DI_PROPS_DWORD.lock().unwrap().get(&(this, id, obj)).copied()
+    DI_PROPS_DWORD
+        .lock()
+        .unwrap()
+        .get(&(this, id, obj))
+        .copied()
 }
 
 /// Lê uma propriedade DWORD guardada (`SetProperty`) ou o default real.
-fn di_prop_dword(this: Address, id: u32, obj: u32) -> u32 {    if let Some(v) = DI_PROPS_DWORD
+fn di_prop_dword(this: Address, id: u32, obj: u32) -> u32 {
+    if let Some(v) = DI_PROPS_DWORD
         .lock()
         .unwrap()
         .get(&(this, id, obj))
@@ -3387,9 +3403,7 @@ fn di_collect_from_state(
         // um toque rápido (down+up entre duas leituras) não deixa rastro
         // e o clique desapareceria; a roda viraria evento DUPLICADO (o
         // delta ±120 aparece no diff do eixo Z relativo E na borda).
-        if kind == INPUT_DEV_MOUSE
-            && (is_button || (is_rel && live_ofs == 8))
-        {
+        if kind == INPUT_DEV_MOUSE && (is_button || (is_rel && live_ofs == 8)) {
             continue;
         }
         // Eixo relativo: o valor lido É o delta (a baseline é sempre 0).
@@ -3414,8 +3428,7 @@ fn di_collect_from_state(
         }
         if new != old {
             if bufsize > 0 {
-                let seq = DI_EVENT_SEQUENCE
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let seq = DI_EVENT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 st.queue.push_back(DiBufferedEvent {
                     ofs: event_ofs,
                     data: new,
@@ -3493,12 +3506,7 @@ fn di_collect_buffered(m: &mut Machine, this: Address) {
             _ => return,
         }
     } else {
-        match DI_DATA_FORMATS
-            .lock()
-            .unwrap()
-            .get(&this)
-            .map(|(s, _)| *s)
-        {
+        match DI_DATA_FORMATS.lock().unwrap().get(&this).map(|(s, _)| *s) {
             Some(s) => s,
             None => return,
         }
@@ -3616,10 +3624,7 @@ pub fn di_poll_buffered_devices(m: &mut Machine) {
 /// `dwSize` >= 24, `dwObjSize` == 16 (`DIOBJECTDATAFORMAT`), `dwNumObjs`
 /// <= 1024, `rgodf` legível. Devolve `(dwDataSize, objetos)` ou `None` se
 /// inválido (`DIERR_INVALIDPARAM` no chamador).
-fn di_parse_data_format(
-    m: &mut Machine,
-    fmt: Address,
-) -> Option<(u32, Vec<DiFormatObj>)> {
+fn di_parse_data_format(m: &mut Machine, fmt: Address) -> Option<(u32, Vec<DiFormatObj>)> {
     let mut head = [0u8; 24];
     if m.memory_read_buf(fmt, &mut head).is_err() {
         return None;
@@ -3636,8 +3641,7 @@ fn di_parse_data_format(
     let mut objects = Vec::with_capacity(dw_num_objs as usize);
     for i in 0..dw_num_objs {
         let mut entry = [0u8; 16];
-        if m
-            .memory_read_buf(rgodf.wrapping_add(i * 16), &mut entry)
+        if m.memory_read_buf(rgodf.wrapping_add(i * 16), &mut entry)
             .is_err()
         {
             return None;
@@ -3654,7 +3658,12 @@ fn di_parse_data_format(
         // POV (`DIDFT_POV` 0x10): valor de 4 bytes como os eixos, mas NÃO
         // é eixo — props de RANGE/DEADZONE/SATURATION não se aplicam.
         let is_pov = family == 0x10;
-        objects.push(DiFormatObj { ofs, is_button, is_rel, is_pov });
+        objects.push(DiFormatObj {
+            ofs,
+            is_button,
+            is_rel,
+            is_pov,
+        });
     }
     Some((dw_data_size, objects))
 }
@@ -3735,8 +3744,7 @@ fn di_parse_action_format(m: &mut Machine, fmt: Address) -> Option<(u32, i32, i3
     let mut actions = Vec::with_capacity(dw_num_actions as usize);
     for i in 0..dw_num_actions {
         let mut entry = [0u8; 40];
-        if m
-            .memory_read_buf(rgo_action.wrapping_add(i * DIACTION_SIZE), &mut entry)
+        if m.memory_read_buf(rgo_action.wrapping_add(i * DIACTION_SIZE), &mut entry)
             .is_err()
         {
             return None;
@@ -3762,8 +3770,7 @@ fn di_parse_action_format(m: &mut Machine, fmt: Address) -> Option<(u32, i32, i3
 /// `dwNumObjs == 0`). O nome de usuário não é guardado (`DIPROP_USERNAME`
 /// é string — `GetProperty` não a suporta).
 fn di_apply_action_map(m: &mut Machine, this: Address, fmt: Address) -> u32 {
-    let Some((buffer_size, axis_min, axis_max, actions)) = di_parse_action_format(m, fmt)
-    else {
+    let Some((buffer_size, axis_min, axis_max, actions)) = di_parse_action_format(m, fmt) else {
         return DIERR_INVALIDPARAM;
     };
     let kind = m.com_data(this, 0);
@@ -4872,56 +4879,60 @@ const DS8_HWND: usize = 1;
 const DS8_SPEAKER_CONFIG: usize = 2; // DSSPEAKER_STEREO|GEOMETRY_NARROW (0x12)
 
 /// Slots de dados do `IDirectSoundBuffer8` (criado com [`DSBUF_SLOTS`]).
-const DSBUF_SLOTS: usize = 26;
+const DSBUF_SLOTS: usize = 30;
 const DSBUF_VOLUME: usize = 0; // i32, default 0 (DSBVOLUME_MAX)
 const DSBUF_PAN: usize = 1; // i32, default 0 (centro)
 const DSBUF_FREQ: usize = 2; // u32, default = nSamplesPerSec do formato
 const DSBUF_BYTES: usize = 3; // dwBufferBytes do DSBUFFERDESC
 const DSBUF_DESC_FLAGS: usize = 4; // dwFlags do DSBUFFERDESC
 const DSBUF_FMT_INIT: usize = 5; // 1 = formato armazenado nos slots 6..=10
-// Slots 6..=10: WAVEFORMATEX (18 bytes, 5 u32).
+                                 // Slots 6..=10: WAVEFORMATEX (18 bytes, 5 u32).
 const DSBUF_PLAYING: usize = 11; // 1 = Play chamado, Stop ainda não
 const DSBUF_LOOPING: usize = 12; // 1 = Play com DSBPLAY_LOOPING
 const DSBUF_POSITION: usize = 13; // cursor de reprodução (SetCurrentPosition)
 const DSBUF_LOCKED: usize = 14; // 1 = Lock pendente (Unlock ainda não chamado)
-// Slots 15..=17 (áudio): snapshot do PCM preenchido com o buffer parado
-// (Lock/Unlock antes do Play) e flag de streaming (Unlock durante o Play
-// já empurrou os chunks direto ao sink — o poll não deve repeti-los).
+                                // Slots 15..=17 (áudio): snapshot do PCM preenchido com o buffer parado
+                                // (Lock/Unlock antes do Play) e flag de streaming (Unlock durante o Play
+                                // já empurrou os chunks direto ao sink — o poll não deve repeti-los).
 const DSBUF_SNAPSHOT_PTR: usize = 15; // cópia guest do PCM (0 = sem snapshot)
 const DSBUF_SNAPSHOT_LEN: usize = 16; // bytes preenchidos no último Unlock parado
 const DSBUF_STREAMING: usize = 17; // 1 = pushes de Unlock-como-streaming ativos
-// Slots 18..=22 (áudio): cursor virtual de reprodução — bytes tocados
-// desde o `Play` (vpos) + âncora de relógio virtual. É ele que faz o
-// `GetCurrentPosition` avançar; vive no BUFFER (não no Notify) para que
-// buffers sem notificações registradas avancem do mesmo jeito. O cursor
-// visível (`DSBUF_POSITION`) é atualizado pelo poll a partir dele.
+                                   // Slots 18..=22 (áudio): cursor virtual de reprodução — bytes tocados
+                                   // desde o `Play` (vpos) + âncora de relógio virtual. É ele que faz o
+                                   // `GetCurrentPosition` avançar; vive no BUFFER (não no Notify) para que
+                                   // buffers sem notificações registradas avancem do mesmo jeito. O cursor
+                                   // visível (`DSBUF_POSITION`) é atualizado pelo poll a partir dele.
 const DSBUF_VPOS_LO: usize = 18; // cursor virtual: bytes tocados, low
 const DSBUF_VPOS_HI: usize = 19; // cursor virtual: bytes tocados, high
 const DSBUF_ANCHOR_LO: usize = 20; // now_micros() do último avanço, low
 const DSBUF_ANCHOR_HI: usize = 21; // now_micros() do último avanço, high
-// Slots 23..=24: teto de bytes escritos (write cursor acumulado).
-// O cursor de reprodução não pode passar do que o jogo escreveu: sob
-// relógio virtual (3B insn/s) a posição corria ordens de magnitude à
-// frente do decodificador streaming (Madagascar estacionava antes do
-// menu, fault de escrita em 0x3c00 = meia buffer). Unlock parado soma
-// até `dwBufferBytes` (pré-preenchimento); Unlock tocando soma sem
-// teto (streaming); Play sem pré-preenchimento assume buffer cheio.
+                                   // Slots 23..=24: teto de bytes escritos (write cursor acumulado).
+                                   // O cursor de reprodução não pode passar do que o jogo escreveu: sob
+                                   // relógio virtual (3B insn/s) a posição corria ordens de magnitude à
+                                   // frente do decodificador streaming (Madagascar estacionava antes do
+                                   // menu, fault de escrita em 0x3c00 = meia buffer). Unlock parado soma
+                                   // até `dwBufferBytes` (pré-preenchimento); Unlock tocando soma sem
+                                   // teto (streaming); Play sem pré-preenchimento assume buffer cheio.
 const DSBUF_WCAP_LO: usize = 23; // teto de bytes escritos, low
 const DSBUF_WCAP_HI: usize = 24; // teto de bytes escritos, high
-// Slot 25: 1 = buffer comprovadamente streaming nesta sessão de Play
-// (pré-preenchimento parcial ou Unlock com o buffer tocando). Só nesses
-// o teto de escrita limita o cursor: um buffer estático em loop
-// (pré-preenchido inteiro, sem refill) tem que girar para sempre —
-// com o teto cru ele travava no fim da 1ª volta (música do Antz,
-// notificações de loop e o re-push do sink morriam juntos).
+                                 // Slot 25: 1 = buffer comprovadamente streaming nesta sessão de Play
+                                 // (pré-preenchimento parcial ou Unlock com o buffer tocando). Só nesses
+                                 // o teto de escrita limita o cursor: um buffer estático em loop
+                                 // (pré-preenchido inteiro, sem refill) tem que girar para sempre —
+                                 // com o teto cru ele travava no fim da 1ª volta (música do Antz,
+                                 // notificações de loop e o re-push do sink morriam juntos).
 const DSBUF_STREAM_SEEN: usize = 25;
+const DSBUF_PUSHED_LO: usize = 26; // bytes (coord. vpos) já empurrados ao mixer, low
+const DSBUF_PUSHED_HI: usize = 27; // idem, high
+const DSBUF_LOCK_PTR: usize = 28; // bloco guest do Lock DESTE buffer (0 = nenhum)
+const DSBUF_LOCK_CAP: usize = 29; // capacidade do bloco do Lock deste buffer
 const DSBUF_ANCHORED: usize = 22; // 1 = a âncora é válida (o `Play`
-                                   // pode acontecer com `now_micros() == 0`
-                                   // — no início da execução ou em testes —
-                                   // e 0 é um instante válido, não "sem
-                                   // âncora"; sem o flag o 1º poll depois
-                                   // de um `Play` em t=0 re-ancoraria e
-                                   // perderia o tempo já tocado).
+                                  // pode acontecer com `now_micros() == 0`
+                                  // — no início da execução ou em testes —
+                                  // e 0 é um instante válido, não "sem
+                                  // âncora"; sem o flag o 1º poll depois
+                                  // de um `Play` em t=0 re-ancoraria e
+                                  // perderia o tempo já tocado).
 
 /// Teto de bytes PCM empurrados por reprodução/poll: protege host e guest
 /// de um `dwBufferBytes` lixo (ex.: buffer primário com tamanho absurdo).
@@ -4932,13 +4943,28 @@ const DS_AUDIO_MAX_PUSH_BYTES: u32 = 16 * 1024 * 1024;
 /// (1 MiB ≈ 23 s de mono 22050 Hz — cobre qualquer `Sleep` realista).
 const DS_LOOP_PUSH_MAX_BYTES: u32 = 1024 * 1024;
 
-/// Atraso do dreno do mixer em relação ao relógio virtual: o poll drena o
-/// áudio misturado até ~10 ms atrás do `now` — os pushes duplicados do
-/// mesmo instante (que chegam com microssegundos de diferença, ex.: os 2
-/// buffers do loop do Antz) caem na mesma mistura antes da emissão. O
-/// poll roda a cada 1 ms virtual, então 10 ms é folga de sobra; o custo é
-/// só 10 ms virtuais de áudio no fim da execução (nunca drenados).
-const DS_MIXER_DRAIN_LAG_US: u64 = 10_000;
+/// Pré-buffer do dreno do mixer: o poll drena o áudio misturado até
+/// ~120 ms À FRENTE do `now` virtual para o sink (ring de 2 s +
+/// AudioTrack de 250 ms no celular). Sem isto a ocupação do ring fica
+/// ~0 (o dreno antigo parava 10 ms ATRÁS do now) e qualquer stall do
+/// guest (frame de 58 ms a 17 FPS, pipeline_create, pausa) vira
+/// underrun audível. O conteúdo futuro vem do lookahead de push
+/// ([`DS_AUDIO_LOOKAHEAD_US`], 150 ms — 30 ms de margem p/ pushes
+/// duplicados do mesmo instante caírem na mesma mistura antes da
+/// emissão) e dos buffers estáticos/streaming já empurrados. Não é
+/// "buffer maior p/ adiar o onset": o produtor passa a trabalhar
+/// à frente do consumo com o drift zerado pelo resampler com estado;
+/// sem o drift zerado, pré-buffer só adiaria a chiadeira.
+const DS_MIXER_PREBUFFER_US: u64 = 120_000;
+
+/// Lookahead de push dos buffers estáticos (loop ou não): o poll
+/// empurra o conteúdo até `vpos + 150 ms` em vez de só até o cursor.
+/// É o que alimenta o pré-buffer do dreno num loop (antes o loop só
+/// empurrava fatias até o `now`, então não havia futuro p/ drenar) e
+/// limita o rabo audível de um Stop/SetCurrentPosition a ~150 ms
+/// (antes o Play empurrava o buffer inteiro e o Stop não recolhia
+/// nada: o som parado tocava até o fim por cima do próximo).
+const DS_AUDIO_LOOKAHEAD_US: u64 = 150_000;
 
 /// Teto de frames por push do dreno ao sink: depois de um salto grande do
 /// relógio virtual o dreno pode ter segundos de áudio misturado — fatiar
@@ -5273,25 +5299,30 @@ fn idirect_sound_3d_listener8(
     }
 }
 
-/// Taxa de bytes do buffer (`nAvgBytesPerSec` do formato guardado):
-/// é ela que converte tempo virtual em bytes tocados pelo cursor virtual
-/// das notificações. Sem formato, o default PCM 22050 Hz estéreo 16-bit
-/// (88200 B/s). Se o formato tem `nAvgBytesPerSec` == 0 (descritor
-/// esquisito), cai para frequência × block align; se até isso é 0, o
-/// default.
+/// Taxa de bytes do buffer: é ela que converte tempo virtual em bytes
+/// tocados pelo cursor virtual das notificações. Com `SetFrequency`
+/// válido ela escala com a frequência efetiva (`freq × block_align`) —
+/// antes o cursor ignorava o SetFrequency (o Antz toca buffers a
+/// 32050 Hz sobre formato 22050: o cursor andava 31% devagar em
+/// relação ao áudio empurrado, e o loop re-empurrava fora de fase).
+/// Sem frequência válida, `nAvgBytesPerSec` do formato; sem formato, o
+/// default PCM 22050 Hz estéreo 16-bit (88200 B/s).
 fn dsbuf_bytes_per_sec(m: &Machine, this: Address) -> u64 {
     let fmt = if m.com_data(this, DSBUF_FMT_INIT) != 0 {
         dsbuf_fmt(m, this)
     } else {
         DSBUF_DEFAULT_FMT
     };
+    let align = u16::from_le_bytes([fmt[12], fmt[13]]) as u64;
+    let freq = dsbuf_freq(m, this) as u64;
+    if (100..=100_000).contains(&freq) && align != 0 {
+        return freq.saturating_mul(align);
+    }
     let avg = u32::from_le_bytes([fmt[8], fmt[9], fmt[10], fmt[11]]) as u64;
     if avg != 0 {
         return avg;
     }
-    let rate = dsbuf_freq(m, this) as u64;
-    let align = u16::from_le_bytes([fmt[12], fmt[13]]) as u64;
-    let bytes = rate.saturating_mul(align);
+    let bytes = freq.saturating_mul(align);
     if bytes != 0 {
         bytes
     } else {
@@ -5375,7 +5406,7 @@ fn dsbuf_decode_and_push(m: &mut Machine, this: Address, raw: &[u8], start_us: u
     // nada). Aplicar aqui, antes do mixer, perderia o pan do mono.
     let pan = m.com_data(this, DSBUF_PAN) as i32;
     let rate = dsbuf_playback_rate(m, this, fmt_rate);
-    emu_audio::mixer_push(&samples, rate, channels, pan, start_us)
+    emu_audio::mixer_push(this as u64, &samples, rate, channels, pan, start_us)
 }
 
 /// Drena o mixer global até `watermark_us` (virtual) e empurra o áudio
@@ -5413,12 +5444,52 @@ fn dsbuf_drain_mixer(m: &mut Machine, watermark_us: u64) {
     }
 }
 
-/// Drena TUDO o que está no mixer (fim de execução / teste): o áudio
-/// misturado pendente vai ao sink com os contadores atualizados. O dreno
-/// do poll (`dsound_poll_notifications`) deixa ~10 ms virtuais por
-/// drenar (o lag de `DS_MIXER_DRAIN_LAG_US`); sem isto, o fim de um run
-/// perderia esses ~10 ms no WAV.
+/// Drena TUDO o que está no mixer (fim de execução / teste): antes
+/// empurra o restante dos buffers estáticos tocando (sem loop: até o
+/// fim do buffer; com loop: só até o lookahead já empurrado — loop não
+/// tem fim) e depois drena a linha do tempo inteira ao sink.
 pub fn dsbuf_flush_mixer(m: &mut Machine) {
+    // Fim de execução/teste: completa a volta corrente dos buffers
+    // estáticos tocando (o lookahead só empurrou 150 ms à frente) p/ o
+    // WAV não perder o rabo do buffer; streaming já empurrou tudo.
+    if emu_audio::has_global_sink() {
+        let buffers: Vec<Address> = m
+            .com
+            .objects
+            .iter()
+            .filter(|o| o.kind == "IDirectSoundBuffer8")
+            .map(|o| o.this)
+            .collect();
+        for this in buffers {
+            if m.com_data(this, DSBUF_PLAYING) == 0
+                || m.com_data(this, DSBUF_STREAMING) != 0
+                || m.com_data(this, DSBUF_STREAM_SEEN) != 0
+            {
+                continue;
+            }
+            let bytes = m.com_data(this, DSBUF_BYTES);
+            if bytes == 0 {
+                continue;
+            }
+            let b = bytes as u64;
+            let vpos = dsbuf_vpos(m, this);
+            let pushed = dsbuf_pushed(m, this);
+            let end = (pushed.max(vpos) / b + 1) * b;
+            let from = pushed.max(vpos);
+            if from < end {
+                let rate = dsbuf_bytes_per_sec(m, this);
+                let anchor = m.com_data(this, DSBUF_ANCHOR_LO) as u64
+                    | ((m.com_data(this, DSBUF_ANCHOR_HI) as u64) << 32);
+                let from_us = if rate > 0 {
+                    anchor.saturating_add((from - vpos).saturating_mul(1_000_000) / rate)
+                } else {
+                    anchor
+                };
+                let done = dsbuf_push_passes(m, this, from, end, bytes, from_us, rate);
+                dsbuf_set_pushed(m, this, done);
+            }
+        }
+    }
     dsbuf_drain_mixer(m, u64::MAX);
 }
 /// uma linha CSV por evento — `virtual_us,evento,this,bytes,rate,
@@ -5469,8 +5540,7 @@ fn dsbuf_trace_event(m: &Machine, this: Address, event: &str, extra: u32) {
 fn dsbuf_trace_push(virtual_us: u64, frames: u64, rate: u32, channels: u16) {
     use std::io::Write as _;
     use std::sync::{Mutex, OnceLock};
-    static TRACE: OnceLock<Mutex<Option<(std::time::Instant, std::fs::File)>>> =
-        OnceLock::new();
+    static TRACE: OnceLock<Mutex<Option<(std::time::Instant, std::fs::File)>>> = OnceLock::new();
     let cell = TRACE.get_or_init(|| {
         let opened = std::env::var("EMU_AUDIO_TRACE").ok().and_then(|p| {
             let p = p.trim().to_string();
@@ -5500,7 +5570,12 @@ fn dsbuf_snapshot_source(m: &Machine, this: Address) -> (Address, u32) {
     if snap_ptr != 0 {
         (snap_ptr, snap_len)
     } else {
-        (m.d3d8_audio_buffer, snap_len)
+        let lock_ptr = m.com_data(this, DSBUF_LOCK_PTR);
+        if lock_ptr != 0 {
+            (lock_ptr, snap_len)
+        } else {
+            (m.d3d8_audio_buffer, snap_len)
+        }
     }
 }
 
@@ -5562,25 +5637,35 @@ fn dsbuf_store_snapshot(
     }
 }
 
-/// Re-empurra ao mixer o PCM das voltas em loop do intervalo `[from, to)`
-/// (cursor virtual em bytes desde o `Play`).
-///
-/// A primeira volta já foi empurrada no `Play` (`[pos, b)`), então só o
-/// conteúdo de `vpos >= b` volta ao mixer — fatiado nos limites do loop:
-/// cada fatia sai do snapshot em `start = cur % b`. Sem isso, o `poll`
-/// (a cada ~341 µs virtuais, ~15 bytes por vez) só empurrava os poucos
-/// bytes do estouro em cada limite — o loop tocava uma vez e o sink
-/// ficava sem nada depois (música do Antz: 10,77 s e silêncio; o resto
-/// da corrida só tinha SFX esparsos). O total por chamada é capado em
-/// 1 MiB: um salto grande do relógio virtual (ex.: `Sleep`) não empurra
-/// minutos de áudio num anel de 2 s — o cursor já andou, o conteúdo
-/// perdido é o mesmo loop se repetindo.
-///
-/// `start_us` é o instante virtual de `from` (a âncora do poll): cada
-/// fatia é posicionada no mixer pelo seu instante virtual
-/// (`start_us + (cur - from) / bytes_per_sec`) — sem isto o mixer somaria
-/// as voltas umas sobre as outras no mesmo instante.
-fn dsbuf_push_loop_passes(
+/// Bytes (coord. vpos) já empurrados ao mixer nesta sessão de Play.
+fn dsbuf_pushed(m: &Machine, this: Address) -> u64 {
+    m.com_data(this, DSBUF_PUSHED_LO) as u64 | ((m.com_data(this, DSBUF_PUSHED_HI) as u64) << 32)
+}
+
+fn dsbuf_set_pushed(m: &mut Machine, this: Address, pushed: u64) {
+    m.com_set_data(this, DSBUF_PUSHED_LO, pushed as u32);
+    m.com_set_data(this, DSBUF_PUSHED_HI, (pushed >> 32) as u32);
+}
+
+/// Lookahead de push em bytes p/ a taxa efetiva do buffer.
+fn dsbuf_lookahead_bytes(m: &Machine, this: Address) -> u64 {
+    dsbuf_bytes_per_sec(m, this).saturating_mul(DS_AUDIO_LOOKAHEAD_US) / 1_000_000
+}
+
+/// Empurra ao mixer o PCM do intervalo `[from, to)` (cursor virtual em
+/// bytes, coord. vpos), fatiado nos limites do buffer: cada fatia sai
+/// do snapshot em `start = cur % b` e é posicionada no mixer pelo seu
+/// instante virtual (`start_us` = instante de `from`). É o mecanismo
+/// único de push de buffer estático: o Play empurra a janela inicial
+/// `[pos, pos+lookahead)`, o poll empurra até `vpos+lookahead` (loop
+/// gira sem fim; sem loop para no fim do buffer) e o flush empurra até
+/// o fim da volta corrente. Antes o Play empurrava o buffer inteiro e
+/// o poll só re-empurrava voltas depois da 1ª — Stop não recolhia o
+/// futuro já misturado e o dreno não tinha pré-buffer num loop.
+/// O total por chamada é capado em 1 MiB: um salto grande do relógio
+/// virtual (ex.: `Sleep`) não empurra minutos de áudio num anel de 2 s.
+/// Devolve o novo `pushed` (pode ficar < `to` se o teto mordeu).
+fn dsbuf_push_passes(
     m: &mut Machine,
     this: Address,
     from: u64,
@@ -5588,16 +5673,12 @@ fn dsbuf_push_loop_passes(
     buf_bytes: u32,
     start_us: u64,
     bytes_per_sec: u64,
-) {
+) -> u64 {
     if buf_bytes == 0 || to <= from {
-        return;
+        return from;
     }
     let b = buf_bytes as u64;
-    // Pula a primeira volta (já empurrada no Play).
-    let mut cur = from.max(b);
-    if cur >= to {
-        return;
-    }
+    let mut cur = from;
     let mut pushed: u64 = 0;
     while cur < to {
         let boundary = (cur / b + 1) * b;
@@ -5620,6 +5701,7 @@ fn dsbuf_push_loop_passes(
         pushed += len as u64;
         cur = seg_end;
     }
+    cur
 }
 
 /// Lê as entradas guardadas de um Notify (a cópia guest do array):
@@ -5652,8 +5734,7 @@ fn dsnotify_for_parent(m: &Machine, parent: Address) -> Vec<Address> {
         .objects
         .iter()
         .filter(|o| {
-            o.kind == "IDirectSoundNotify8"
-                && m.com.data(o.this, DSNOTIFY_PARENT) == parent
+            o.kind == "IDirectSoundNotify8" && m.com.data(o.this, DSNOTIFY_PARENT) == parent
         })
         .map(|o| o.this)
         .collect()
@@ -5726,7 +5807,9 @@ fn dsbuf_live_position(m: &Machine, this: Address) -> u32 {
     let b = bytes as u64;
     if m.com_data(this, DSBUF_LOOPING) != 0 {
         // Cursor de reprodução não passa do write cursor acumulado.
-        let total = dsbuf_vpos(m, this).saturating_add(adv).min(dsbuf_play_cap(m, this));
+        let total = dsbuf_vpos(m, this)
+            .saturating_add(adv)
+            .min(dsbuf_play_cap(m, this));
         (total % b) as u32
     } else {
         (pos as u64 + adv).min(b) as u32
@@ -5839,11 +5922,11 @@ pub fn dsound_poll_notifications(m: &mut Machine) {
     for this in buffers {
         dsbuf_poll_one(m, this, now);
     }
-    // Drena o mixer: o áudio misturado até ~10 ms atrás do relógio
-    // virtual vai ao sink (o lag deixa os pushes duplicados do mesmo
-    // instante caírem na mesma mistura antes da emissão — ver
-    // `DS_MIXER_DRAIN_LAG_US`).
-    dsbuf_drain_mixer(m, now.saturating_sub(DS_MIXER_DRAIN_LAG_US));
+    // Drena o mixer com pré-buffer: o áudio misturado até ~120 ms à
+    // frente do relógio virtual vai ao sink (ver
+    // `DS_MIXER_PREBUFFER_US`) — a ocupação do ring do celular deixa
+    // de ficar ~0 e stall do guest não vira underrun imediato.
+    dsbuf_drain_mixer(m, now.saturating_add(DS_MIXER_PREBUFFER_US));
 }
 
 /// Sinaliza as entradas (exceto `DSBPN_OFFSETSTOP`) de TODOS os Notify
@@ -5929,6 +6012,20 @@ fn dsbuf_poll_one(m: &mut Machine, this: Address, now: u64) {
         let b = bytes as u64;
         let end = (vpos / b + 1) * b;
         if new_vpos >= end {
+            // Empurra o que faltava até o fim (salto do relógio pode
+            // ter passado do lookahead num poll só).
+            if m.com_data(this, DSBUF_STREAMING) == 0
+                && m.com_data(this, DSBUF_STREAM_SEEN) == 0
+                && emu_audio::has_global_sink()
+            {
+                let from = dsbuf_pushed(m, this).max(vpos);
+                if from < end {
+                    let from_us =
+                        anchor.saturating_add((from - vpos).saturating_mul(1_000_000) / rate);
+                    let done = dsbuf_push_passes(m, this, from, end, bytes, from_us, rate);
+                    dsbuf_set_pushed(m, this, done);
+                }
+            }
             // Dispara os offsets cruzados até o fim, o OFFSETSTOP, e para
             // o buffer (como no DirectSound real: sem loop a reprodução
             // para no fim e o `GetStatus` perde o PLAYING).
@@ -5948,12 +6045,36 @@ fn dsbuf_poll_one(m: &mut Machine, this: Address, now: u64) {
             return;
         }
     }
-    // Loop: passagens depois da primeira volta voltam ao mixer (a primeira
-    // foi empurrada no Play; streaming já empurrou em cada Unlock). A
-    // âncora é o instante virtual de `vpos` — cada fatia é posicionada no
-    // mixer pelo seu instante virtual (ver `dsbuf_push_loop_passes`).
-    if looping && m.com_data(this, DSBUF_STREAMING) == 0 && emu_audio::has_global_sink() {
-        dsbuf_push_loop_passes(m, this, vpos, new_vpos, bytes, anchor, rate);
+    // Buffer estático (loop ou não): empurra até `new_vpos + lookahead`
+    // — alimenta o pré-buffer do dreno e mantém o futuro já misturado
+    // limitado a ~150 ms (Stop recolhe o resto por não empurrar).
+    // Streaming empurra em cada Unlock; streaming classificado
+    // (STREAM_SEEN) já empurrou o pré-preenchimento no Play.
+    if m.com_data(this, DSBUF_STREAMING) == 0
+        && m.com_data(this, DSBUF_STREAM_SEEN) == 0
+        && emu_audio::has_global_sink()
+    {
+        let b = bytes as u64;
+        let mut target = new_vpos.saturating_add(dsbuf_lookahead_bytes(m, this));
+        if !looping {
+            target = target.min((vpos / b + 1) * b);
+        }
+        let pushed = dsbuf_pushed(m, this);
+        // Salto além do lookahead (Sleep/clock jump): o trecho pulado
+        // já passou — não empurra passado, reancora a fase do fluxo.
+        let from = if pushed < new_vpos {
+            emu_audio::mixer_reset_stream(this as u64);
+            new_vpos
+        } else {
+            pushed
+        };
+        if from < target {
+            let from_us = anchor.saturating_add((from - vpos).saturating_mul(1_000_000) / rate);
+            let done = dsbuf_push_passes(m, this, from, target, bytes, from_us, rate);
+            dsbuf_set_pushed(m, this, done);
+        } else if from != pushed {
+            dsbuf_set_pushed(m, this, from);
+        }
     }
     dsnotify_fire_crossed_for_parent(m, this, vpos, new_vpos, bytes);
     // A âncora anda só pelo tempo consumido: o resto (< 1 byte) fica
@@ -6292,8 +6413,8 @@ fn query_interface(m: &mut Machine, this: Address, args: &[u32; 8]) -> EmuResult
     ];
     // IDirectSoundNotify = {B0210783-89CD-11D0-AF08-00A0C925CD16}
     const IID_DSNOTIFY: [u8; 16] = [
-        0x83, 0x07, 0x21, 0xB0, 0xCD, 0x89, 0xD0, 0x11, 0xAF, 0x08, 0x00, 0xA0, 0xC9, 0x25,
-        0xCD, 0x16,
+        0x83, 0x07, 0x21, 0xB0, 0xCD, 0x89, 0xD0, 0x11, 0xAF, 0x08, 0x00, 0xA0, 0xC9, 0x25, 0xCD,
+        0x16,
     ];
     // IID do objeto EAX DirectSound = {651B9AD0-0FC7-4AA9-9538-D89931010741}
     const IID_EAX: [u8; 16] = [
@@ -6541,16 +6662,16 @@ fn idirect_sound8(
             }
             let mut caps = [0u32; 24];
             caps[0] = 96; // dwSize
-            // Emulado (sem hardware): estéreo 16-bit, taxa contínua,
-            // driver emulado, secundários estéreo 16-bit.
+                          // Emulado (sem hardware): estéreo 16-bit, taxa contínua,
+                          // driver emulado, secundários estéreo 16-bit.
             caps[1] = 0x0000_0A3A; // dwFlags
             caps[2] = 8000; // dwMinSecondarySampleRate
             caps[3] = 48000; // dwMaxSecondarySampleRate
             caps[4] = 1; // dwPrimaryBuffers
-            // dwMaxHwMixing*/dwFreeHwMixing*/dwMaxHw3D*/dwFreeHw3D* = 0
-            // (sem mistura 3D/hardware); dwTotalHwMemBytes/dwFreeHwMemBytes/
-            // dwMaxContigFreeHwMemBytes/dwUnlockTransferRateHwBuffers/
-            // dwPlayCpu/dwReserved1/dwReserved2 = 0.
+                         // dwMaxHwMixing*/dwFreeHwMixing*/dwMaxHw3D*/dwFreeHw3D* = 0
+                         // (sem mistura 3D/hardware); dwTotalHwMemBytes/dwFreeHwMemBytes/
+                         // dwMaxContigFreeHwMemBytes/dwUnlockTransferRateHwBuffers/
+                         // dwPlayCpu/dwReserved1/dwReserved2 = 0.
             let mut buf = [0u8; 96];
             for (i, v) in caps.iter().enumerate() {
                 buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
@@ -6579,6 +6700,13 @@ fn idirect_sound8(
             data[DSBUF_WCAP_LO] = 0;
             data[DSBUF_WCAP_HI] = 0;
             data[DSBUF_STREAM_SEEN] = 0;
+            data[DSBUF_PUSHED_LO] = 0;
+            data[DSBUF_PUSHED_HI] = 0;
+            data[DSBUF_LOCK_PTR] = 0;
+            data[DSBUF_LOCK_CAP] = 0;
+            data[DSBUF_PLAYING] = 0;
+            data[DSBUF_LOOPING] = 0;
+            data[DSBUF_LOCKED] = 0;
             let buf =
                 m.create_com_object("IDirectSoundBuffer8", crate::IDIRECTSOUNDBUFFER8, data)?;
             let (base, len) = dsbuf_snapshot_source(m, orig);
@@ -6813,22 +6941,30 @@ fn idirect_sound_buffer8(
             let p2 = args[4];
             let s2 = args[5];
             let want = args[1];
-            // Buffer de áudio **reutilizável**: antes cada `Lock` alocava 4 KiB
-            // novos no heap do guest; com áudio ativo isso esgotava o heap
-            // (`sem memória para objeto COM`). Mantemos um buffer único, grande
-            // o bastante para o bloco pedido, e o devolvemos sempre.
+            // Bloco de Lock **por buffer**, reutilizado entre Locks do
+            // mesmo buffer: o bloco único compartilhado fazia dois
+            // buffers travados ao mesmo tempo (threads de decode)
+            // escreverem um por cima do outro, e um Lock maior
+            // realocava o bloco invalidando o ponteiro do Lock
+            // anterior (Unlock reprovava e o PCM sumia). O bloco vive
+            // no slot do buffer; o heap guest tem free-list, então o
+            // custo é um bloco por buffer que já travou.
             let need = want.max(0x40);
-            if m.d3d8_audio_capacity < need {
+            if m.com_data(this, DSBUF_LOCK_CAP) < need {
                 let block = m.guest_alloc(need, 16);
                 if block == 0 {
                     return Err(EmuError::Internal(
                         "sem memória para o buffer de áudio".into(),
                     ));
                 }
-                m.d3d8_audio_buffer = block;
-                m.d3d8_audio_capacity = need;
+                let old = m.com_data(this, DSBUF_LOCK_PTR);
+                if old != 0 {
+                    m.guest_free(old);
+                }
+                m.com_set_data(this, DSBUF_LOCK_PTR, block);
+                m.com_set_data(this, DSBUF_LOCK_CAP, need);
             }
-            let block = m.d3d8_audio_buffer;
+            let block = m.com_data(this, DSBUF_LOCK_PTR);
             if p1 != 0 {
                 m.memory_write_u32(p1, block)?;
             }
@@ -6904,9 +7040,30 @@ fn idirect_sound_buffer8(
                 }
                 let pos = m.com_data(this, DSBUF_POSITION);
                 let bytes = m.com_data(this, DSBUF_BYTES);
+                emu_audio::mixer_reset_stream(this as u64);
+                emu_audio::audio_event("play");
                 if bytes > pos {
-                    // O trecho toca a partir deste instante virtual.
-                    dsbuf_push_range(m, this, pos, bytes - pos, now);
+                    if m.com_data(this, DSBUF_STREAM_SEEN) != 0 {
+                        // Streaming: o pré-preenchimento inteiro vai ao
+                        // mixer (os refills de Unlock continuam o fluxo).
+                        dsbuf_push_range(m, this, pos, bytes - pos, now);
+                        dsbuf_set_pushed(m, this, bytes as u64);
+                    } else {
+                        // Estático: só a janela de lookahead; o poll
+                        // empurra o resto conforme o cursor anda (Stop
+                        // não deixa o buffer inteiro tocando por cima
+                        // do próximo som).
+                        let rate = dsbuf_bytes_per_sec(m, this);
+                        let mut target =
+                            (pos as u64).saturating_add(dsbuf_lookahead_bytes(m, this));
+                        if flags & 0x1 == 0 {
+                            target = target.min(bytes as u64);
+                        }
+                        let done = dsbuf_push_passes(m, this, pos as u64, target, bytes, now, rate);
+                        dsbuf_set_pushed(m, this, done);
+                    }
+                } else {
+                    dsbuf_set_pushed(m, this, pos as u64);
                 }
             }
             dsbuf_trace_event(m, this, "play", flags);
@@ -6927,6 +7084,10 @@ fn idirect_sound_buffer8(
             if m.com_data(this, DSBUF_PLAYING) != 0 {
                 let now = m.now_micros();
                 dsbuf_reanchor(m, this, now);
+                // O próximo poll empurra a partir da nova posição; o
+                // lookahead antigo já misturado (≤150 ms) ainda toca.
+                dsbuf_set_pushed(m, this, pos as u64);
+                emu_audio::mixer_reset_stream(this as u64);
             }
             Ok((0, 1))
         }
@@ -6977,6 +7138,8 @@ fn idirect_sound_buffer8(
                 return Ok((DSERR_INVALIDPARAM, 1));
             }
             m.com_set_data(this, DSBUF_FREQ, f);
+            emu_audio::audio_event("setfreq");
+            dsbuf_trace_event(m, this, "setfreq", f);
             Ok((0, 1))
         }
         // Stop: limpa o estado de reprodução. O cursor visível congela
@@ -6994,6 +7157,11 @@ fn idirect_sound_buffer8(
             }
             m.com_set_data(this, DSBUF_PLAYING, 0);
             m.com_set_data(this, DSBUF_LOOPING, 0);
+            // O futuro além do lookahead nunca foi empurrado: o Stop
+            // recolhe de verdade (rabo ≤150 ms já no sink).
+            dsbuf_set_pushed(m, this, 0);
+            emu_audio::mixer_reset_stream(this as u64);
+            emu_audio::audio_event("stop");
             // wcap zera (próximo Play reclassifica pelo novo
             // pré-preenchimento), mas STREAM_SEEN fica: sem novo
             // pré-preenchimento, o replay mantém a natureza anterior.
@@ -7010,9 +7178,18 @@ fn idirect_sound_buffer8(
             let b1 = args[1];
             let p2 = args[2];
             let b2 = args[3];
-            let block = m.d3d8_audio_buffer;
-            let cap = m.d3d8_audio_capacity;
-            if (p1 != 0 && p1 != block) || b1 > cap || (p2 != 0 && p2 != block) || b2 > cap {
+            let block = m.com_data(this, DSBUF_LOCK_PTR);
+            let cap = m.com_data(this, DSBUF_LOCK_CAP);
+            // Aceita o bloco deste buffer; o compartilhado legado
+            // (m.d3d8_audio_buffer) continua aceito p/ compatibilidade
+            // com código/testes que o referenciam direto.
+            let legacy = m.d3d8_audio_buffer;
+            let ptr_ok = |p: u32| p == 0 || p == block || (legacy != 0 && p == legacy);
+            if !ptr_ok(p1)
+                || b1 > cap.max(m.d3d8_audio_capacity)
+                || !ptr_ok(p2)
+                || b2 > cap.max(m.d3d8_audio_capacity)
+            {
                 return Ok((DSERR_INVALIDPARAM, 4));
             }
             // Áudio: com o buffer parado, o PCM vai para o snapshot do
@@ -7107,7 +7284,20 @@ fn d3d_is_display_format(fmt: u32) -> bool {
 fn d3d_is_texture_format(fmt: u32) -> bool {
     matches!(
         fmt,
-        21 | 22 | 23 | 24 | 25 | 26 | 28 | 41 | 50 | 51 | 60 | 75 | 80 | 827611204 | 861165636
+        21 | 22
+            | 23
+            | 24
+            | 25
+            | 26
+            | 28
+            | 41
+            | 50
+            | 51
+            | 60
+            | 75
+            | 80
+            | 827611204
+            | 861165636
             | 894720068
     )
 }
@@ -7164,8 +7354,8 @@ fn idirect3d8(
                 m.memory_write_u32(out + 1044, 1)?;
                 // DeviceIdentifier: GUID fixo do dispositivo.
                 let guid: [u8; 16] = [
-                    0x78, 0x56, 0x34, 0x12, 0x34, 0x12, 0x78, 0x56, 0x12, 0x34, 0x56, 0x78,
-                    0x9a, 0xbc, 0xde, 0xf0,
+                    0x78, 0x56, 0x34, 0x12, 0x34, 0x12, 0x78, 0x56, 0x12, 0x34, 0x56, 0x78, 0x9a,
+                    0xbc, 0xde, 0xf0,
                 ];
                 let _ = m.memory_write_buf(out + 1048, &guid);
                 // WHQLLevel: 1 quando o driver é certificado; o flag
@@ -7227,9 +7417,7 @@ fn idirect3d8(
                 Ok((D3DERR_INVALIDCALL, 5))
             } else if dev_type != 1 {
                 Ok((D3DERR_NOTAVAILABLE, 5))
-            } else if !d3d_is_display_format(adapter_fmt)
-                || !d3d_is_display_format(back_fmt)
-            {
+            } else if !d3d_is_display_format(adapter_fmt) || !d3d_is_display_format(back_fmt) {
                 Ok((D3DERR_NOTAVAILABLE, 5))
             } else {
                 Ok((0, 5))
@@ -7434,17 +7622,15 @@ fn do_present(m: &mut Machine) {
     // (ret no topo da pilha) + contorno do frame handler. Ajuda a achar por
     // que o jogo para de apresentar (tela de loading do Madagascar).
     if std::env::var("EMU_PRESENT_RET").is_ok() {
-        let ret = m
-            .memory_read_u32(m.regs.esp)
-            .unwrap_or(0);
-        let hit = m
-            .present_ret_hist
-            .entry(ret)
-            .or_insert(0);
+        let ret = m.memory_read_u32(m.regs.esp).unwrap_or(0);
+        let hit = m.present_ret_hist.entry(ret).or_insert(0);
         *hit += 1;
         let n = *hit;
         if n <= 4 || n % 500 == 0 {
-            eprintln!("[present] #{n} ret={ret:#010x} insn={} frames={}", m.instructions, m.frames);
+            eprintln!(
+                "[present] #{n} ret={ret:#010x} insn={} frames={}",
+                m.instructions, m.frames
+            );
         }
     }
     if let Some(gpu) = m.gpu.as_mut() {
@@ -7569,12 +7755,20 @@ fn d3d_process_vertices(
     let src_base = m.com_data(ss.vb, 0);
     let src_len = m.com_data(ss.vb, 1);
     let src_vb_fvf = m.com_data(ss.vb, 2);
-    let src_fvf = if src_vb_fvf != 0 { src_vb_fvf } else { m.current_fvf };
+    let src_fvf = if src_vb_fvf != 0 {
+        src_vb_fvf
+    } else {
+        m.current_fvf
+    };
     let src_pos = fvf_position_size(src_fvf);
     if src_pos == 0 || src_base == 0 {
         return D3DERR_INVALIDCALL;
     }
-    let src_stride = if ss.stride != 0 { ss.stride } else { fvf_vertex_size(src_fvf) };
+    let src_stride = if ss.stride != 0 {
+        ss.stride
+    } else {
+        fvf_vertex_size(src_fvf)
+    };
     if src_stride < src_pos {
         return D3DERR_INVALIDCALL;
     }
@@ -7779,7 +7973,11 @@ pub(crate) fn d3d_device_create_texture(
             // e uma cópia volta para o buffer da textura.
             let surf_bpp = bpp.max(1);
             let surf_size = width.saturating_mul(height).saturating_mul(surf_bpp);
-            let surf_bits = if surf_size > 0 { m.guest_alloc(surf_size, 16) } else { 0 };
+            let surf_bits = if surf_size > 0 {
+                m.guest_alloc(surf_size, 16)
+            } else {
+                0
+            };
             // Layout de `data` da superfície de textura:
             // `[0]`=w, `[1]`=h, `[2]`=textura pai, `[3]`=nível,
             // `[4]`=formato D3D, `[5]`=buffer de pixels,
@@ -8013,8 +8211,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 m.memory_read_buf(ramp, &mut bytes)?;
                 with_dev_state(m, this, |st| {
                     for i in 0..768 {
-                        st.gamma[i] =
-                            u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
+                        st.gamma[i] = u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
                     }
                     st.gamma_set = true;
                 });
@@ -8454,10 +8651,13 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                         let (sw, sh) = (m.com_data(src, 0), m.com_data(src, 1));
                         let src_pitch = {
                             let p = m.com_data(src, 7);
-                            if p != 0 { p } else { sw.saturating_mul(bpp) }
+                            if p != 0 {
+                                p
+                            } else {
+                                sw.saturating_mul(bpp)
+                            }
                         };
-                        let mut pairs: Vec<(u32, u32, u32, u32, u32, u32)> =
-                            Vec::new();
+                        let mut pairs: Vec<(u32, u32, u32, u32, u32, u32)> = Vec::new();
                         if src_rects == 0 || count == 0 {
                             pairs.push((0, 0, sw, sh, 0, 0));
                         } else {
@@ -8494,14 +8694,12 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                             // Lê o retângulo de origem (BGRA8, 4 B/px) e
                             // emite o blit para o RT corrente.
                             let row_bytes = (w as usize).saturating_mul(4);
-                            let mut data =
-                                vec![0u8; row_bytes.saturating_mul(h as usize)];
+                            let mut data = vec![0u8; row_bytes.saturating_mul(h as usize)];
                             let mut ok = true;
                             for y in 0..h as usize {
                                 let s = sbits
                                     .wrapping_add(
-                                        ((t as usize + y) as u32)
-                                            .saturating_mul(src_pitch),
+                                        ((t as usize + y) as u32).saturating_mul(src_pitch),
                                     )
                                     .wrapping_add(l.saturating_mul(4));
                                 if m.mem
@@ -8539,11 +8737,19 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             let (dw, dh) = (m.com_data(dst, 0), m.com_data(dst, 1));
             let src_pitch = {
                 let p = m.com_data(src, 7);
-                if p != 0 { p } else { sw.saturating_mul(bpp) }
+                if p != 0 {
+                    p
+                } else {
+                    sw.saturating_mul(bpp)
+                }
             };
             let dst_pitch = {
                 let p = m.com_data(dst, 7);
-                if p != 0 { p } else { dw.saturating_mul(bpp) }
+                if p != 0 {
+                    p
+                } else {
+                    dw.saturating_mul(bpp)
+                }
             };
             // Lista de rects: sem rects de origem -> a superfície inteira;
             // sem rects de destino -> (0,0) com o tamanho da origem.
@@ -8552,8 +8758,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 pairs.push((0, 0, sw, sh, 0, 0));
             } else {
                 for i in 0..count {
-                    let Some((l, t, r, b)) =
-                        read_guest_rect(m, src_rects.wrapping_add(i * 16))
+                    let Some((l, t, r, b)) = read_guest_rect(m, src_rects.wrapping_add(i * 16))
                     else {
                         return Ok((D3DERR_INVALIDCALL, 5));
                     };
@@ -9007,11 +9212,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     with_dev_state(m, this, |st| {
                         let mut light = [0u32; 26];
                         light.copy_from_slice(&vals);
-                        let enabled = st
-                            .lights
-                            .get(&idx)
-                            .map(|(_, e)| *e)
-                            .unwrap_or(false);
+                        let enabled = st.lights.get(&idx).map(|(_, e)| *e).unwrap_or(false);
                         st.lights.insert(idx, (light, enabled));
                         if let Some(rec) = st.recording.as_mut() {
                             rec.lights.insert(idx, (light, enabled));
@@ -9381,7 +9582,9 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                     });
                     // Propaga ao backend: texturas P8 já enviadas são
                     // reconvertidas com a paleta nova.
-                    if let (Some(gpu), Ok(pal)) = (m.gpu.as_mut(), <[u32; 256]>::try_from(vals.as_slice())) {
+                    if let (Some(gpu), Ok(pal)) =
+                        (m.gpu.as_mut(), <[u32; 256]>::try_from(vals.as_slice()))
+                    {
                         gpu.set_palette(pal);
                     }
                 }
@@ -9603,11 +9806,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 let vals: Vec<u32> = with_dev_state(m, this, |st| {
                     let mut v = Vec::with_capacity((count as usize) * 4);
                     for i in 0..count {
-                        let c = st
-                            .vs_constants
-                            .get(&(reg + i))
-                            .copied()
-                            .unwrap_or([0.0; 4]);
+                        let c = st.vs_constants.get(&(reg + i)).copied().unwrap_or([0.0; 4]);
                         for f in c {
                             v.push(f.to_bits());
                         }
@@ -9796,11 +9995,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
                 let vals: Vec<u32> = with_dev_state(m, this, |st| {
                     let mut v = Vec::with_capacity((count as usize) * 4);
                     for i in 0..count {
-                        let c = st
-                            .ps_constants
-                            .get(&(reg + i))
-                            .copied()
-                            .unwrap_or([0.0; 4]);
+                        let c = st.ps_constants.get(&(reg + i)).copied().unwrap_or([0.0; 4]);
                         for f in c {
                             v.push(f.to_bits());
                         }
@@ -9909,8 +10104,7 @@ fn has_default_pool_resource(m: &Machine, device: Address) -> bool {
         let is_tex = o.kind == "IDirect3DTexture8"
             || o.kind == "IDirect3DVolumeTexture8"
             || o.kind == "IDirect3DCubeTexture8";
-        let is_buf =
-            o.kind == "IDirect3DVertexBuffer8" || o.kind == "IDirect3DIndexBuffer8";
+        let is_buf = o.kind == "IDirect3DVertexBuffer8" || o.kind == "IDirect3DIndexBuffer8";
         if is_tex {
             o.data.get(8).copied().unwrap_or(0) == device
                 && o.data.get(13).copied().unwrap_or(1) == 0
@@ -9956,9 +10150,7 @@ fn new_device_surface(
     with_bits: bool,
 ) -> EmuResult<Address> {
     let bits = if with_bits {
-        let size = w
-            .saturating_mul(h)
-            .saturating_mul(d3d_fmt_bpp(fmt).max(1));
+        let size = w.saturating_mul(h).saturating_mul(d3d_fmt_bpp(fmt).max(1));
         if size > 0 {
             m.guest_alloc(size, 16)
         } else {
@@ -10945,7 +11137,8 @@ fn tri_patch_weights(degree: u32, u: f32, v: f32) -> Vec<f32> {
     for j in 0..=d {
         for i in 0..=(d - j) {
             let k = d - i - j;
-            let c = fact_f32(degree) / (fact_f32(i as u32) * fact_f32(j as u32) * fact_f32(k as u32));
+            let c =
+                fact_f32(degree) / (fact_f32(i as u32) * fact_f32(j as u32) * fact_f32(k as u32));
             let idx = j * (d + 1) - j * j.saturating_sub(1) / 2 + i;
             out[idx] = c * u.powi(i as i32) * v.powi(j as i32) * w.powi(k as i32);
         }
@@ -11045,7 +11238,11 @@ fn fvf_component_offsets(fvf: u32) -> (usize, Option<usize>, Option<usize>, Opti
     if fvf & 0x080 != 0 {
         off += 4; // SPECULAR
     }
-    let uv = if (fvf >> 8) & 0xF >= 1 { Some(off) } else { None };
+    let uv = if (fvf >> 8) & 0xF >= 1 {
+        Some(off)
+    } else {
+        None
+    };
     (pos, normal, diffuse, uv)
 }
 
@@ -11061,9 +11258,7 @@ fn read_patch_control_vertex(
     let addr = bits.wrapping_add(index.wrapping_mul(stride));
     let mut buf = vec![0u8; stride as usize];
     m.mem.read(addr, &mut buf).ok()?;
-    let f = |o: usize| -> f32 {
-        f32::from_le_bytes(buf[o..o + 4].try_into().unwrap_or([0; 4]))
-    };
+    let f = |o: usize| -> f32 { f32::from_le_bytes(buf[o..o + 4].try_into().unwrap_or([0; 4])) };
     let mut v = PatchVertex {
         pos: [f(0), f(4), f(8)],
         ..Default::default()
@@ -11302,8 +11497,7 @@ fn draw_tri_patch(
     let _ = basis; // BSPLINE/INTERPOLATE triangular = Bézier (ver acima)
     let mut ctrl = Vec::with_capacity(nverts);
     for i in 0..nverts {
-        let Some(v) =
-            read_patch_control_vertex(m, bits, (start + i) as u32, ss.stride, offs)
+        let Some(v) = read_patch_control_vertex(m, bits, (start + i) as u32, ss.stride, offs)
         else {
             return Ok((D3DERR_INVALIDCALL, 3));
         };
@@ -11517,7 +11711,10 @@ mod patch_tests {
         // NORMAL@12 + DIFFUSE@24 + UV@28; 0x102: XYZ(12) + UV@12.
         // 0x112: XYZ(12) + NORMAL@12 + UV@24 (sem difusa).
         assert_eq!(fvf_component_offsets(0x144), (16, None, Some(16), Some(20)));
-        assert_eq!(fvf_component_offsets(0x152), (12, Some(12), Some(24), Some(28)));
+        assert_eq!(
+            fvf_component_offsets(0x152),
+            (12, Some(12), Some(24), Some(28))
+        );
         assert_eq!(fvf_component_offsets(0x102), (12, None, None, Some(12)));
         assert_eq!(fvf_component_offsets(0x112), (12, Some(12), None, Some(24)));
     }
@@ -11823,10 +12020,7 @@ fn texture8(
                 // D3DVOLUME_DESC: Format@0, Type@4=4, Usage@8, Pool@12,
                 // Size@16 (= W*H*D*bpp), Width@20, Height@24, Depth@28.
                 let md = mip_depth(m.com_data(this, TEX_DEPTH), level);
-                let size = mw
-                    .saturating_mul(mh)
-                    .saturating_mul(md)
-                    .saturating_mul(bpp);
+                let size = mw.saturating_mul(mh).saturating_mul(md).saturating_mul(bpp);
                 m.memory_write_u32(out + 4, D3DRTYPE_VOLUMETEXTURE)?;
                 m.memory_write_u32(out + 8, usage)?;
                 m.memory_write_u32(out + 12, pool)?;
@@ -12570,9 +12764,18 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
         let x = norm3(cross3(up, z));
         let y = cross3(z, x);
         let m = [
-            x[0], y[0], z[0], 0.0, //
-            x[1], y[1], z[1], 0.0, //
-            x[2], y[2], z[2], 0.0, //
+            x[0],
+            y[0],
+            z[0],
+            0.0, //
+            x[1],
+            y[1],
+            z[1],
+            0.0, //
+            x[2],
+            y[2],
+            z[2],
+            0.0, //
             -dot3(x, eye),
             -dot3(y, eye),
             -dot3(z, eye),
@@ -12591,10 +12794,22 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
         let h = 1.0 / (fovy * 0.5).tan();
         let w = h / aspect;
         let m = [
-            w, 0.0, 0.0, 0.0, //
-            0.0, h, 0.0, 0.0, //
-            0.0, 0.0, zf / (zf - zn), 1.0, //
-            0.0, 0.0, -zn * zf / (zf - zn), 0.0,
+            w,
+            0.0,
+            0.0,
+            0.0, //
+            0.0,
+            h,
+            0.0,
+            0.0, //
+            0.0,
+            0.0,
+            zf / (zf - zn),
+            1.0, //
+            0.0,
+            0.0,
+            -zn * zf / (zf - zn),
+            0.0,
         ];
         d3dx_write_matrix(ctx, out, &m)?;
         Ok(out)
@@ -12609,9 +12824,18 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
         let zn = f32::from_bits(ctx.arg32(5)?);
         let zf = f32::from_bits(ctx.arg32(6)?);
         let m = [
-            2.0 / (r - l), 0.0, 0.0, 0.0, //
-            0.0, 2.0 / (t - b), 0.0, 0.0, //
-            0.0, 0.0, 1.0 / (zf - zn), 0.0, //
+            2.0 / (r - l),
+            0.0,
+            0.0,
+            0.0, //
+            0.0,
+            2.0 / (t - b),
+            0.0,
+            0.0, //
+            0.0,
+            0.0,
+            1.0 / (zf - zn),
+            0.0, //
             -(l + r) / (r - l),
             -(t + b) / (t - b),
             -zn / (zf - zn),
@@ -12828,12 +13052,7 @@ pub fn d3dx8_module() -> emu_api::hle::HleModule {
             ctx.com_data(surface, 4),
             ctx.com_data(surface, 5),
         );
-        if sx + sw > image.width
-            || sy + sh > image.height
-            || sw > dw
-            || sh > dh
-            || dbits == 0
-        {
+        if sx + sw > image.width || sy + sh > image.height || sw > dw || sh > dh || dbits == 0 {
             return Ok(D3DXERR_INVALIDDATA);
         }
         let bpp = d3d_fmt_bpp(dfmt);
@@ -13330,10 +13549,7 @@ fn di_device_addrs(m: &Machine) -> Vec<Address> {
         .collect()
 }
 
-fn write_map_u32_u32(
-    w: &mut dyn SnapshotWriter,
-    map: &HashMap<u32, u32>,
-) -> EmuResult<()> {
+fn write_map_u32_u32(w: &mut dyn SnapshotWriter, map: &HashMap<u32, u32>) -> EmuResult<()> {
     let mut v: Vec<(&u32, &u32)> = map.iter().collect();
     v.sort();
     write_count(w, v.len())?;
@@ -13629,10 +13845,7 @@ fn read_dev_state(r: &mut dyn SnapshotReader, version: u32) -> EmuResult<DevStat
 
 /// Grava `DEV_STATE` (devices desta máquina) + estado DirectInput
 /// global dos dispositivos desta máquina.
-pub(crate) fn snapshot_globals_save(
-    m: &Machine,
-    w: &mut dyn SnapshotWriter,
-) -> EmuResult<()> {
+pub(crate) fn snapshot_globals_save(m: &Machine, w: &mut dyn SnapshotWriter) -> EmuResult<()> {
     let keys = device_keys(m);
     w.write_u64(NEXT_DEV_ID.load(std::sync::atomic::Ordering::Relaxed) as u64)?;
     w.write_u64(TEX_MEM_USED.load(std::sync::atomic::Ordering::Relaxed))?;
@@ -13861,12 +14074,7 @@ pub(crate) fn snapshot_globals_decode(
         let no = read_count(r, 65536, "objetos de remap DI")?;
         let mut objects = Vec::with_capacity(no);
         for _ in 0..no {
-            objects.push((
-                r.read_u32()?,
-                r.read_u32()?,
-                read_bool(r)?,
-                read_bool(r)?,
-            ));
+            objects.push((r.read_u32()?, r.read_u32()?, read_bool(r)?, read_bool(r)?));
         }
         remap.push((this, objects));
     }
@@ -13987,8 +14195,7 @@ pub(crate) fn restore_gpu_resources(m: &mut Machine) {
     if m.gpu.is_none() {
         for obj in &mut m.com.objects {
             match obj.kind {
-                "IDirect3DTexture8" | "IDirect3DCubeTexture8"
-                | "IDirect3DVolumeTexture8" => {
+                "IDirect3DTexture8" | "IDirect3DCubeTexture8" | "IDirect3DVolumeTexture8" => {
                     if obj.data.len() > 5 {
                         obj.data[4] = 0;
                         obj.data[5] = 0;
@@ -14021,8 +14228,7 @@ pub(crate) fn restore_gpu_resources(m: &mut Machine) {
             continue;
         };
         match obj.kind {
-            "IDirect3DTexture8" | "IDirect3DCubeTexture8"
-            | "IDirect3DVolumeTexture8" => {
+            "IDirect3DTexture8" | "IDirect3DCubeTexture8" | "IDirect3DVolumeTexture8" => {
                 if obj.data.len() < 15 {
                     continue;
                 }
@@ -14065,13 +14271,10 @@ pub(crate) fn restore_gpu_resources(m: &mut Machine) {
                             for level in 0..levels.max(1) {
                                 if obj.kind == "IDirect3DCubeTexture8" {
                                     let bpp = d3d_fmt_bpp(fmt).max(1);
-                                    let chain =
-                                        mip_chain_bytes(w, h, bpp, levels);
+                                    let chain = mip_chain_bytes(w, h, bpp, levels);
                                     let src = obj.data[6]
                                         .wrapping_add(chain.wrapping_mul(face))
-                                        .wrapping_add(mip_offset_bytes(
-                                            w, h, bpp, level,
-                                        ));
+                                        .wrapping_add(mip_offset_bytes(w, h, bpp, level));
                                     let (mw, _) = mip_dims(w, h, level);
                                     submit_texture_upload_from(
                                         m,
@@ -14082,15 +14285,10 @@ pub(crate) fn restore_gpu_resources(m: &mut Machine) {
                                         None,
                                         face,
                                     );
-                                } else if obj.kind
-                                    == "IDirect3DVolumeTexture8"
-                                {
+                                } else if obj.kind == "IDirect3DVolumeTexture8" {
                                     let bpp = d3d_fmt_bpp(fmt).max(1);
-                                    let base = obj.data[6].wrapping_add(
-                                        mip_offset_bytes_3d(
-                                            w, h, depth, bpp, level,
-                                        ),
-                                    );
+                                    let base = obj.data[6]
+                                        .wrapping_add(mip_offset_bytes_3d(w, h, depth, bpp, level));
                                     let (mw, mh) = mip_dims(w, h, level);
                                     let md = mip_depth(depth, level);
                                     submit_texture_upload_box(
@@ -14141,8 +14339,7 @@ pub(crate) fn restore_gpu_resources(m: &mut Machine) {
                             if let Ok(bytes) = m.mem.slice(addr, len as usize) {
                                 let bytes = bytes.to_vec();
                                 if let Some(gpu) = m.gpu.as_mut() {
-                                    let _ =
-                                        gpu.update_buffer_ref(res, 0, &bytes);
+                                    let _ = gpu.update_buffer_ref(res, 0, &bytes);
                                 }
                             }
                         }

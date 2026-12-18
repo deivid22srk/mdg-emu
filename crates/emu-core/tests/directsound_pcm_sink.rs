@@ -198,7 +198,8 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
         dsbuf(&mut m, 19, loop_buf, [p1, 44100, 0, 0, 0, 0, 0, 0]),
         (0, 4)
     );
-    // Play com DSBPLAY_LOOPING: o buffer inteiro (11025 frames) vai ao sink.
+    // Play com DSBPLAY_LOOPING: empurra a janela de lookahead (150 ms);
+    // o flush de fim de execução completa a volta corrente (11025).
     assert_eq!(
         dsbuf(&mut m, 12, loop_buf, [0, 0, 1, 0, 0, 0, 0, 0]),
         (0, 3)
@@ -208,21 +209,152 @@ fn dsound_pcm_chega_ao_sink_e_posicao_avanca() {
     // 5 pushes: os 3 Plays (1 cada) + o Play do loop em 2 chunks (o
     // dreno fatia em 8192 frames; 11025 frames = 8192 + 2833).
     assert_eq!(m.audio_pushes, 5);
-    // 30 polls de 10 ms = 300 ms: a 1ª volta (250 ms) já foi no Play; os
-    // 50 ms da 2ª volta (2205 frames) voltam ao sink em fatias de 441.
-    // (Com o re-push antigo — só o estouro em cada limite — viriam só
-    // 441 frames, e o resto da 2ª volta nunca chegaria ao sink.)
+    // 30 polls de 10 ms = 300 ms: o poll empurra até vpos+150 ms de
+    // lookahead e o dreno emite com pré-buffer de 120 ms — a 2ª volta
+    // inteira (11025 frames) acaba empurrada (lookahead + flush de
+    // fim de execução completa a volta corrente). Antes (dreno 10 ms
+    // atrás, sem lookahead) só 2205 frames da 2ª volta chegavam.
     for _ in 0..30 {
         advance_and_poll(&mut m, 10_000);
     }
     assert_eq!(get_position(&mut m, loop_buf), (8820, 12348));
-    // O dreno do poll deixa ~10 ms (441 frames, 1 push) por drenar — o
-    // flush completa a 2a volta antes de conferir.
     emu_core::d3d8::dsbuf_flush_mixer(&mut m);
-    assert_eq!(m.audio_frames_pushed, 3072 + 11025 + 2205);
-    assert_eq!(m.audio_pushes, 5 + 5);
+    assert_eq!(m.audio_frames_pushed, 3072 + 11025 + 11025);
+    assert_eq!(m.audio_pushes, 23); // 5 + drenos do pré-buffer/flush
 
-    // O sink recebeu os 3 Plays (1024 frames cada) + o loop.
+    // O sink recebeu os 3 Plays (1024 frames cada) + 2 voltas do loop.
     let sink = emu_audio::take_global_sink().expect("sink do teste");
-    assert_eq!(sink.frames_pushed(), 3072 + 11025 + 2205);
+    assert_eq!(sink.frames_pushed(), 3072 + 11025 + 11025);
+
+    // --- SetFrequency manda no cursor (H4): metade da taxa, metade
+    // dos bytes em 100 ms (8820, não 17640 do formato). ---
+    emu_audio::set_global_sink(Box::new(emu_audio::NullSink::new()));
+    // Para o loop da seção anterior p/ não poluir as contagens abaixo.
+    assert_eq!(
+        dsbuf(&mut m, 18, loop_buf, [0, 0, 0, 0, 0, 0, 0, 0]),
+        (0, 0)
+    );
+    let freq_buf = create_buffer(&mut m, ds);
+    assert_eq!(
+        dsbuf(&mut m, 17, freq_buf, [22050, 0, 0, 0, 0, 0, 0, 0]),
+        (0, 1)
+    );
+    assert_eq!(
+        dsbuf(&mut m, 12, freq_buf, [0, 0, 1, 0, 0, 0, 0, 0]),
+        (0, 3)
+    );
+    advance_and_poll(&mut m, 100_000);
+    let (pos, _) = get_position(&mut m, freq_buf);
+    assert_eq!(
+        pos, 8820,
+        "cursor devia andar na frequência do SetFrequency"
+    );
+    assert_eq!(
+        dsbuf(&mut m, 18, freq_buf, [0, 0, 0, 0, 0, 0, 0, 0]),
+        (0, 0)
+    );
+
+    // --- Stop recolhe o futuro (H2): depois do Stop, no máximo o
+    // lookahead já empurrado (150 ms = 6615 frames) ainda drena —
+    // não o buffer inteiro tocando por cima do próximo som. ---
+    let stop_buf = create_buffer(&mut m, ds);
+    let (ret, _) = dsbuf(
+        &mut m,
+        11,
+        stop_buf,
+        [
+            0,
+            44100,
+            OUT_ADDR,
+            OUT2_ADDR,
+            OUT_ADDR + 8,
+            OUT2_ADDR + 8,
+            0,
+            0,
+        ],
+    );
+    assert_eq!(ret, 0);
+    let p1 = read_u32(&m, OUT_ADDR);
+    m.memory_write_buf(p1, &vec![7u8; 44100]).unwrap();
+    assert_eq!(
+        dsbuf(&mut m, 19, stop_buf, [p1, 44100, 0, 0, 0, 0, 0, 0]),
+        (0, 4)
+    );
+    assert_eq!(
+        dsbuf(&mut m, 12, stop_buf, [0, 0, 1, 0, 0, 0, 0, 0]),
+        (0, 3)
+    );
+    for _ in 0..10 {
+        advance_and_poll(&mut m, 10_000);
+    }
+    assert_eq!(
+        dsbuf(&mut m, 18, stop_buf, [0, 0, 0, 0, 0, 0, 0, 0]),
+        (0, 0)
+    );
+    let frames_at_stop = m.audio_frames_pushed;
+    for _ in 0..100 {
+        advance_and_poll(&mut m, 10_000);
+    }
+    let tail = m.audio_frames_pushed - frames_at_stop;
+    assert!(
+        tail <= 6615 + 441,
+        "rabo pós-Stop devia ser ≤~150 ms, foi {tail} frames"
+    );
+
+    // --- Lock por buffer (H4): dois buffers travados ao mesmo tempo
+    // têm blocos distintos e o Unlock do primeiro não é invalidado
+    // pelo Lock maior do segundo. ---
+    let lock_a = create_buffer(&mut m, ds);
+    let lock_b = create_buffer(&mut m, ds);
+    assert_eq!(
+        dsbuf(
+            &mut m,
+            11,
+            lock_a,
+            [
+                0,
+                4096,
+                OUT_ADDR,
+                OUT2_ADDR,
+                OUT_ADDR + 8,
+                OUT2_ADDR + 8,
+                0,
+                0
+            ]
+        )
+        .0,
+        0
+    );
+    let pa = read_u32(&m, OUT_ADDR);
+    assert_eq!(
+        dsbuf(
+            &mut m,
+            11,
+            lock_b,
+            [
+                0,
+                8192,
+                OUT_ADDR,
+                OUT2_ADDR,
+                OUT_ADDR + 8,
+                OUT2_ADDR + 8,
+                0,
+                0
+            ]
+        )
+        .0,
+        0
+    );
+    let pb = read_u32(&m, OUT_ADDR);
+    assert_ne!(pa, pb, "bloco de Lock não pode ser compartilhado");
+    assert_eq!(
+        dsbuf(&mut m, 19, lock_a, [pa, 4096, 0, 0, 0, 0, 0, 0]),
+        (0, 4)
+    );
+    assert_eq!(
+        dsbuf(&mut m, 19, lock_b, [pb, 8192, 0, 0, 0, 0, 0, 0]),
+        (0, 4)
+    );
+
+    let _ = emu_audio::take_global_sink();
 }

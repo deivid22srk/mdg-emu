@@ -809,21 +809,101 @@ fn raise_exception_sem_handler_encerra() {
     assert_eq!(m.exit_code, Some(0xE000_0001));
 }
 
-/// Antz Picnic Panic (celular 2026-12-18, repro QEMU/JIT): o
-/// _fpieee_flt do CRT re-levanta exceção float mascarável
-/// (0xC000008F inexact) e espera RETORNAR (restaura máscaras, sqrt
-/// devolve o resultado). Sem handler SEH, exceção float não encerra
-/// o processo; código não-float continua encerrando (teste acima).
+/// Antz Picnic Panic (celular 2026-12-18, repro QEMU/JIT; log do
+/// reteste com raise_flt_sem_handler ~1190× code=0xc000008f): o
+/// _fpieee_flt do CRT re-levanta EXCEPTION_FLT_INEXACT_RESULT e
+/// espera RETORNAR (restaura máscaras, sqrt devolve o resultado).
+/// Sem handler SEH, SÓ o inexact continuável não encerra o processo.
 #[test]
-fn raise_exception_float_sem_handler_nao_encerra() {
-    for code in [0xC000_008Du32, 0xC000_008E, 0xC000_008F, 0xC000_0090, 0xC000_0093] {
+fn raise_exception_inexact_continuavel_sem_handler_nao_encerra() {
+    let mut m = new_machine();
+    assert_eq!(
+        call(
+            &mut m,
+            "kernel32.dll",
+            "RaiseException",
+            &[0xC000_008F, 0, 0, 0]
+        ),
+        0
+    );
+    assert_eq!(m.exit_code, None, "inexact continuável não devia encerrar");
+}
+
+/// Estreitamento do crítico: os outros códigos float (overflow
+/// 0x91, underflow 0x93, denormal, div-zero, inválida, stack-check)
+/// sem handler encerram como no Windows — não são engolidos.
+#[test]
+fn raise_exception_outros_float_sem_handler_encerram() {
+    for code in [
+        0xC000_008Du32,
+        0xC000_008E,
+        0xC000_0090,
+        0xC000_0091,
+        0xC000_0092,
+        0xC000_0093,
+    ] {
         let mut m = new_machine();
         assert_eq!(
             call(&mut m, "kernel32.dll", "RaiseException", &[code, 0, 0, 0]),
             0
         );
-        assert_eq!(m.exit_code, None, "code={code:#010x} não devia encerrar");
+        assert_eq!(
+            m.exit_code,
+            Some(code),
+            "code={code:#010x} devia encerrar (não engolido)"
+        );
     }
+}
+
+/// Inexact NONCONTINUABLE (flags & 1) encerra: quem levanta assim
+/// declarou que continuar não é opção.
+#[test]
+fn raise_exception_inexact_noncontinuable_encerra() {
+    let mut m = new_machine();
+    assert_eq!(
+        call(
+            &mut m,
+            "kernel32.dll",
+            "RaiseException",
+            &[0xC000_008F, 1, 0, 0]
+        ),
+        0
+    );
+    assert_eq!(m.exit_code, Some(0xC000_008F));
+}
+
+/// Handler SEH instalado recebe o inexact PRIMEIRO (o engolimento é
+/// só sem-handler): o handler roda e o processo não encerra.
+#[test]
+fn raise_exception_inexact_com_handler_vai_ao_handler() {
+    let mut m = new_machine();
+    // Handler em 0x1200: inc [CNT_A]; jmp $
+    m.mem
+        .write(0x1200, &[0xFF, 0x05, 0x00, 0x00, 0x31, 0x00, 0xEB, 0xFE])
+        .unwrap();
+    install_seh(&mut m, 0x1200);
+    // Código guest: RaiseException(0xC000008F, 0, 0, 0) via thunk,
+    // depois jmp $ — o dispatch transfere p/ o handler (Context.Eip).
+    let thunk = m.thunks.register("kernel32.dll", "RaiseException");
+    let mut code = Vec::new();
+    for v in [0u32, 0, 0, 0xC000_008F] {
+        code.push(0x68);
+        code.extend_from_slice(&v.to_le_bytes());
+    }
+    code.push(0xE8);
+    let call_at = 0x1000 + code.len() as u32;
+    code.extend_from_slice(&thunk.wrapping_sub(call_at + 5).to_le_bytes());
+    code.extend_from_slice(&[0xEB, 0xFE]);
+    m.mem.write(0x1000, &code).unwrap();
+    m.regs.eip = 0x1000;
+    m.regs.esp = STACK;
+    let _ = m.run(100_000);
+    assert_eq!(
+        m.mem.read_u32(CNT_A).unwrap(),
+        1,
+        "handler SEH devia ter recebido o inexact"
+    );
+    assert_eq!(m.exit_code, None);
 }
 
 // ---------- Rodada 2: bloqueadores do crítico ----------

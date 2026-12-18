@@ -541,9 +541,7 @@ fn apply_pending_window(machine: &mut emu_core::Machine) {
         .unwrap_or_else(|e| e.into_inner())
         .take();
     let Some(new_window) = pending else { return };
-    emu_api::diag::diag_log(format!(
-        "apply_pending_window BEGIN new={new_window:#x}"
-    ));
+    emu_api::diag::diag_log(format!("apply_pending_window BEGIN new={new_window:#x}"));
     let old_window = *STATE.window.lock().unwrap_or_else(|e| e.into_inner());
     if new_window == old_window {
         // Mesma janela re-anunciada: a referência nova é excedente.
@@ -602,10 +600,7 @@ fn apply_pending_requests(machine: &mut emu_core::Machine) {
             machine.load_state_from(std::path::Path::new(&path))
         };
         let status = match result {
-            Ok(()) => format!(
-                "{} ok: {path}",
-                if is_save { "save" } else { "load" }
-            ),
+            Ok(()) => format!("{} ok: {path}", if is_save { "save" } else { "load" }),
             Err(e) => {
                 let msg = format!(
                     "{} falhou ({path}): {e}",
@@ -638,7 +633,7 @@ mod aaudio {
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use emu_audio::{AudioSink, RingBuffer};
+    use emu_audio::{AudioSink, Resampler, RingBuffer};
 
     const AAUDIO_OK: i32 = 0;
     const AAUDIO_FORMAT_PCM_I16: i32 = 1;
@@ -670,15 +665,12 @@ mod aaudio {
     /// Ring do modo Pull, drenado pelo Kotlin via `nativeAudioRead`.
     static PULL_RING: Mutex<Option<Arc<RingBuffer>>> = Mutex::new(None);
 
-    /// `AAudioAudioBuffer` (AAudio/AAudio.h): buffer do callback.
-    #[repr(C)]
-    struct AudioBuffer {
-        buffer: *mut c_void,
-        num_frames: i32,
-        capacity_frames: i32,
-    }
-
-    type DataCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut AudioBuffer) -> i32;
+    /// `AAudioStream_dataCallback` (AAudio/AAudio.h):
+    /// `(stream, userData, audioData, numFrames) -> result`. Não há
+    /// struct de buffer no callback — o código antigo tratava o
+    /// `audioData` como `AAudioAudioBuffer {buffer, num_frames, ...}`
+    /// e leria os primeiros bytes do PCM como ponteiro.
+    type DataCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, i32) -> i32;
     type ErrorCallback = unsafe extern "C" fn(*mut c_void, *mut c_void, i32);
     type CreateBuilder = unsafe extern "C" fn(*mut *mut c_void) -> i32;
     type DeleteBuilder = unsafe extern "C" fn(*mut c_void);
@@ -736,47 +728,64 @@ mod aaudio {
         if handle.is_null() {
             return None;
         }
+        // Símbolo ausente != lib ausente: registra o nome p/ o status
+        // não culpar a API (foi assim que AAudioStream_start/stop —
+        // que não existem; o real é requestStart/requestStop —
+        // escondeu o fallback Pull permanente atrás de
+        // "libaaudio.so indisponivel" num aparelho API 34).
+        macro_rules! sym_req {
+            ($name:literal) => {
+                match sym(handle, $name) {
+                    Some(f) => f,
+                    None => {
+                        *LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) =
+                            format!("simbolo {} ausente em libaaudio.so", $name);
+                        return None;
+                    }
+                }
+            };
+        }
         Some(AaLib {
-            create_builder: sym(handle, "AAudio_createStreamBuilder")?,
-            delete_builder: sym(handle, "AAudioStreamBuilder_delete")?,
-            set_data_callback: sym(handle, "AAudioStreamBuilder_setDataCallback")?,
-            set_error_callback: sym(handle, "AAudioStreamBuilder_setErrorCallback")?,
-            set_direction: sym(handle, "AAudioStreamBuilder_setDirection")?,
-            set_sharing_mode: sym(handle, "AAudioStreamBuilder_setSharingMode")?,
-            set_performance_mode: sym(handle, "AAudioStreamBuilder_setPerformanceMode")?,
-            set_format: sym(handle, "AAudioStreamBuilder_setFormat")?,
-            set_channel_count: sym(handle, "AAudioStreamBuilder_setChannelCount")?,
-            set_sample_rate: sym(handle, "AAudioStreamBuilder_setSampleRate")?,
-            open_stream: sym(handle, "AAudioStreamBuilder_openStream")?,
-            stream_start: sym(handle, "AAudioStream_start")?,
-            stream_stop: sym(handle, "AAudioStream_stop")?,
-            stream_close: sym(handle, "AAudioStream_close")?,
-            request_start: sym(handle, "AAudioStream_requestStart")?,
-            request_pause: sym(handle, "AAudioStream_requestPause")?,
-            stream_get_sample_rate: sym(handle, "AAudioStream_getSampleRate")?,
+            create_builder: sym_req!("AAudio_createStreamBuilder"),
+            delete_builder: sym_req!("AAudioStreamBuilder_delete"),
+            set_data_callback: sym_req!("AAudioStreamBuilder_setDataCallback"),
+            set_error_callback: sym_req!("AAudioStreamBuilder_setErrorCallback"),
+            set_direction: sym_req!("AAudioStreamBuilder_setDirection"),
+            set_sharing_mode: sym_req!("AAudioStreamBuilder_setSharingMode"),
+            set_performance_mode: sym_req!("AAudioStreamBuilder_setPerformanceMode"),
+            set_format: sym_req!("AAudioStreamBuilder_setFormat"),
+            set_channel_count: sym_req!("AAudioStreamBuilder_setChannelCount"),
+            set_sample_rate: sym_req!("AAudioStreamBuilder_setSampleRate"),
+            open_stream: sym_req!("AAudioStreamBuilder_openStream"),
+            stream_start: sym_req!("AAudioStream_requestStart"),
+            stream_stop: sym_req!("AAudioStream_requestStop"),
+            stream_close: sym_req!("AAudioStream_close"),
+            request_start: sym_req!("AAudioStream_requestStart"),
+            request_pause: sym_req!("AAudioStream_requestPause"),
+            stream_get_sample_rate: sym_req!("AAudioStream_getSampleRate"),
         })
     }
 
     /// Callback do AAudio: drena o ring buffer (silêncio no que faltar).
-    /// `user_data` é um `Arc<RingBuffer>` vazado via `Arc::into_raw`.
+    /// `user_data` é um `Arc<RingBuffer>` vazado via `Arc::into_raw`;
+    /// `audio_data` é o buffer PCM i16 estéreo de `num_frames` frames.
     unsafe extern "C" fn data_callback(
         _stream: *mut c_void,
         user_data: *mut c_void,
-        audio: *mut AudioBuffer,
+        audio_data: *mut c_void,
+        num_frames: i32,
     ) -> i32 {
-        // SAFETY: o AAudio só chama com `user_data`/`audio` válidos durante
-        // a vida do stream; nós conferimos nulos e tamanhos antes de usar.
+        // SAFETY: o AAudio só chama com ponteiros válidos durante a
+        // vida do stream; conferimos nulos/tamanhos antes de usar.
         unsafe {
-            if user_data.is_null() || audio.is_null() {
-                return AAUDIO_CALLBACK_STOP;
-            }
-            let ring = &*(user_data as *const RingBuffer);
-            let buf = &*audio;
-            if buf.buffer.is_null() || buf.num_frames <= 0 {
+            if user_data.is_null() || audio_data.is_null() || num_frames <= 0 {
                 return AAUDIO_CALLBACK_CONTINUE;
             }
-            let frames = buf.num_frames as usize;
-            let out = std::slice::from_raw_parts_mut(buf.buffer as *mut i16, frames * 2);
+            let ring = &*(user_data as *const RingBuffer);
+            let out = std::slice::from_raw_parts_mut(
+                audio_data as *mut i16,
+                num_frames as usize * STREAM_CHANNELS as usize,
+            );
             ring.pop_into(out);
             AAUDIO_CALLBACK_CONTINUE
         }
@@ -789,6 +798,37 @@ mod aaudio {
         STREAM_ERROR.store(error, Ordering::SeqCst);
     }
 
+    /// Conversão p/ o formato do sink com resampler COM ESTADO por
+    /// fluxo de entrada: os chunks do dreno do mixer chegam a cada
+    /// ~1 ms (22 frames @22050) e o resample sem estado truncava
+    /// 0,89 frame/chunk — déficit de ~850 frames/s contra o consumo
+    /// de 48 kHz, underrun periódico após o colchão drenar (a
+    /// chiadeira do Antz). Troca de formato de origem reseta a fase.
+    fn convert_stateful(
+        state: &mut Option<(u32, u16, Resampler)>,
+        samples: &[i16],
+        sample_rate: u32,
+        channels: u16,
+        dst_rate: u32,
+    ) -> Vec<i16> {
+        let ch_converted = emu_audio::convert_channels(samples, channels, STREAM_CHANNELS);
+        let need_new = match state {
+            Some((r, c, _)) => *r != sample_rate || *c != channels,
+            None => true,
+        };
+        if need_new {
+            *state = Some((
+                sample_rate,
+                channels,
+                Resampler::new(sample_rate, dst_rate, STREAM_CHANNELS),
+            ));
+        }
+        state
+            .as_mut()
+            .map(|(_, _, r)| r.process(&ch_converted))
+            .unwrap_or_default()
+    }
+
     /// Sink global Android: converte o PCM do guest para o formato do
     /// stream (taxa efetiva, estéreo) e empurra no ring buffer drenado
     /// pelo callback do AAudio.
@@ -799,6 +839,7 @@ mod aaudio {
         stream: *mut c_void,
         builder: *mut c_void,
         sample_rate: u32,
+        resampler: Option<(u32, u16, Resampler)>,
         frames: u64,
         pushes: u64,
     }
@@ -813,12 +854,12 @@ mod aaudio {
             if samples.is_empty() || sample_rate == 0 || channels == 0 {
                 return;
             }
-            let converted = emu_audio::convert_format(
+            let converted = convert_stateful(
+                &mut self.resampler,
                 samples,
                 sample_rate,
                 channels,
                 self.sample_rate,
-                STREAM_CHANNELS,
             );
             if converted.is_empty() {
                 return;
@@ -834,7 +875,17 @@ mod aaudio {
             self.pushes
         }
         fn flush(&mut self) {
-            // O ring drena pelo callback do AAudio; nada a forçar aqui.
+            // Emite o rabo do resampler (≤1 frame) p/ o ring.
+            if let Some((_, _, r)) = self.resampler.as_mut() {
+                let tail = r.flush();
+                if !tail.is_empty() {
+                    self.frames += (tail.len() / STREAM_CHANNELS as usize) as u64;
+                    self.ring.push(&tail);
+                }
+            }
+        }
+        fn output_rate(&self) -> u32 {
+            self.sample_rate
         }
     }
 
@@ -877,6 +928,7 @@ mod aaudio {
     /// stream exclusivo nem compartilhado, ou sem `libaaudio.so`).
     pub struct PullSink {
         ring: Arc<RingBuffer>,
+        resampler: Option<(u32, u16, Resampler)>,
         frames: u64,
         pushes: u64,
     }
@@ -890,12 +942,12 @@ mod aaudio {
             if samples.is_empty() || sample_rate == 0 || channels == 0 {
                 return;
             }
-            let converted = emu_audio::convert_format(
+            let converted = convert_stateful(
+                &mut self.resampler,
                 samples,
                 sample_rate,
                 channels,
                 PULL_RATE,
-                STREAM_CHANNELS,
             );
             if converted.is_empty() {
                 return;
@@ -911,7 +963,16 @@ mod aaudio {
             self.pushes
         }
         fn flush(&mut self) {
-            // O ring drena pelo Kotlin; nada a forçar aqui.
+            if let Some((_, _, r)) = self.resampler.as_mut() {
+                let tail = r.flush();
+                if !tail.is_empty() {
+                    self.frames += (tail.len() / STREAM_CHANNELS as usize) as u64;
+                    self.ring.push(&tail);
+                }
+            }
+        }
+        fn output_rate(&self) -> u32 {
+            PULL_RATE
         }
     }
 
@@ -938,6 +999,7 @@ mod aaudio {
         *PULL_RING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&ring));
         emu_audio::set_global_sink(Box::new(PullSink {
             ring,
+            resampler: None,
             frames: 0,
             pushes: 0,
         }));
@@ -956,7 +1018,15 @@ mod aaudio {
         }
         FALLBACK_PULL.store(false, Ordering::SeqCst);
         let Some(lib) = load() else {
-            install_pull("libaaudio.so indisponivel (API < 26?)");
+            let why = LAST_FAILURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if why.is_empty() {
+                install_pull("libaaudio.so indisponivel (API < 26?)");
+            } else {
+                install_pull(&why);
+            }
             return;
         };
         // ~2 s de estéreo na taxa pedida (amostras intercaladas).
@@ -1007,7 +1077,7 @@ mod aaudio {
                 (lib.stream_close)(stream);
                 (lib.delete_builder)(builder);
                 drop(Arc::from_raw(user_data as *const RingBuffer));
-                install_pull("AAudioStream_start falhou");
+                install_pull("AAudioStream_requestStart falhou");
                 return;
             }
             *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, stream as usize));
@@ -1019,6 +1089,7 @@ mod aaudio {
                 stream,
                 builder,
                 sample_rate,
+                resampler: None,
                 frames: 0,
                 pushes: 0,
             };
@@ -1204,7 +1275,10 @@ fn native_start_inner(
     // o anel novo (260M/ok=0 de outra sessão na tela).
     STATE.instructions.store(0, Ordering::Relaxed);
     STATE.frames.store(0, Ordering::Relaxed);
-    *STATE.present_status.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *STATE
+        .present_status
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
     *STATE.gpu_status.lock().unwrap_or_else(|e| e.into_inner()) = None;
     emu_api::diag::diag_clear();
     emu_api::diag::diag_log(format!(
@@ -1818,7 +1892,10 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetPadOutputMode(
         emu_input::PadOutputMode::Gamepad
     };
     emu_input::set_pad_output_mode(mode);
-    di_log(&format!("pad output mode={:?} (0=gamepad 1=teclado/mouse)", mode));
+    di_log(&format!(
+        "pad output mode={:?} (0=gamepad 1=teclado/mouse)",
+        mode
+    ));
 }
 
 /// `nativeInputFocusLost()`: foco perdido sem pausar (A10 da missão
@@ -2117,10 +2194,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSaveState(
     path: JString,
 ) -> jboolean {
     match guarded("nativeSaveState", || {
-        let path: String = env
-            .get_string(&path)
-            .map(|s| s.into())
-            .unwrap_or_default();
+        let path: String = env.get_string(&path).map(|s| s.into()).unwrap_or_default();
         queue_save_request(true, path)
     }) {
         Some(true) => JNI_TRUE,
@@ -2136,10 +2210,7 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeLoadState(
     path: JString,
 ) -> jboolean {
     match guarded("nativeLoadState", || {
-        let path: String = env
-            .get_string(&path)
-            .map(|s| s.into())
-            .unwrap_or_default();
+        let path: String = env.get_string(&path).map(|s| s.into()).unwrap_or_default();
         queue_save_request(false, path)
     }) {
         Some(true) => JNI_TRUE,
@@ -2151,10 +2222,8 @@ fn queue_save_request(is_save: bool, path: String) -> bool {
     if !STATE.running.load(Ordering::SeqCst) || path.is_empty() {
         return false;
     }
-    *STATE.save_request.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some((is_save, path));
-    *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some("pendente".to_string());
+    *STATE.save_request.lock().unwrap_or_else(|e| e.into_inner()) = Some((is_save, path));
+    *STATE.save_status.lock().unwrap_or_else(|e| e.into_inner()) = Some("pendente".to_string());
     true
 }
 
@@ -2196,12 +2265,10 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeTrimMemory(
             if level <= cur {
                 break;
             }
-            match STATE.trim_level.compare_exchange(
-                cur,
-                level,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
+            match STATE
+                .trim_level
+                .compare_exchange(cur, level, Ordering::SeqCst, Ordering::SeqCst)
+            {
                 Ok(_) => break,
                 Err(actual) => cur = actual,
             }
@@ -2463,12 +2530,18 @@ fn Java_com_mdgemu_NativeBridge_nativeAxis_inner(
     y: jfloat,
 ) {
     emu_input::set_axis(stick as u32, x, y);
-    static LAST_AXIS: std::sync::Mutex<(i32, f32, f32)> =
-        std::sync::Mutex::new((0, 0.0, 0.0));
-    let q = (stick, (x * 100.0) as i32 as f32 / 100.0, (y * 100.0) as i32 as f32 / 100.0);
+    static LAST_AXIS: std::sync::Mutex<(i32, f32, f32)> = std::sync::Mutex::new((0, 0.0, 0.0));
+    let q = (
+        stick,
+        (x * 100.0) as i32 as f32 / 100.0,
+        (y * 100.0) as i32 as f32 / 100.0,
+    );
     let mut last = LAST_AXIS.lock().unwrap();
     if q.1 != last.1 || q.2 != last.2 {
-        di_log(&format!("pad axis stick={} x={:.2} y={:.2}", stick, q.1, q.2));
+        di_log(&format!(
+            "pad axis stick={} x={:.2} y={:.2}",
+            stick, q.1, q.2
+        ));
     }
     *last = q;
     drop(last);

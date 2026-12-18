@@ -735,10 +735,7 @@ fn debug_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     emu_api::diag::diag_log_limited(
         "output_debug_string",
         60,
-        format!(
-            "OutputDebugString: {}",
-            String::from_utf8_lossy(&s).trim()
-        ),
+        format!("OutputDebugString: {}", String::from_utf8_lossy(&s).trim()),
     );
     Ok(0)
 }
@@ -3421,9 +3418,11 @@ fn raise_exception(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if ctx.dispatch_exception_ex(code, &info) {
         return Ok(0);
     }
-    // Exceção float mascarável (0xC000008D..=0xC0000093) sem handler:
-    // NÃO encerra. Prova (Antz, Picnic Panic, celular 2026-12-18 +
-    // repro QEMU/JIT headless, saída 0xC000008F a ~1,8B): o único
+    // EXCEPTION_FLT_INEXACT_RESULT (0xC000008F) continuável sem
+    // handler: NÃO encerra. Prova (Antz, Picnic Panic, celular
+    // 2026-12-18 + repro QEMU/JIT headless, saída 0xC000008F a
+    // ~1,8B; log do reteste 16:42 com raise_flt_sem_handler ~1190×,
+    // code=0xc000008f fcw=0x173f caller_ret=0x005320b0): o único
     // call site de RaiseException do executável é o _fpieee_flt do
     // CRT MSVC (0x5320aa), chamado pelo sqrt do CRT (0x52b9f0) quando
     // a control word salva na entrada tinha PM=0 (inexact
@@ -3438,7 +3437,15 @@ fn raise_exception(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     // máscara que o guest não pediu. Handler SEH instalado continua
     // recebendo a exceção primeiro (dispatch acima); só o
     // sem-handler vira continuação, com diag nomeando caller/FCW.
-    if (0xC000_008D..=0xC000_0093).contains(&code) {
+    //
+    // Estreitamento (crítico Fase 3): SÓ inexact (0x8F) e SÓ
+    // continuável (flags & EXCEPTION_NONCONTINUABLE == 0). Overflow
+    // (0x91), underflow (0x93), div-zero, inválida etc. sem handler
+    // encerram como no Windows — engolir a faixa inteira escondia
+    // erro real de qualquer caller. A origem do PM=0 segue aberta
+    // (o log prova o exercício, não quem limpa o bit); o diag com
+    // FCW/FSW/caller é a evidência p/ fechar isso depois.
+    if code == 0xC000_008F && flags & 0x1 == 0 {
         let (fcw, fsw) = ctx.fpu_control_status();
         emu_api::diag::diag_log_limited(
             "raise_flt_sem_handler",
