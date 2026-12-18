@@ -24,6 +24,11 @@ struct Diag {
     lines: VecDeque<String>,
     dropped: u64,
     counts: HashMap<&'static str, u64>,
+    /// Eventos que o teto de `diag_log_limited` suprimiu, por chave.
+    /// Sem isto o teto censurava em silêncio: no log do Antz no
+    /// celular os marcos HLE paravam no #120 e nada dizia quantos
+    /// Sleep/CoCreateInstance vieram depois (2026-12-18).
+    suppressed: HashMap<&'static str, u64>,
 }
 
 fn diag() -> &'static Mutex<Diag> {
@@ -34,6 +39,7 @@ fn diag() -> &'static Mutex<Diag> {
             lines: VecDeque::new(),
             dropped: 0,
             counts: HashMap::new(),
+            suppressed: HashMap::new(),
         })
     })
 }
@@ -62,6 +68,7 @@ pub fn diag_log_limited(key: &'static str, limit: u64, msg: String) {
         *n += 1;
         let n = *n;
         if n > limit && n % 1000 != 0 {
+            *d.suppressed.entry(key).or_insert(0) += 1;
             return;
         }
         let ms = d.start.elapsed().as_millis();
@@ -80,6 +87,7 @@ pub fn diag_clear() {
         d.lines.clear();
         d.dropped = 0;
         d.counts.clear();
+        d.suppressed.clear();
     }
 }
 
@@ -94,6 +102,18 @@ pub fn diag_snapshot() -> String {
             for line in &d.lines {
                 out.push_str(line);
                 out.push('\n');
+            }
+            if !d.suppressed.is_empty() {
+                let mut parts: Vec<String> = d
+                    .suppressed
+                    .iter()
+                    .map(|(k, n)| format!("{k}={n}"))
+                    .collect();
+                parts.sort();
+                out.push_str(&format!(
+                    "(… eventos suprimidos pelo teto de diagnóstico: {})\n",
+                    parts.join(", ")
+                ));
             }
             out
         }
@@ -130,5 +150,24 @@ mod tests {
         assert!(diag_tail(1).contains("END"));
         diag_clear();
         assert!(diag_snapshot().is_empty());
+    }
+
+    #[test]
+    fn teto_conta_suprimidos_no_snapshot() {
+        diag_clear();
+        for i in 0..10 {
+            diag_log_limited("hle_milestone", 3, format!("Sleep #{i}"));
+        }
+        let snap = diag_snapshot();
+        // As 3 primeiras entram; as 7 seguintes são contadas, não
+        // censuradas em silêncio.
+        assert!(snap.contains("Sleep #2"), "{snap}");
+        assert!(!snap.contains("Sleep #9"), "{snap}");
+        assert!(
+            snap.contains("suprimidos pelo teto") && snap.contains("hle_milestone=7"),
+            "{snap}"
+        );
+        diag_clear();
+        assert!(!diag_snapshot().contains("suprimidos"));
     }
 }

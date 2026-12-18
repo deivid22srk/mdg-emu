@@ -1068,3 +1068,105 @@ fn directshow_setpositions_clamp_relativo_e_wait_pausado() {
     );
     assert_eq!(pos_ms(&mut m), 100, "posição não anda pausado");
 }
+
+/// Logos do Antz no celular (2026-12-18): vídeo DirectShow sem
+/// decoder segurava o guest pela duração real no relógio de parede
+/// (32,8 s de tela branca). No modo parede o AVI completa ao rodar;
+/// WAV audível e modo determinístico mantêm a duração real.
+#[test]
+fn directshow_video_parede_completa_na_hora_wav_e_virtual_nao() {
+    // AVI mínimo: 40 ms/frame × 50 = 2000 ms, 640x480.
+    let mut avi = Vec::new();
+    avi.extend_from_slice(b"RIFF");
+    avi.extend_from_slice(&0u32.to_le_bytes());
+    avi.extend_from_slice(b"AVI ");
+    avi.extend_from_slice(b"LIST");
+    avi.extend_from_slice(&4u32.to_le_bytes());
+    avi.extend_from_slice(b"hdrl");
+    avi.extend_from_slice(b"avih");
+    avi.extend_from_slice(&56u32.to_le_bytes());
+    let mut avih = [0u8; 56];
+    avih[0..4].copy_from_slice(&40_000u32.to_le_bytes());
+    avih[16..20].copy_from_slice(&50u32.to_le_bytes());
+    avih[32..36].copy_from_slice(&640u32.to_le_bytes());
+    avih[36..40].copy_from_slice(&480u32.to_le_bytes());
+    avi.extend_from_slice(&avih);
+    let dir = temp_game_dir(&[("intro.avi", avi), ("som.wav", make_wav(2000))]);
+
+    let ds = |m: &mut emu_core::Machine, kind: &str, idx: usize, args: [u32; 8]| {
+        emu_core::directshow::dispatch(m, kind, idx, 0, &args)
+            .unwrap()
+            .0
+    };
+    let render = |m: &mut emu_core::Machine, name: &str| {
+        write_wide(m, SCRATCH + 0x100, name);
+        assert_eq!(
+            ds(
+                m,
+                "IGraphBuilder",
+                13,
+                [SCRATCH + 0x100, 0, 0, 0, 0, 0, 0, 0]
+            ),
+            0
+        );
+    };
+    let get_event = |m: &mut emu_core::Machine| {
+        ds(
+            m,
+            "IMediaEvent",
+            8,
+            [
+                SCRATCH + 0x300,
+                SCRATCH + 0x304,
+                SCRATCH + 0x308,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+
+    // Parede + AVI: Run -> GetEvent já entrega EC_COMPLETE, sem
+    // esperar os 2000 ms; a duração continua real p/ GetDuration.
+    let mut m = new_machine();
+    m.files.set_root(dir.clone());
+    m.set_wallclock(true);
+    render(&mut m, "intro.avi");
+    assert!(m.dshow.has_video && m.dshow.instant_complete);
+    assert_eq!(m.dshow.duration_ms, 2000);
+    assert_eq!(get_event(&mut m), 0x8000_4004, "antes do Run não completa");
+    let t0 = std::time::Instant::now();
+    assert_eq!(ds(&mut m, "IMediaControl", 7, [0; 8]), 0); // Run
+    assert_eq!(get_event(&mut m), 0, "EC_COMPLETE imediato ao rodar");
+    assert_eq!(m.mem.read_u32(SCRATCH + 0x300).unwrap(), 1);
+    assert!(t0.elapsed().as_millis() < 500, "não esperou a duração");
+    // WaitForCompletion também não dorme a duração.
+    let t0 = std::time::Instant::now();
+    assert_eq!(
+        ds(
+            &mut m,
+            "IMediaEvent",
+            9,
+            [0xFFFF_FFFF, SCRATCH + 0x300, 0, 0, 0, 0, 0, 0]
+        ),
+        0
+    );
+    assert!(t0.elapsed().as_millis() < 500);
+
+    // Parede + WAV: áudio audível mantém a duração real.
+    render(&mut m, "som.wav");
+    assert!(!m.dshow.has_video && !m.dshow.instant_complete);
+    assert_eq!(ds(&mut m, "IMediaControl", 7, [0; 8]), 0);
+    assert_eq!(get_event(&mut m), 0x8000_4004, "WAV não completa na hora");
+
+    // Determinístico + AVI: duração real (controles exatos intactos).
+    let mut m = new_machine();
+    m.files.set_root(dir.clone());
+    render(&mut m, "intro.avi");
+    assert!(m.dshow.has_video && !m.dshow.instant_complete);
+    assert_eq!(ds(&mut m, "IMediaControl", 7, [0; 8]), 0);
+    assert_eq!(get_event(&mut m), 0x8000_4004, "virtual espera a duração");
+    let _ = std::fs::remove_dir_all(&dir);
+}

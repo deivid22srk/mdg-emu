@@ -15,14 +15,26 @@
 //! Estratégia (Fase 6, ACHADO-054): o grafo tem **duração e posição
 //! reais** quando o arquivo permite medir (AVI pelo `avih`, WAV pelo
 //! chunk `data`): `RenderFile` lê o cabeçalho do VFS, `Run` começa a
-//! linha do tempo no relógio virtual, `IMediaSeeking` devolve
-//! duração/posição de verdade e `WaitForCompletion` espera (avançando
-//! o relógio virtual, como um wait) até o fim ou o timeout —
-//! `EC_COMPLETE` só no fim. Arquivo ausente/ilegível mantém o
-//! comportamento antigo (duração 0, completa na hora) para não
-//! quebrar o `PlayCutscene` do Antz. Nenhum frame de vídeo é
+//! linha do tempo no relógio do guest, `IMediaSeeking` devolve
+//! duração/posição de verdade e `WaitForCompletion` espera até o fim
+//! ou o timeout — `EC_COMPLETE` só no fim. Arquivo ausente/ilegível
+//! mantém o comportamento antigo (duração 0, completa na hora) para
+//! não quebrar o `PlayCutscene` do Antz. Nenhum frame de vídeo é
 //! decodificado (não há decoder MJPEG/Cinepak/WMV — parcial
 //! declarado); áudio WAV toca no mixer, áudio de AVI não é extraído.
+//!
+//! **Vídeo sem decoder no relógio de parede completa na hora**
+//! (2026-12-18, log do celular): os 5 logos do Antz somam 32,8 s de
+//! AVI Cinepak; headless o relógio virtual avança no `Sleep(100)` do
+//! guest e a espera é instantânea, mas no celular (parede) o guest
+//! ficava 33 s em tela branca com `frames=0`, esperando um vídeo que
+//! ninguém apresenta. Sem renderer não há o que esperar: no modo
+//! parede um grafo **com vídeo** entrega `EC_COMPLETE` assim que
+//! roda (posição = duração; `GetDuration` continua real). WAV
+//! (áudio audível) e o modo determinístico (controles exatos)
+//! mantêm a duração real. `EMU_DSHOW_REALTIME=1` força a duração
+//! real também na parede (A/B de diagnóstico). Quando houver
+//! decoder+presentação, esta política sai e o vídeo toca de verdade.
 //! Se o jogo pedir uma interface que não implementamos, o
 //! `QueryInterface` devolve `E_NOINTERFACE` (o comportamento correto
 //! do COM) em vez de um objeto errado.
@@ -148,10 +160,18 @@ pub struct Timeline {
     pub run_start_us: Option<u64>,
     pub event_delivered: bool,
     pub file: String,
+    /// O arquivo tem stream de vídeo (AVI medido pelo `avih`).
+    pub has_video: bool,
+    /// Vídeo sem decoder no relógio de parede: completa assim que
+    /// roda (ver o cabeçalho do módulo). Decidido no `RenderFile`.
+    pub instant_complete: bool,
 }
 
 impl Timeline {
     pub fn position_ms(&self, now_us: u64) -> u64 {
+        if self.instant_complete && self.state == STATE_RUNNING {
+            return self.duration_ms;
+        }
         let pos = match self.run_start_us {
             Some(start) if self.state == STATE_RUNNING => {
                 self.base_ms + now_us.saturating_sub(start) / 1000
@@ -169,23 +189,24 @@ impl Timeline {
     }
 }
 
-/// Mede duração (ms) e tamanho de vídeo de um arquivo do VFS pelo
-/// cabeçalho: AVI (`avih`: µs/frame × frames) ou WAV (chunk `data`).
-/// `(0,0,0)` = desconhecido (arquivo ausente ou formato não medido).
-fn probe_media(m: &mut Machine, path: &str) -> (u64, u32, u32) {
+/// Mede duração (ms), tamanho de vídeo e se há stream de vídeo de
+/// um arquivo do VFS pelo cabeçalho: AVI (`avih`: µs/frame × frames)
+/// ou WAV (chunk `data`). `(0,0,0,false)` = desconhecido (arquivo
+/// ausente ou formato não medido).
+fn probe_media(m: &mut Machine, path: &str) -> (u64, u32, u32, bool) {
     let h = m.file_open(path, false, false);
     if h == 0 {
-        return (0, 0, 0);
+        return (0, 0, 0, false);
     }
     let head = m.file_read(h, 256 * 1024).unwrap_or_default();
     m.file_close(h);
     if head.len() < 12 || &head[0..4] != b"RIFF" {
-        return (0, 0, 0);
+        return (0, 0, 0, false);
     }
     let is_avi = &head[8..12] == b"AVI ";
     let is_wav = &head[8..12] == b"WAVE";
     if !is_avi && !is_wav {
-        return (0, 0, 0);
+        return (0, 0, 0, false);
     }
     let mut off = 12usize;
     let (mut rate, mut channels, mut bits) = (0u64, 0u64, 0u64);
@@ -198,7 +219,7 @@ fn probe_media(m: &mut Machine, path: &str) -> (u64, u32, u32) {
             let total_frames = u32::from_le_bytes(body[16..20].try_into().unwrap()) as u64;
             let width = u32::from_le_bytes(body[32..36].try_into().unwrap());
             let height = u32::from_le_bytes(body[36..40].try_into().unwrap());
-            return (us_per_frame * total_frames / 1000, width, height);
+            return (us_per_frame * total_frames / 1000, width, height, true);
         }
         if is_wav && id == b"fmt " && body.len() >= 16 {
             channels = u16::from_le_bytes(body[2..4].try_into().unwrap()) as u64;
@@ -208,9 +229,9 @@ fn probe_media(m: &mut Machine, path: &str) -> (u64, u32, u32) {
         if is_wav && id == b"data" {
             let frame = channels * (bits / 8);
             if rate > 0 && frame > 0 {
-                return ((size as u64 / frame) * 1000 / rate, 0, 0);
+                return ((size as u64 / frame) * 1000 / rate, 0, 0, false);
             }
-            return (0, 0, 0);
+            return (0, 0, 0, false);
         }
         // LIST chunks (hdrl/strl) contêm subchunks: desce neles.
         if id == b"LIST" && body.len() >= 4 {
@@ -219,14 +240,30 @@ fn probe_media(m: &mut Machine, path: &str) -> (u64, u32, u32) {
         }
         off += 8 + size + (size & 1);
     }
-    (0, 0, 0)
+    (0, 0, 0, false)
 }
 
 fn render_file(m: &mut Machine, file: &str) {
-    let (duration_ms, width, height) = probe_media(m, file);
+    let (duration_ms, width, height, has_video) = probe_media(m, file);
+    // Sem decoder de vídeo, segurar o guest pela duração real no
+    // relógio de parede é tela branca (logos do Antz: 32,8 s). WAV
+    // audível e modo determinístico mantêm a duração real.
+    let instant_complete = has_video
+        && m.wallclock()
+        && std::env::var("EMU_DSHOW_REALTIME").map_or(true, |v| v == "0");
     log(&format!(
-        "RenderFile(\"{file}\") -> S_OK (duração {duration_ms} ms, {width}x{height})"
+        "RenderFile(\"{file}\") -> S_OK (duração {duration_ms} ms, {width}x{height}, vídeo={has_video}, instantâneo={instant_complete})"
     ));
+    // O anel diagnóstico é o que o usuário exporta do celular: sem
+    // esta linha o log mostrava só CoCreateInstance+Sleep e a causa
+    // (qual arquivo, quanto dura) ficava invisível.
+    emu_api::diag::diag_log_limited(
+        "dshow_render",
+        40,
+        format!(
+            "dshow RenderFile \"{file}\" duração={duration_ms}ms {width}x{height} vídeo={has_video} instantâneo={instant_complete}"
+        ),
+    );
     m.dshow = Timeline {
         duration_ms,
         width,
@@ -236,7 +273,22 @@ fn render_file(m: &mut Machine, file: &str) {
         run_start_us: None,
         event_delivered: false,
         file: file.to_string(),
+        has_video,
+        instant_complete,
     };
+}
+
+/// Registra a entrega do `EC_COMPLETE` no anel diagnóstico (o fim
+/// da espera do guest tem que aparecer no log exportado).
+fn diag_complete(via: &str, m: &Machine) {
+    emu_api::diag::diag_log_limited(
+        "dshow_complete",
+        40,
+        format!(
+            "dshow EC_COMPLETE via {via} arquivo=\"{}\" duração={}ms instantâneo={}",
+            m.dshow.file, m.dshow.duration_ms, m.dshow.instant_complete
+        ),
+    );
 }
 
 // ---- Tabelas de vtable (nomes, na ordem dos slots) ----
@@ -989,6 +1041,7 @@ fn media_event(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) ->
                 m.dshow.event_delivered = true;
                 m.com_set_data(this, 0, 1);
                 log("IMediaEvent::GetEvent() -> EC_COMPLETE (S_OK)");
+                diag_complete("GetEvent", m);
                 Ok(S_OK)
             } else {
                 if args[0] != 0 {
@@ -1033,6 +1086,7 @@ fn media_event(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) ->
                 }
                 m.dshow.event_delivered = true;
                 log("IMediaEvent::WaitForCompletion() -> EC_COMPLETE (S_OK)");
+                diag_complete("WaitForCompletion", m);
                 Ok(S_OK)
             } else {
                 log("IMediaEvent::WaitForCompletion() -> E_ABORT (timeout)");

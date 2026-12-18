@@ -1615,6 +1615,12 @@ fn run_game_inner(exe: &str, width: u32, height: u32, window: usize) -> bool {
         }
     };
     machine.start(img.entry_point, 0x0020_0000);
+    // Teto de parede por fatia: pause/stop são checados entre fatias
+    // e uma fatia de 5M instruções num loop Sleep(100) do guest
+    // (logos DirectShow do Antz) levaria dezenas de segundos para
+    // retornar. 250 ms mantém pause/stop <1 s sem custo em regime
+    // (a fatia normal retorna pelo orçamento muito antes).
+    machine.set_run_wall_budget_ms(250);
     // Loop principal: roda por fatias, respeitando pause/stop.
     //
     // O limitador abaixo controla a taxa do LAÇO de emulação (uma fatia =

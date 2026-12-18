@@ -3136,6 +3136,13 @@ pub struct Machine {
     /// `pause_wallclock` grava, `reanchor_wallclock` retoma dele —
     /// sem isto a reancoragem no resume usaria o relógio já saltado.
     wall_paused_at: Option<u64>,
+    /// Teto de parede de uma chamada a `run()` (ms; 0 = sem teto, o
+    /// padrão headless). O JNI arma 250 ms por fatia: sem isto uma
+    /// fatia de 5M instruções num loop `Sleep(100)` do guest (logos
+    /// do Antz: 47 instruções por 100 ms de parede) nunca retorna e
+    /// pause/stop — checados entre fatias — ficam mortos por dezenas
+    /// de segundos (log do celular 2026-12-18).
+    run_wall_budget_ms: u64,
     /// Ritmo do Present no modo parede (micros entre presents; 0 = sem
     /// ritmo, o padrão). O swapchain é MAILBOX (não ritma o produtor):
     /// jogo de passo fixo por frame apresentaria acima do refresh
@@ -4397,6 +4404,7 @@ impl Machine {
             } else {
                 None
             },
+            run_wall_budget_ms: 0,
             present_interval_micros: if present_hz == 0 {
                 0
             } else {
@@ -5206,6 +5214,14 @@ impl Machine {
         self.wallclock
     }
 
+    /// Arma o teto de parede de `run()` (0 desliga). Quem chama em
+    /// fatias (JNI/Android) usa isto para pause/stop responderem em
+    /// <1 s mesmo quando o guest dorme em loop; headless não arma e
+    /// os controles determinísticos não mudam.
+    pub fn set_run_wall_budget_ms(&mut self, ms: u64) {
+        self.run_wall_budget_ms = ms;
+    }
+
     /// Relógio bruto (sem a dilatação anti-espiral): parede ou
     /// determinístico por instrução.
     fn raw_now_micros(&self) -> u64 {
@@ -5997,6 +6013,20 @@ impl Machine {
     /// cria threads que não cede a vez explicitamente via `Wait`/`Sleep`).
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
         let mut executed = 0u64;
+        // Teto de parede da fatia (JNI): devolve Continue ao vencer,
+        // mesmo com orçamento de instruções sobrando. Checado a cada
+        // 64 iterações — num loop Sleep(100) são ~47 instruções por
+        // corpo, então a checagem cai a cada ~1-2 sleeps; em código
+        // quente, 1 Instant::now() por 64 instruções é ruído.
+        let wall_deadline = if self.run_wall_budget_ms > 0 {
+            Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_millis(self.run_wall_budget_ms),
+            )
+        } else {
+            None
+        };
+        let mut wall_check = 0u32;
         // Fatia do escalonador em INSTRUÇÕES guest executadas (não
         // iterações de despacho — sob JIT uma iteração é uma cadeia
         // inteira; ACHADO-020 THR-2).
@@ -6023,6 +6053,15 @@ impl Machine {
             };
             if let Some(code) = self.exit_code {
                 return Ok(StepResult::Exit(code));
+            }
+            if let Some(deadline) = wall_deadline {
+                wall_check += 1;
+                if wall_check >= 64 {
+                    wall_check = 0;
+                    if std::time::Instant::now() >= deadline {
+                        return Ok(StepResult::Continue);
+                    }
+                }
             }
             if self.status_every != 0 && executed - last_status >= self.status_every {
                 last_status = executed;
@@ -12142,6 +12181,34 @@ mod wallclock_tests {
         assert_eq!(m.now_micros(), 13_867_500);
         m.note_present();
         assert_eq!(m.antispiral_clamps, 1);
+    }
+
+    /// Teto de parede da fatia: um guest que nunca cede (loop
+    /// fechado) não segura `run()` além do teto — é o que mantém
+    /// pause/stop vivos no Android quando o guest dorme em loop
+    /// Sleep(100) (logos do Antz). Sem teto, o orçamento manda.
+    #[test]
+    fn run_respeita_teto_de_parede_da_fatia() {
+        let mut m = Machine::new().unwrap();
+        m.mem
+            .map_region(
+                0x0040_0000,
+                0x1000,
+                emu_api::memory::perms::READ | emu_api::memory::perms::WRITE,
+            )
+            .unwrap();
+        m.mem.write(0x0040_0000, &[0xEB, 0xFE]).unwrap(); // jmp $
+        m.start(0x0040_0000, 0x0020_0000);
+        m.set_run_wall_budget_ms(50);
+        let t0 = std::time::Instant::now();
+        let r = m.run(100_000_000).unwrap();
+        assert!(matches!(r, StepResult::Continue), "{r:?}");
+        assert!(
+            t0.elapsed().as_millis() < 1000,
+            "fatia levou {} ms",
+            t0.elapsed().as_millis()
+        );
+        assert!(m.instructions < 100_000_000);
     }
 
     /// Padrões da política: determinístico desligado (controles
