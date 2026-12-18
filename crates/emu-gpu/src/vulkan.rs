@@ -988,6 +988,18 @@ impl VulkanGpu {
             chosen.ok_or_else(|| {
                 EmuError::Gpu("nenhum dispositivo Vulkan com fila gráfica".into())
             })?;
+        // O hook do libadrenotools cai para o ICD do sistema em silêncio se
+        // o Turnip não abrir. O Turnip se anuncia como "Turnip Adreno (TM)
+        // ..."; se o driver foi pedido e a GPU escolhida não é Turnip,
+        // registra o fallback no status (em vez de dizer "personalizado").
+        if config.driver_path.is_some()
+            && custom_error.is_none()
+            && !device_name.to_ascii_lowercase().contains("turnip")
+        {
+            custom_error = Some(format!(
+                "driver personalizado não carregou (GPU '{device_name}' é do sistema)"
+            ));
+        }
         // Vulkan 1.1 estrito: `get_physical_device_features2`/`..._format_properties2`
         // são core em 1.1, mas chamar a 1.0 é UB (function pointers podem não
         // existir). Device < 1.1 é rejeitado com erro claro, sem degradar.

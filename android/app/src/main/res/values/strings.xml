@@ -269,7 +269,7 @@
     <string name="settings_fps_unlimited_short">∞</string>
     <string name="settings_fps_value">%1$d fps</string>
     <string name="settings_video">Vídeo</string>
-    <string name="settings_video_summary">Resolução interna do Direct3D 8.</string>
+    <string name="settings_video_summary">Resolução interna do Direct3D 8 e driver Vulkan (Turnip).</string>
     <string name="settings_resolution">Resolução interna</string>
     <string name="settings_resolution_summary">Backbuffer entregue ao Direct3D 8.</string>
     <string name="settings_resolution_summary_short">Backbuffer interno do D3D8.</string>
@@ -279,13 +279,20 @@
     <string name="settings_resolution_480">480p</string>
     <string name="settings_resolution_note">Aplica ao reiniciar. “Nativa” usa o tamanho real da superfície.</string>
     <string name="settings_driver">Driver Vulkan (Turnip)</string>
-    <string name="settings_driver_summary">Driver Mesa Turnip personalizado, no formato de pacote AdrenoTools (.zip).</string>
+    <string name="settings_driver_summary">Importe vários drivers Mesa Turnip (pacotes AdrenoTools .zip ou .so) e escolha qual usar, ou volte ao driver do sistema. Vale no próximo início do jogo.</string>
     <string name="settings_driver_system">Driver do sistema</string>
-    <string name="settings_driver_choose">Escolher driver (.zip)</string>
-    <string name="settings_driver_remove">Remover</string>
-    <string name="settings_driver_note">O driver é extraído para o armazenamento do app e passa a valer no próximo início do jogo. Se o carregamento falhar, o jogo volta ao driver do sistema e o motivo aparece no Log (linha "gpu android: ... driver=FALLBACK sistema (...)").</string>
-    <string name="settings_driver_missing">O arquivo do driver selecionado não foi encontrado (foi apagado?). Escolha o pacote novamente.</string>
-    <string name="settings_driver_error">Falha ao instalar o driver: %1$s</string>
+    <string name="settings_driver_system_summary">GPU Adreno com o driver proprietário do aparelho.</string>
+    <string name="settings_driver_installed_title">Drivers importados (%1$d)</string>
+    <string name="settings_driver_empty">Nenhum driver Turnip importado ainda.</string>
+    <string name="settings_driver_import">Importar driver (.zip ou .so)</string>
+    <string name="settings_driver_importing">Importando driver…</string>
+    <string name="settings_driver_active">Ativo</string>
+    <string name="settings_driver_delete">Apagar driver</string>
+    <string name="settings_driver_delete_title">Apagar "%1$s"?</string>
+    <string name="settings_driver_delete_body">O driver será removido do armazenamento do app. Se ele estiver ativo, o driver do sistema volta a valer.</string>
+    <string name="settings_driver_note">Os drivers são extraídos para o armazenamento interno e carregados pelo libadrenotools (Turnip via Adreno Tools). A troca vale no próximo início do jogo.</string>
+    <string name="settings_driver_missing">O arquivo do driver selecionado não foi encontrado (foi apagado?). Selecione outro driver ou importe novamente.</string>
+    <string name="settings_driver_error">Falha ao importar o driver: %1$s</string>
     <string name="settings_controls">Controles</string>
     <string name="settings_controls_enabled">Controles na tela</string>
     <string name="settings_controls_enabled_summary">Mostra D-pad e botões durante o jogo.</string>

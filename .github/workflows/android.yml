@@ -168,6 +168,34 @@ jobs:
             exit 1
           fi
 
+      # --- libadrenotools (Turnip/AdrenoTools) ---------------------------------
+      # Compila a biblioteca e os hooks (libmain_hook/libhook_impl) que vão
+      # como .so reais para jniLibs/arm64-v8a (exigência do adrenotools:
+      # hookLibDir = ApplicationInfo.nativeLibraryDir). O libemu.so carrega
+      # libadrenotools.so via dlopen e chama adrenotools_open_libvulkan().
+      - name: Compilar libadrenotools + hooks (Turnip/AdrenoTools)
+        run: |
+          set -euo pipefail
+          cmake -S third_party/adrenotools -B build-adrenotools \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_static \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON
+          cmake --build build-adrenotools --parallel "$(nproc)"
+          out="android/app/src/main/jniLibs/${RUST_ABI}"
+          mkdir -p "$out"
+          for lib in libadrenotools.so libmain_hook.so libhook_impl.so; do
+            src="$(find build-adrenotools -name "$lib" -type f | head -n1)"
+            if [ -z "$src" ]; then
+              echo "ERRO: $lib não foi gerado pelo CMake"
+              exit 1
+            fi
+            cp "$src" "$out/$lib"
+          done
+          ls -lh "$out"
+
       # --- Gradle + qualidade + APK -------------------------------------------
       - name: Cache do Gradle
         uses: actions/cache@v4
@@ -213,6 +241,15 @@ jobs:
           apk=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n1)
           echo "path=$apk" >> "$GITHUB_OUTPUT"
           ls -lh "$apk"
+          # O adrenotools só funciona se os hooks e a lib estiverem no APK e
+          # forem extraídos para nativeLibraryDir (useLegacyPackaging=true).
+          for lib in libemu.so libadrenotools.so libmain_hook.so libhook_impl.so; do
+            if ! unzip -l "$apk" | grep -q "lib/arm64-v8a/$lib"; then
+              echo "ERRO: $lib ausente no APK — driver Turnip cairia no sistema"
+              exit 1
+            fi
+          done
+          echo "bibliotecas do adrenotools presentes no APK ✓"
           if unzip -l "$apk" | grep -qiE "META-INF/.*\.(RSA|DSA|EC)"; then
             echo "APK assinado ✓"
           else

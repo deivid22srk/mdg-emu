@@ -259,7 +259,7 @@
     <string name="settings_fps_unlimited_short">∞</string>
     <string name="settings_fps_value">%1$d fps</string>
     <string name="settings_video">Video</string>
-    <string name="settings_video_summary">Direct3D 8 internal resolution.</string>
+    <string name="settings_video_summary">Direct3D 8 internal resolution and Vulkan driver (Turnip).</string>
     <string name="settings_resolution">Internal resolution</string>
     <string name="settings_resolution_summary">Backbuffer handed to Direct3D 8.</string>
     <string name="settings_resolution_summary_short">D3D8 internal backbuffer.</string>
@@ -269,13 +269,20 @@
     <string name="settings_resolution_480">480p</string>
     <string name="settings_resolution_note">Applies on restart. “Native” uses the real surface size.</string>
     <string name="settings_driver">Vulkan driver (Turnip)</string>
-    <string name="settings_driver_summary">Custom Mesa Turnip driver, in AdrenoTools package format (.zip).</string>
+    <string name="settings_driver_summary">Import multiple Mesa Turnip drivers (AdrenoTools .zip packages or .so files) and pick which one to use, or switch back to the system driver. Takes effect on the next game start.</string>
     <string name="settings_driver_system">System driver</string>
-    <string name="settings_driver_choose">Choose driver (.zip)</string>
-    <string name="settings_driver_remove">Remove</string>
-    <string name="settings_driver_note">The driver is extracted to the app storage and takes effect the next time the game starts. If loading fails, the game falls back to the system driver and the reason appears in the Log ("gpu android: ... driver=FALLBACK system (...)") line.</string>
-    <string name="settings_driver_missing">The selected driver file was not found (deleted?). Choose the package again.</string>
-    <string name="settings_driver_error">Failed to install the driver: %1$s</string>
+    <string name="settings_driver_system_summary">Adreno GPU with the stock driver of the device.</string>
+    <string name="settings_driver_installed_title">Imported drivers (%1$d)</string>
+    <string name="settings_driver_empty">No Turnip drivers imported yet.</string>
+    <string name="settings_driver_import">Import driver (.zip or .so)</string>
+    <string name="settings_driver_importing">Importing driver…</string>
+    <string name="settings_driver_active">Active</string>
+    <string name="settings_driver_delete">Delete driver</string>
+    <string name="settings_driver_delete_title">Delete "%1$s"?</string>
+    <string name="settings_driver_delete_body">The driver will be removed from app storage. If it is active, the system driver will be used.</string>
+    <string name="settings_driver_note">Drivers are extracted to internal app storage and loaded through libadrenotools (Turnip via Adreno Tools). The switch takes effect on the next game start.</string>
+    <string name="settings_driver_missing">The selected driver file was not found (deleted?). Select another driver or import it again.</string>
+    <string name="settings_driver_error">Failed to import the driver: %1$s</string>
     <string name="settings_controls">Controls</string>
     <string name="settings_controls_enabled">On-screen controls</string>
     <string name="settings_controls_enabled_summary">Shows the D-pad and buttons during a game.</string>

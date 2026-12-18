@@ -195,6 +195,10 @@ struct EmuState {
     trim_level: AtomicI32,
     /// Caminho do `.exe` selecionado.
     game_exe: Mutex<Option<String>>,
+    /// `ApplicationInfo.nativeLibraryDir` do app (onde ficam `libemu.so`,
+    /// `libadrenotools.so` e os hooks `libmain_hook.so`/`libhook_impl.so`
+    /// extraídos). Passado pelo Kotlin via `nativeSetNativeLibDir`.
+    native_lib_dir: Mutex<Option<String>>,
     /// Caminho do driver Vulkan personalizado (Turnip/AdrenoTools, `.so`
     /// extraído para o armazenamento interno); `None` = driver do sistema.
     driver_path: Mutex<Option<String>>,
@@ -320,6 +324,7 @@ static STATE: EmuState = EmuState {
     save_seq: AtomicU64::new(0),
     trim_level: AtomicI32::new(-1),
     game_exe: Mutex::new(None),
+    native_lib_dir: Mutex::new(None),
     driver_path: Mutex::new(None),
     gpu_status: Mutex::new(None),
     present_status: Mutex::new(None),
@@ -1564,6 +1569,14 @@ fn run_game_inner(exe: &str, width: u32, height: u32, window: usize) -> bool {
         #[cfg(target_os = "android")]
         {
             use emu_api::gpu::GpuBackend;
+            if let Some(dir) = STATE
+                .native_lib_dir
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                emu_gpu::android_driver::set_native_lib_dir(&dir);
+            }
             let requested_driver = STATE
                 .driver_path
                 .lock()
@@ -2333,11 +2346,31 @@ fn Java_com_mdgemu_NativeBridge_nativeSetCpuMode_inner(_env: JNIEnv, _this: JCla
         .store(if mode == 1 { 1 } else { 0 }, Ordering::SeqCst);
 }
 
+/// `nativeSetNativeLibDir(path)` — `ApplicationInfo.nativeLibraryDir` do
+/// app, onde estão `libadrenotools.so`, `libmain_hook.so` e `libhook_impl.so`
+/// (hooks exigidos pelo libadrenotools). Deve ser chamado antes de
+/// `nativeStart`; sem ele o `emu-gpu` tenta descobrir o diretório por
+/// `/proc/self/maps`.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetNativeLibDir(
+    mut env: JNIEnv,
+    _this: JClass,
+    path: JString,
+) {
+    let _ = guarded("nativeSetNativeLibDir", || {
+        let value: String = env.get_string(&path).map(|s| s.into()).unwrap_or_default();
+        let value = value.trim().to_string();
+        let stored = if value.is_empty() { None } else { Some(value) };
+        *STATE.native_lib_dir.lock().unwrap_or_else(|e| e.into_inner()) = stored;
+    });
+}
+
 /// `nativeSetDriverPath(path)` — caminho do driver Vulkan personalizado
 /// (Turnip/AdrenoTools, `.so` já extraído). `null`/vazio = driver do
 /// sistema. Aplica no próximo início (o `VulkanGpu` é criado dentro de
 /// `nativeStart`). O caminho é guardado aqui; `run_game` o entrega ao
-/// `VulkanConfig` e o `emu-gpu` carrega o HAL (ver `android_driver.rs`).
+/// `VulkanConfig` e o `emu-gpu` carrega via libadrenotools (ver
+/// `android_driver.rs`).
 #[no_mangle]
 pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeSetDriverPath(
     mut env: JNIEnv,

@@ -50,6 +50,8 @@ data class AppSettings(
     val customDriverPath: String? = null,
     /** Nome de exibição do driver personalizado (do `meta.json` do pacote). */
     val customDriverName: String? = null,
+    /** Id do driver selecionado na biblioteca (`filesDir/turnip-drivers/<id>`). */
+    val customDriverId: String? = null,
     val favorites: Set<String> = emptySet(),
     val recentGames: List<String> = emptyList(),
     val recentFolders: List<String> = emptyList(),

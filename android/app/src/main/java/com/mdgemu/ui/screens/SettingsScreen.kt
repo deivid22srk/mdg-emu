@@ -20,13 +20,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Folder
@@ -41,9 +45,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -65,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.net.toUri
 import com.mdgemu.AppViewModel
+import com.mdgemu.InstalledDriver
 import com.mdgemu.NativeBridge
 import java.io.File
 import com.mdgemu.NativeConfig
@@ -506,10 +514,12 @@ private fun VideoSection(
 }
 
 /**
- * Driver Vulkan personalizado (Turnip/AdrenoTools): mostra o driver ativo
- * (ou "driver do sistema"), permite escolher um zip e remover a escolha.
- * A instalação valida o zip e extrai o `.so` (ver `TurnipDriver`); vale no
- * próximo início do jogo.
+ * Driver Vulkan personalizado (Turnip/AdrenoTools) na tela Vídeo: lista o
+ * driver do sistema + todos os drivers Turnip importados (miniatura de
+ * cartão com metadados, seleção por RadioButton e apagar com confirmação)
+ * e permite importar novos pacotes `.zip`/`.so` sem substituir os antigos.
+ * O driver escolhido é carregado pelo libadrenotools no próximo início do
+ * jogo.
  */
 @Composable
 internal fun DriverSection(
@@ -521,12 +531,17 @@ internal fun DriverSection(
     ) { uri ->
         if (uri != null) viewModel.installTurnipDriver(uri)
     }
+    val drivers = viewModel.installedDrivers
+    val selectedId = settings.customDriverId
+        ?: drivers.firstOrNull { it.soPath == settings.customDriverPath }?.id
+    val busy = viewModel.driverInstallInProgress
+    var deleteTarget by remember { mutableStateOf<InstalledDriver?>(null) }
+
     SectionCard {
-        Column(Modifier.padding(MaterialTheme.spacing.xl)) {
-            Text(
-                text = stringResource(R.string.settings_driver),
-                style = MaterialTheme.typography.bodyLarge,
-            )
+        Column(
+            modifier = Modifier.padding(MaterialTheme.spacing.xl),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
+        ) {
             Text(
                 text = stringResource(R.string.settings_driver_summary),
                 // V2-01 do crítico (rodada 6): no drawer estreito, o
@@ -535,28 +550,69 @@ internal fun DriverSection(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(MaterialTheme.spacing.md))
-            Text(
-                text = settings.customDriverName
-                    ?: stringResource(R.string.settings_driver_system),
-                style = MaterialTheme.typography.bodyMedium,
+            DriverOptionCard(
+                selected = selectedId == null,
+                title = stringResource(R.string.settings_driver_system),
+                subtitle = stringResource(R.string.settings_driver_system_summary),
+                icon = Icons.Filled.Memory,
+                activeLabel = stringResource(R.string.settings_driver_active),
+                enabled = !busy,
+                onClick = { viewModel.selectTurnipDriver(null) },
             )
-            Spacer(Modifier.height(MaterialTheme.spacing.md))
-            Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm)) {
-                Button(onClick = { pickDriver.launch(arrayOf("application/zip")) }) {
-                    Text(stringResource(R.string.settings_driver_choose))
+            if (drivers.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.settings_driver_installed_title, drivers.size),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                drivers.forEach { driver ->
+                    DriverOptionCard(
+                        selected = driver.id == selectedId,
+                        title = driver.displayName,
+                        subtitle = driver.libraryName + (driver.sourceName?.let { " • $it" } ?: ""),
+                        meta = driver.metadataLine().takeIf { it.isNotBlank() },
+                        icon = Icons.Filled.Memory,
+                        activeLabel = stringResource(R.string.settings_driver_active),
+                        enabled = !busy,
+                        onClick = { viewModel.selectTurnipDriver(driver.id) },
+                        onDelete = { deleteTarget = driver },
+                    )
                 }
-                if (settings.customDriverPath != null) {
-                    TextButton(onClick = { viewModel.clearCustomDriver() }) {
-                        Text(stringResource(R.string.settings_driver_remove))
-                    }
-                }
+            } else {
+                Text(
+                    text = stringResource(R.string.settings_driver_empty),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            // O caminho persistido pode apontar para um arquivo já apagado:
-            // sem o aviso, o jogo cairia no driver do sistema em silêncio.
+            Button(
+                onClick = { pickDriver.launch(arrayOf("*/*")) },
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = MaterialTheme.spacing.touchTarget),
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(MaterialTheme.spacing.lg),
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                } else {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                }
+                Spacer(Modifier.width(MaterialTheme.spacing.sm))
+                Text(
+                    text = stringResource(
+                        if (busy) R.string.settings_driver_importing
+                        else R.string.settings_driver_import,
+                    ),
+                )
+            }
+            // O caminho persistido pode apontar para um arquivo já apagado
+            // (ou removido por limpeza de dados): sem o aviso, o jogo cairia
+            // no driver do sistema em silêncio.
             val driverMissing = settings.customDriverPath?.let { !File(it).exists() } ?: false
             if (driverMissing) {
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = stringResource(R.string.settings_driver_missing),
                     style = MaterialTheme.typography.bodySmall,
@@ -564,14 +620,12 @@ internal fun DriverSection(
                 )
             }
             viewModel.driverInstallError?.let { error ->
-                Spacer(Modifier.height(MaterialTheme.spacing.sm))
                 Text(
                     text = stringResource(R.string.settings_driver_error, error),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            Spacer(Modifier.height(MaterialTheme.spacing.sm))
             Text(
                 text = stringResource(R.string.settings_driver_note),
                 // V2-01 do crítico (rodada 6): mesmo ajuste do resumo —
@@ -579,6 +633,155 @@ internal fun DriverSection(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+
+    deleteTarget?.let { driver ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            icon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+            title = {
+                Text(stringResource(R.string.settings_driver_delete_title, driver.displayName))
+            },
+            text = { Text(stringResource(R.string.settings_driver_delete_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteTurnipDriver(driver.id)
+                        deleteTarget = null
+                    },
+                ) {
+                    Text(stringResource(R.string.action_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+}
+
+/** Cartão selecionável de um driver (sistema ou Turnip) na lista de Vídeo. */
+@Composable
+private fun DriverOptionCard(
+    selected: Boolean,
+    title: String,
+    subtitle: String?,
+    icon: ImageVector,
+    activeLabel: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    meta: String? = null,
+    onDelete: (() -> Unit)? = null,
+) {
+    val container = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val content = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val supporting = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick),
+        shape = MaterialTheme.shapes.large,
+        color = container,
+        contentColor = content,
+    ) {
+        Row(
+            modifier = Modifier.padding(MaterialTheme.spacing.lg),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                },
+                contentColor = if (selected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                },
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .padding(MaterialTheme.spacing.sm)
+                        .size(MaterialTheme.spacing.xxl),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xs),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    if (selected) {
+                        Text(
+                            text = activeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = supporting,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+                if (!meta.isNullOrBlank()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = supporting,
+                    )
+                }
+            }
+            RadioButton(
+                selected = selected,
+                onClick = null,
+                enabled = enabled,
+            )
+            if (onDelete != null) {
+                IconButton(
+                    onClick = onDelete,
+                    enabled = enabled,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = stringResource(R.string.settings_driver_delete),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         }
     }
 }

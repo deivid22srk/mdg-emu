@@ -143,6 +143,9 @@ object NativeBridge {
     /** Caminho do driver Vulkan personalizado (`.so` Turnip); `null` = sistema. */
     external fun nativeSetDriverPath(path: String?)
 
+    /** `ApplicationInfo.nativeLibraryDir`: onde estão `libadrenotools.so` e os hooks. */
+    external fun nativeSetNativeLibDir(path: String)
+
     /** Argumentos de linha de comando do jogo (ex.: `"-C2"`); `null` = nenhum. */
     external fun nativeSetCmdlineArgs(args: String?)
 

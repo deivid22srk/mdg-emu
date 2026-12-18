@@ -124,11 +124,14 @@ android {
         }
     }
 
-    // Mantém a .so legível por dlopen: sem extração e sem compressão
-    // (android:extractNativeLibs="false", alinhada a páginas).
+    // O libadrenotools exige os hooks (libmain_hook.so/libhook_impl.so) e a
+    // libadrenotools.so como ARQUIVOS REAIS em ApplicationInfo.nativeLibraryDir
+    // (android_create_namespace usa esse diretório como search path). Com
+    // useLegacyPackaging=true o instalador extrai as .so para nativeLibraryDir
+    // em vez de mapeá-las direto do APK (extractNativeLibs=true).
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

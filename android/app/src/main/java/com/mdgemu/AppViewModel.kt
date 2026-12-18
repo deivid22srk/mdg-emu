@@ -51,6 +51,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -94,6 +95,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Último erro ao instalar um driver Turnip; `null` = sem erro. */
     var driverInstallError: String? by mutableStateOf(null)
+        private set
+
+    /** Drivers Turnip instalados na biblioteca (filesDir/turnip-drivers/). */
+    var installedDrivers: List<InstalledDriver> by mutableStateOf(emptyList())
+        private set
+
+    /** `true` enquanto um pacote de driver está sendo validado/extraído. */
+    var driverInstallInProgress: Boolean by mutableStateOf(false)
         private set
 
     /** Estado da instalação de um jogo (ver [InstallState]). */
@@ -297,6 +306,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { settingsRepo.migrateControlProfilesIfNeeded() }
                 .onFailure { LogStore.log("settings", "migração de perfis falhou: ${it.message}") }
             val current = settings.first()
+            // Biblioteca de drivers Turnip: migra o driver único antigo
+            // (filesDir/turnip-driver) para filesDir/turnip-drivers/<id>/ e
+            // carrega a lista para a tela Vídeo.
+            val app = getApplication<Application>()
+            val migratedDriver = withContext(Dispatchers.IO) {
+                TurnipDriver.migrateLegacy(app, current.customDriverPath, current.customDriverName)
+            }
+            if (migratedDriver != null) {
+                settingsRepo.setCustomDriver(
+                    migratedDriver.soPath,
+                    migratedDriver.displayName,
+                    migratedDriver.id,
+                )
+            }
+            val driversNow = withContext(Dispatchers.IO) { TurnipDriver.list(app) }
+            if (migratedDriver == null && current.customDriverPath != null && current.customDriverId == null) {
+                val match = driversNow.firstOrNull { it.soPath == current.customDriverPath }
+                if (match != null) {
+                    settingsRepo.setCustomDriver(match.soPath, match.displayName, match.id)
+                }
+            }
+            installedDrivers = withContext(Dispatchers.IO) { TurnipDriver.list(app) }
             if (current.gameFolderUri != null &&
                 !GameFolder.hasAllFilesAccess(getApplication())
             ) {
@@ -741,18 +772,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Instala um driver Vulkan Turnip a partir do zip AdrenoTools em [uri]:
-     * valida, extrai o `.so` para o armazenamento interno e persiste a
-     * escolha. Vale no próximo início do jogo. Em falha, [driverInstallError]
-     * recebe a mensagem (a UI mostra) e nada muda.
+     * Importa um driver Vulkan Turnip a partir de um zip AdrenoTools (ou
+     * `.so` avulso) em [uri], adicionando-o à biblioteca sem apagar os já
+     * instalados. O novo driver é selecionado automaticamente; a escolha
+     * vale no próximo início do jogo. Em falha, [driverInstallError] recebe
+     * a mensagem (a UI mostra) e nada muda.
      */
     fun installTurnipDriver(uri: Uri) {
+        if (driverInstallInProgress) return
         driverInstallError = null
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = TurnipDriver.install(getApplication(), uri)
+        driverInstallInProgress = true
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val result = withContext(Dispatchers.IO) { TurnipDriver.install(app, uri) }
+            driverInstallInProgress = false
             result.onSuccess { installed ->
-                settingsRepo.setCustomDriver(installed.soPath, installed.displayName)
-                LogStore.log("driver", "Turnip instalado: ${installed.displayName}")
+                installedDrivers = withContext(Dispatchers.IO) { TurnipDriver.list(app) }
+                settingsRepo.setCustomDriver(installed.soPath, installed.displayName, installed.id)
+                LogStore.log("driver", "Turnip instalado e selecionado: ${installed.displayName}")
             }.onFailure { error ->
                 driverInstallError = error.message ?: "falha desconhecida"
                 LogStore.log("driver", "instalação falhou: ${error.message}")
@@ -760,13 +797,57 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Remove o driver personalizado (volta ao driver Vulkan do sistema). */
-    fun clearCustomDriver() {
+    /** Seleciona um driver da biblioteca; `null` = driver Vulkan do sistema. */
+    fun selectTurnipDriver(id: String?) {
         viewModelScope.launch {
-            TurnipDriver.clear(getApplication())
-            settingsRepo.clearCustomDriver()
             driverInstallError = null
-            LogStore.log("driver", "driver personalizado removido; driver do sistema")
+            if (id == null) {
+                settingsRepo.clearCustomDriver()
+                LogStore.log("driver", "driver do sistema selecionado")
+                return@launch
+            }
+            val app = getApplication<Application>()
+            val driver = installedDrivers.firstOrNull { it.id == id }
+                ?: withContext(Dispatchers.IO) {
+                    TurnipDriver.list(app).firstOrNull { it.id == id }
+                }
+            if (driver == null) {
+                driverInstallError = "driver não encontrado na biblioteca"
+                return@launch
+            }
+            settingsRepo.setCustomDriver(driver.soPath, driver.displayName, driver.id)
+            LogStore.log("driver", "driver selecionado: ${driver.displayName} (${driver.soPath})")
+        }
+    }
+
+    /** Remove um driver da biblioteca; se era o ativo, volta ao sistema. */
+    fun deleteTurnipDriver(id: String) {
+        if (driverInstallInProgress) return
+        viewModelScope.launch {
+            driverInstallError = null
+            val app = getApplication<Application>()
+            val current = settings.value
+            val wasSelected = current.customDriverId == id ||
+                installedDrivers.firstOrNull { it.id == id }?.soPath?.let { it == current.customDriverPath } == true
+            withContext(Dispatchers.IO) { TurnipDriver.delete(app, id) }
+            installedDrivers = withContext(Dispatchers.IO) { TurnipDriver.list(app) }
+            if (wasSelected) {
+                settingsRepo.clearCustomDriver()
+                LogStore.log("driver", "driver ativo removido; voltando ao driver do sistema")
+            }
+            LogStore.log("driver", "driver removido da biblioteca: $id")
+        }
+    }
+
+    /** Compatibilidade: volta ao driver Vulkan do sistema. */
+    fun clearCustomDriver() = selectTurnipDriver(null)
+
+    /** Recarrega a biblioteca de drivers do disco. */
+    fun refreshDrivers() {
+        viewModelScope.launch {
+            installedDrivers = withContext(Dispatchers.IO) {
+                TurnipDriver.list(getApplication())
+            }
         }
     }
 

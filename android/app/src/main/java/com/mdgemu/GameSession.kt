@@ -709,6 +709,7 @@ class GameSession(private val appContext: android.content.Context) {
             // Jogos que rodam direto de um `.iso` escrevem num diretório de
             // trabalho sob o `filesDir` (o ISO é somente leitura).
             NativeBridge.nativeSetIsoWorkDir(appContext.filesDir.absolutePath)
+            NativeBridge.nativeSetNativeLibDir(appContext.applicationInfo.nativeLibraryDir)
             NativeBridge.nativeSetDriverPath(settings.customDriverPath)
             NativeBridge.nativeSetCmdlineArgs(settings.cmdlineArgs.ifBlank { null })
         }
