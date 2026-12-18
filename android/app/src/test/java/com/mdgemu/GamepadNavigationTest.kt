@@ -53,6 +53,7 @@ class GamepadNavigationTest {
 
     @Test
     fun `back on any drawer page returns to the list`() {
+        assertEquals(GameDrawerPage.List, drawerBackTarget(GameDrawerPage.SaveStates))
         assertEquals(GameDrawerPage.List, drawerBackTarget(GameDrawerPage.Performance))
         assertEquals(GameDrawerPage.List, drawerBackTarget(GameDrawerPage.Controls))
         assertEquals(GameDrawerPage.List, drawerBackTarget(GameDrawerPage.Video))

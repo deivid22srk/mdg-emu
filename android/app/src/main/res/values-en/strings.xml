@@ -137,6 +137,7 @@
     <string name="game_override_active">Override active</string>
     <string name="drawer_open_menu">Open game menu</string>
     <string name="drawer_category_game">Game</string>
+    <string name="drawer_category_save_states">Save states</string>
     <string name="drawer_restart_game">Restart</string>
     <string name="drawer_save_state">Save state</string>
     <string name="drawer_load_state">Load state</string>
@@ -258,7 +259,7 @@
     <string name="settings_fps_unlimited_short">∞</string>
     <string name="settings_fps_value">%1$d fps</string>
     <string name="settings_video">Video</string>
-    <string name="settings_video_summary">Direct3D 8 internal resolution.</string>
+    <string name="settings_video_summary">Direct3D 8 internal resolution and Vulkan driver (Turnip).</string>
     <string name="settings_resolution">Internal resolution</string>
     <string name="settings_resolution_summary">Backbuffer handed to Direct3D 8.</string>
     <string name="settings_resolution_summary_short">D3D8 internal backbuffer.</string>
@@ -268,13 +269,20 @@
     <string name="settings_resolution_480">480p</string>
     <string name="settings_resolution_note">Applies on restart. “Native” uses the real surface size.</string>
     <string name="settings_driver">Vulkan driver (Turnip)</string>
-    <string name="settings_driver_summary">Custom Mesa Turnip driver, in AdrenoTools package format (.zip).</string>
+    <string name="settings_driver_summary">Import multiple Mesa Turnip drivers (AdrenoTools .zip packages or .so files) and pick which one to use, or switch back to the system driver. Takes effect on the next game start.</string>
     <string name="settings_driver_system">System driver</string>
-    <string name="settings_driver_choose">Choose driver (.zip)</string>
-    <string name="settings_driver_remove">Remove</string>
-    <string name="settings_driver_note">The driver is extracted to the app storage and takes effect the next time the game starts. If loading fails, the game falls back to the system driver and the reason appears in the Log ("gpu android: ... driver=FALLBACK system (...)") line.</string>
-    <string name="settings_driver_missing">The selected driver file was not found (deleted?). Choose the package again.</string>
-    <string name="settings_driver_error">Failed to install the driver: %1$s</string>
+    <string name="settings_driver_system_summary">Adreno GPU with the stock driver of the device.</string>
+    <string name="settings_driver_installed_title">Imported drivers (%1$d)</string>
+    <string name="settings_driver_empty">No Turnip drivers imported yet.</string>
+    <string name="settings_driver_import">Import driver (.zip or .so)</string>
+    <string name="settings_driver_importing">Importing driver…</string>
+    <string name="settings_driver_active">Active</string>
+    <string name="settings_driver_delete">Delete driver</string>
+    <string name="settings_driver_delete_title">Delete "%1$s"?</string>
+    <string name="settings_driver_delete_body">The driver will be removed from app storage. If it is active, the system driver will be used.</string>
+    <string name="settings_driver_note">Drivers are extracted to internal app storage and loaded through libadrenotools (Turnip via Adreno Tools). The switch takes effect on the next game start.</string>
+    <string name="settings_driver_missing">The selected driver file was not found (deleted?). Select another driver or import it again.</string>
+    <string name="settings_driver_error">Failed to import the driver: %1$s</string>
     <string name="settings_controls">Controls</string>
     <string name="settings_controls_enabled">On-screen controls</string>
     <string name="settings_controls_enabled_summary">Shows the D-pad and buttons during a game.</string>
@@ -428,11 +436,23 @@
 
     <string name="saves_title">Save states</string>
     <string name="saves_empty_title">No save states yet</string>
-    <string name="saves_available_short">Slot 1</string>
-    <string name="saves_available_body">Save and load from the in-game menu (slot 1).</string>
-    <string name="saves_empty_body">In game, open the menu and tap Save state. Files show up here.</string>
+    <string name="saves_available_short">5 slots</string>
+    <string name="saves_available_body">Save and load from the in-game menu, with a thumbnail and date on each slot.</string>
+    <string name="saves_empty_body">In game, open the menu, go to Save states and tap Save state.</string>
+    <string name="saves_slot_title">Slot %1$d</string>
+    <string name="saves_slot_empty">Empty</string>
+    <string name="saves_slot_size">%1$d KB</string>
+    <string name="saves_usage">%1$d of %2$d slots used</string>
+    <string name="saves_drawer_hint">Save the exact point of the game in one of 5 slots. Load goes back instantly and resumes the game automatically.</string>
+    <string name="saves_outside_hint">Open the game and use its menu to save or load. Here you can view and delete save states.</string>
+    <string name="saves_saved_slot">State saved to slot %1$d.</string>
+    <string name="saves_loaded_slot">State loaded from slot %1$d.</string>
+    <string name="saves_timeout">Timed out talking to the emulator.</string>
+    <string name="saves_delete">Delete state</string>
+    <string name="saves_delete_title">Delete state in slot %1$d?</string>
+    <string name="saves_delete_body">The saved state and thumbnail for this slot will be removed.</string>
     <string name="saves_why_title">How does it work?</string>
-    <string name="saves_why_body">A state stores memory, CPU, clock, threads, open files, video and audio. Loading happens from the in-game menu, with the game open.</string>
+    <string name="saves_why_body">Each state stores memory, CPU, clock, threads, open files, video and audio, plus a thumbnail of the saved moment. Loading happens from the in-game menu, with the game open, and resumes automatically.</string>
 
     <string name="game_preparing">Preparing the game</string>
     <string name="game_preparing_body">Handing the surface to the native core and applying the configuration.</string>
@@ -474,7 +494,7 @@
     <string name="about_api_level">API %1$d</string>
     <string name="about_core_caps">What the core does today</string>
     <string name="about_core_caps_body">JIT/interpreter, internal resolution, instruction counter and loop limiting. The Android GPU and input backend is still in development.</string>
-    <string name="about_limitations_body">Limitations: no Android video presentation, no save states, muted audio and guest input not forwarded yet. No fake option is shown as functional.</string>
+    <string name="about_limitations_body">Limitations: no Android video presentation, muted audio and guest input not forwarded yet. No fake option is shown as functional.</string>
     <string name="about_licenses">Licenses</string>
     <string name="about_licenses_body">Material 3 Expressive and Jetpack Compose: Apache-2.0. Kotlin: Apache-2.0. Rust and crates: MIT/Apache-2.0. The user\'s game is not included or distributed.</string>
     <string name="about_logs">Session logs</string>

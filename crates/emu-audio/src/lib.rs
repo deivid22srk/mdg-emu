@@ -426,6 +426,118 @@ pub fn convert_format_pan(
     resample_linear(&ch, dst_channels, src_rate, dst_rate)
 }
 
+/// Resampler linear **com estado** para sinks de taxa fixa (AAudio/Pull).
+///
+/// O [`convert_format`] acima é stateless: resampleia cada push como se
+/// fosse um stream independente. No caminho Android o dreno do mixer
+/// empurra fatias de ~1 ms (dezenas de frames), então o arredondamento
+/// `floor(in_frames * dst_rate / src_rate)` perdia uma fração de frame a
+/// cada push (o stream saía ~2% mais curto/agudo que o AudioTrack/AAudio
+/// consumia, causando underruns constantes) e a interpolação reiniciava a
+/// fase em zero em cada push — descontinuidade a cada ~1 ms, ouvida como
+/// chiadeira contínua. Este conversor preserva a fase fracionária e o
+/// último frame entre chamadas: o stream de saída é contínuo e a taxa
+/// média é exata, independente do tamanho dos chunks.
+///
+/// `convert` recebe PCM no formato de origem (já com pan aplicado pelo
+/// mixer) e devolve no formato de destino (`dst_rate`, `dst_channels`).
+/// Trocar taxa/canais de origem zera o estado (novo stream).
+///
+/// Nota de merge (fase3 + audio-hiss-savestates): os dois lados
+/// corrigiram a chiadeira com resampler com estado. Os sinks Android
+/// (AAudio/Pull) usam o [`Resampler`] — fase racional exata em
+/// inteiros (sem deriva de `f64`) e `flush()` que emite o rabo até
+/// `round(N*dst/src)` — via `convert_stateful` no emu-android-jni.
+/// Este conversor fica como API pública testada (conversão de canais
+/// integrada + reset automático ao trocar o formato de origem).
+pub struct StreamConverter {
+    dst_rate: u32,
+    dst_channels: u16,
+    src_rate: u32,
+    src_channels: u16,
+    /// Janela de frames de origem já convertidos para `dst_channels`.
+    buf: Vec<i16>,
+    /// Posição (em frames de origem, relativa a `buf[0]`) do próximo frame
+    /// de saída a emitir.
+    pos: f64,
+}
+
+impl StreamConverter {
+    pub fn new(dst_rate: u32, dst_channels: u16) -> Self {
+        Self {
+            dst_rate,
+            dst_channels,
+            src_rate: 0,
+            src_channels: 0,
+            buf: Vec::new(),
+            pos: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.src_rate = 0;
+        self.src_channels = 0;
+        self.buf.clear();
+        self.pos = 0.0;
+    }
+
+    /// Converte um chunk de entrada; mantém fase/último frame entre pushes.
+    pub fn convert(&mut self, samples: &[i16], src_rate: u32, src_channels: u16) -> Vec<i16> {
+        if samples.is_empty()
+            || src_rate == 0
+            || src_channels == 0
+            || self.dst_rate == 0
+            || self.dst_channels == 0
+        {
+            return Vec::new();
+        }
+        if src_rate != self.src_rate || src_channels != self.src_channels {
+            self.buf.clear();
+            self.pos = 0.0;
+            self.src_rate = src_rate;
+            self.src_channels = src_channels;
+        }
+        let ch = self.dst_channels as usize;
+        let converted = convert_channels(samples, src_channels, self.dst_channels);
+        if converted.is_empty() {
+            return Vec::new();
+        }
+        if src_rate == self.dst_rate {
+            // Sem resample: o chunk inteiro sai direto (mantém o caminho
+            // idêntico ao convert_format quando a taxa já bate).
+            return converted;
+        }
+        self.buf.extend_from_slice(&converted);
+        let frames = self.buf.len() / ch;
+        let step = src_rate as f64 / self.dst_rate as f64;
+        let mut out = Vec::with_capacity(((frames as f64 / step).ceil() as usize + 2) * ch);
+        loop {
+            let i0 = self.pos.floor() as usize;
+            if i0 + 1 >= frames {
+                break;
+            }
+            let frac = (self.pos - i0 as f64) as f32;
+            let base0 = i0 * ch;
+            let base1 = (i0 + 1) * ch;
+            for c in 0..ch {
+                let a = self.buf[base0 + c] as f32;
+                let b = self.buf[base1 + c] as f32;
+                let v = a + (b - a) * frac;
+                out.push(v.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16);
+            }
+            self.pos += step;
+        }
+        // Descarta os frames já consumidos, mantendo o frame em
+        // `floor(pos)` para interpolar o primeiro frame do próximo chunk.
+        let keep = (self.pos.floor() as usize).min(frames.saturating_sub(1));
+        if keep > 0 {
+            self.buf.drain(..keep * ch);
+            self.pos -= keep as f64;
+        }
+        out
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Instrumentação de áudio (resumo por segundo no log exportado)
 // ---------------------------------------------------------------------------
@@ -1810,6 +1922,67 @@ mod tests {
             48 * 4,
             "header data_bytes acompanha o rabo"
         );
+    }
+
+    #[test]
+    fn stream_converter_preserva_taxa_e_fase_em_chunks_pequenos() {
+        // O caminho Android empurra ~1 ms por vez (22 frames mono a
+        // 22050 Hz). O conversor precisa manter a fase entre chunks:
+        // DC constante não pode virar ruído e a taxa média tem que ser
+        // 48000 Hz (o antigo convert_format por chunk perdia ~2%).
+        let mut conv = StreamConverter::new(48000, 2);
+        let mut out = Vec::new();
+        let chunk = vec![1000i16; 22];
+        let iters = 22050 * 10 / 22;
+        for _ in 0..iters {
+            out.extend(conv.convert(&chunk, 22050, 1));
+        }
+        assert!(out.iter().all(|&s| s == 1000), "DC constante não pode oscilar");
+        let in_frames = (iters * 22) as i64;
+        let expected = in_frames * 48000 / 22050;
+        let frames = out.len() / 2;
+        assert!(
+            (frames as i64 - expected).abs() <= 4,
+            "taxa média 48 kHz: {frames} frames estéreo (esperado ~{expected} para {in_frames} de entrada)"
+        );
+        // Mono vira estéreo com os dois canais iguais.
+        for f in out.chunks_exact(2) {
+            assert_eq!(f[0], f[1]);
+        }
+    }
+
+    #[test]
+    fn stream_converter_chunked_igual_ao_bloco_inteiro() {
+        let input: Vec<i16> = (0..4410).map(|i| ((i % 100) * 200) as i16).collect();
+        let mut whole = StreamConverter::new(48000, 2);
+        let out_whole = whole.convert(&input, 22050, 1);
+        let mut chunked = StreamConverter::new(48000, 2);
+        let mut out_chunks = Vec::new();
+        for part in input.chunks(22) {
+            out_chunks.extend(chunked.convert(part, 22050, 1));
+        }
+        assert_eq!(out_whole, out_chunks);
+        // Estéreo 44100 -> estéreo 48000 também mantém a fase entre chunks.
+        let stereo: Vec<i16> = (0..4410).flat_map(|i| [((i % 50) * 100) as i16, -((i % 50) * 100) as i16]).collect();
+        let mut a = StreamConverter::new(48000, 2);
+        let whole = a.convert(&stereo, 44100, 2);
+        let mut b = StreamConverter::new(48000, 2);
+        let mut chunked = Vec::new();
+        for part in stereo.chunks(44) {
+            chunked.extend(b.convert(part, 44100, 2));
+        }
+        assert_eq!(whole, chunked);
+    }
+
+    #[test]
+    fn stream_converter_reseta_ao_trocar_formato_de_origem() {
+        let mut conv = StreamConverter::new(48000, 2);
+        let first = conv.convert(&[100, 100, 100, 100], 22050, 1);
+        assert!(!first.is_empty());
+        // Mudar taxa/canais começa um stream novo (não mistura fase antiga).
+        let second = conv.convert(&[500, 500, 500, 500], 44100, 2);
+        assert_eq!(second.len(), 4);
+        assert!(second.iter().all(|&s| s == 500));
     }
 
     /// Serializa os testes que tocam o sink global / mixer global (estado

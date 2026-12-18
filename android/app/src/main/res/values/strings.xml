@@ -145,6 +145,7 @@
     <string name="game_override_active">Override ativo</string>
     <string name="drawer_open_menu">Abrir menu do jogo</string>
     <string name="drawer_category_game">Jogo</string>
+    <string name="drawer_category_save_states">Estados salvos</string>
     <string name="drawer_restart_game">Reiniciar</string>
     <string name="drawer_save_state">Salvar estado</string>
     <string name="drawer_load_state">Carregar estado</string>
@@ -268,7 +269,7 @@
     <string name="settings_fps_unlimited_short">∞</string>
     <string name="settings_fps_value">%1$d fps</string>
     <string name="settings_video">Vídeo</string>
-    <string name="settings_video_summary">Resolução interna do Direct3D 8.</string>
+    <string name="settings_video_summary">Resolução interna do Direct3D 8 e driver Vulkan (Turnip).</string>
     <string name="settings_resolution">Resolução interna</string>
     <string name="settings_resolution_summary">Backbuffer entregue ao Direct3D 8.</string>
     <string name="settings_resolution_summary_short">Backbuffer interno do D3D8.</string>
@@ -278,13 +279,20 @@
     <string name="settings_resolution_480">480p</string>
     <string name="settings_resolution_note">Aplica ao reiniciar. “Nativa” usa o tamanho real da superfície.</string>
     <string name="settings_driver">Driver Vulkan (Turnip)</string>
-    <string name="settings_driver_summary">Driver Mesa Turnip personalizado, no formato de pacote AdrenoTools (.zip).</string>
+    <string name="settings_driver_summary">Importe vários drivers Mesa Turnip (pacotes AdrenoTools .zip ou .so) e escolha qual usar, ou volte ao driver do sistema. Vale no próximo início do jogo.</string>
     <string name="settings_driver_system">Driver do sistema</string>
-    <string name="settings_driver_choose">Escolher driver (.zip)</string>
-    <string name="settings_driver_remove">Remover</string>
-    <string name="settings_driver_note">O driver é extraído para o armazenamento do app e passa a valer no próximo início do jogo. Se o carregamento falhar, o jogo volta ao driver do sistema e o motivo aparece no Log (linha "gpu android: ... driver=FALLBACK sistema (...)").</string>
-    <string name="settings_driver_missing">O arquivo do driver selecionado não foi encontrado (foi apagado?). Escolha o pacote novamente.</string>
-    <string name="settings_driver_error">Falha ao instalar o driver: %1$s</string>
+    <string name="settings_driver_system_summary">GPU Adreno com o driver proprietário do aparelho.</string>
+    <string name="settings_driver_installed_title">Drivers importados (%1$d)</string>
+    <string name="settings_driver_empty">Nenhum driver Turnip importado ainda.</string>
+    <string name="settings_driver_import">Importar driver (.zip ou .so)</string>
+    <string name="settings_driver_importing">Importando driver…</string>
+    <string name="settings_driver_active">Ativo</string>
+    <string name="settings_driver_delete">Apagar driver</string>
+    <string name="settings_driver_delete_title">Apagar "%1$s"?</string>
+    <string name="settings_driver_delete_body">O driver será removido do armazenamento do app. Se ele estiver ativo, o driver do sistema volta a valer.</string>
+    <string name="settings_driver_note">Os drivers são extraídos para o armazenamento interno e carregados pelo libadrenotools (Turnip via Adreno Tools). A troca vale no próximo início do jogo.</string>
+    <string name="settings_driver_missing">O arquivo do driver selecionado não foi encontrado (foi apagado?). Selecione outro driver ou importe novamente.</string>
+    <string name="settings_driver_error">Falha ao importar o driver: %1$s</string>
     <string name="settings_controls">Controles</string>
     <string name="settings_controls_enabled">Controles na tela</string>
     <string name="settings_controls_enabled_summary">Mostra D-pad e botões durante o jogo.</string>
@@ -442,11 +450,23 @@
     <!-- Estados salvos -->
     <string name="saves_title">Estados salvos</string>
     <string name="saves_empty_title">Nenhum estado salvo ainda</string>
-    <string name="saves_available_short">Slot 1</string>
-    <string name="saves_available_body">Salvar e carregar pelo menu do jogo (slot 1).</string>
-    <string name="saves_empty_body">Durante o jogo, abra o menu e toque em Salvar estado. Os arquivos aparecem aqui.</string>
+    <string name="saves_available_short">5 slots</string>
+    <string name="saves_available_body">Salvar e carregar pelo menu do jogo, com miniatura e data em cada slot.</string>
+    <string name="saves_empty_body">Durante o jogo, abra o menu, entre em Estados salvos e toque em Salvar estado.</string>
+    <string name="saves_slot_title">Slot %1$d</string>
+    <string name="saves_slot_empty">Vazio</string>
+    <string name="saves_slot_size">%1$d KB</string>
+    <string name="saves_usage">%1$d de %2$d slots usados</string>
+    <string name="saves_drawer_hint">Salve o ponto exato do jogo em um dos 5 slots. Carregar volta na hora e retoma o jogo sozinho.</string>
+    <string name="saves_outside_hint">Abra o jogo e use o menu dele para salvar ou carregar. Aqui você pode ver e apagar os estados salvos.</string>
+    <string name="saves_saved_slot">Estado salvo no slot %1$d.</string>
+    <string name="saves_loaded_slot">Estado carregado do slot %1$d.</string>
+    <string name="saves_timeout">Tempo esgotado ao falar com o emulador.</string>
+    <string name="saves_delete">Apagar estado</string>
+    <string name="saves_delete_title">Apagar estado do slot %1$d?</string>
+    <string name="saves_delete_body">O estado salvo e a miniatura desse slot serão removidos.</string>
     <string name="saves_why_title">Como funciona?</string>
-    <string name="saves_why_body">O estado guarda memória, CPU, relógio, threads, arquivos abertos, vídeo e áudio. Carregar é pelo menu do jogo, com o jogo aberto.</string>
+    <string name="saves_why_body">Cada estado guarda memória, CPU, relógio, threads, arquivos abertos, vídeo e áudio, além de uma miniatura do instante salvo. Carregar é pelo menu do jogo, com o jogo aberto, e retoma automaticamente.</string>
 
     <!-- Jogo / overlay -->
     <string name="game_preparing">Preparando o jogo</string>
@@ -491,7 +511,7 @@
     <string name="about_api_level">API %1$d</string>
     <string name="about_core_caps">O que o núcleo faz hoje</string>
     <string name="about_core_caps_body">JIT/interpretador, resolução interna, contador de instruções e limitação do laço. O backend Android de GPU e input ainda está em desenvolvimento.</string>
-    <string name="about_limitations_body">Limitações: sem apresentação de vídeo Android, sem save states, áudio mudo e entrada do guest ainda não encaminhada. Nenhuma opção falsa é mostrada como funcional.</string>
+    <string name="about_limitations_body">Limitações: sem apresentação de vídeo Android, áudio mudo e entrada do guest ainda não encaminhada. Nenhuma opção falsa é mostrada como funcional.</string>
     <string name="about_licenses">Licenças</string>
     <string name="about_licenses_body">Material 3 Expressive e Jetpack Compose: Apache-2.0. Kotlin: Apache-2.0. Rust e crates: MIT/Apache-2.0. O jogo do usuário não é incluído nem distribuído.</string>
     <string name="about_logs">Logs da sessão</string>
