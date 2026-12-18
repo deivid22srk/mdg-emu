@@ -31,6 +31,7 @@
     <string name="action_resume">Retomar</string>
     <string name="action_retry">Tentar de novo</string>
     <string name="action_save">Salvar</string>
+    <string name="action_load">Carregar</string>
     <string name="action_skip">Pular</string>
 
     <!-- Onboarding -->

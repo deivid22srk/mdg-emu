@@ -41,8 +41,8 @@ import com.mdgemu.ui.theme.spacing
 
 /**
  * Seções de configuração por jogo, compartilhadas pela tela de
- * configurações do jogo ([GameSettingsScreen]) e pelo drawer do jogo
- * ([GameDrawerSheet]). São só apresentação: o estado (override corrente,
+ * configurações do jogo ([GameSettingsScreen]) e pela tela de pausa do
+ * jogo ([GamePauseOverlay]). São só apresentação: o estado (override corrente,
  * texto dos args) vive em quem chama, e toda persistência passa por
  * [AppViewModel.setGameOverride] via [onSave].
  */

@@ -9,6 +9,12 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,19 +34,16 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Button
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -96,11 +99,11 @@ import java.util.Locale
 /**
  * Tela do jogo: SurfaceView + StatsPill (TopStart) + botão de menu
  * discreto (TopCenter) + overlay de controles (gamepad ou teclado virtual).
- * O menu é um [ModalNavigationDrawer] com categorias (ver
- * [GameDrawerSheet]); a antiga pílula flutuante e a sheet de pausa foram
- * removidas — o conteúdo útil (Retomar/Sair/quick settings) migrou para o
- * drawer. Abrir o drawer pausa o jogo; fechar não retoma sozinho — só o
- * botão Retomar retoma.
+ * O menu é uma tela de pausa por cima do jogo ([GamePauseOverlay]), no
+ * estilo PPSSPP: o jogo fica visível atrás, os 5 save states ficam à
+ * mostra e o menu principal é curto (Continuar/Configurações/Reiniciar/
+ * Sair); as configurações abrem num segundo nível. Abrir a pausa congela
+ * o jogo; Continuar/Voltar retoma.
  */
 @Composable
 fun GameScreen(
@@ -119,8 +122,8 @@ fun GameScreen(
     val context = LocalContext.current
     var surfaceWidth by remember { mutableIntStateOf(0) }
     var surfaceHeight by remember { mutableIntStateOf(0) }
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    var drawerPage by remember { mutableStateOf(GameDrawerPage.List) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var settingsPage by remember { mutableStateOf<GameDrawerPage?>(null) }
     var nameEntryOpen by remember { mutableStateOf(false) }
     var nameText by remember { mutableStateOf("") }
     var confirmEnter by remember { mutableStateOf(true) }
@@ -130,14 +133,14 @@ fun GameScreen(
     val physicalGamepadConnected by viewModel.physicalGamepadConnected.collectAsStateWithLifecycle()
     // Com o drawer ou o diálogo de nome aberto, o pad opera a UI (foco/
     // voltar) em vez de ir para o guest (ver MainActivity.routeToGuest).
-    LaunchedEffect(drawerState.isOpen, nameEntryOpen) {
-        viewModel.setGamepadUiCapture(drawerState.isOpen || nameEntryOpen)
+    LaunchedEffect(menuOpen, nameEntryOpen) {
+        viewModel.setGamepadUiCapture(menuOpen || nameEntryOpen)
     }
-    // Foco inicial do drawer no Retomar, para o D-pad do gamepad (ou do
-    // teclado) operar o drawer sem um primeiro toque na tela.
-    val drawerFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(drawerState.isOpen) {
-        if (drawerState.isOpen) drawerFocusRequester.requestFocus()
+    // Foco inicial da pausa em Continuar, para o D-pad do gamepad (ou do
+    // teclado) operar a tela de pausa sem um primeiro toque.
+    val resumeFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(menuOpen) {
+        if (menuOpen) resumeFocusRequester.requestFocus()
     }
     // effectiveFor aloca um EffectiveSettings novo; cacheia por
     // settings/jogo para o overlay não recompor à toa.
@@ -171,35 +174,37 @@ fun GameScreen(
         if (state !is GameRuntimeState.Running) stickMapper.releaseAll()
     }
 
-    fun openDrawer() {
-        drawerPage = GameDrawerPage.List
+    fun openMenu() {
+        settingsPage = null
         session.refreshSaveSlots()
         session.clearSaveFeedback()
         viewModel.pauseGame()
-        scope.launch { drawerState.open() }
+        menuOpen = true
     }
 
-    fun resumeFromDrawer() {
-        scope.launch { drawerState.close() }.invokeOnCompletion {
-            viewModel.resumeGame()
-        }
+    fun resumeFromMenu() {
+        menuOpen = false
+        settingsPage = null
+        viewModel.resumeGame()
     }
 
-    // Carregar um save state termina com o jogo retomando sozinho: fecha o
-    // drawer e chama resumeGame() (antes o texto ficava preso em
+    // Carregar um save state termina com o jogo retomando sozinho: fecha a
+    // pausa e chama resumeGame() (antes o texto ficava preso em
     // "Carregando estado…" e o usuário precisava tocar em Retomar).
     var handledLoadToken by remember { mutableIntStateOf(0) }
     LaunchedEffect(session.loadCompletedToken) {
         if (session.loadCompletedToken != handledLoadToken) {
             handledLoadToken = session.loadCompletedToken
-            drawerState.close()
+            menuOpen = false
+            settingsPage = null
             viewModel.resumeGame()
         }
     }
 
-    fun restartFromDrawer() {
+    fun restartFromMenu() {
         val game = viewModel.selectedGame ?: return
-        scope.launch { drawerState.close() }
+        menuOpen = false
+        settingsPage = null
         viewModel.prepareGame(game)
     }
 
@@ -224,14 +229,14 @@ fun GameScreen(
         viewModel.pauseGame()
     }
 
-    // Voltar com o drawer fechado: erro/fim sai do jogo; senão abre o
-    // drawer pausado (o que a sheet de pausa fazia antes).
-    BackHandler(enabled = !drawerState.isOpen) {
+    // Voltar com a pausa fechada: erro/fim sai do jogo; senão abre a
+    // tela de pausa (o jogo congela atrás).
+    BackHandler(enabled = !menuOpen) {
         if (state is GameRuntimeState.Error || state == GameRuntimeState.Finished) {
             viewModel.exitGame()
             onExit()
         } else {
-            openDrawer()
+            openMenu()
         }
     }
 
@@ -246,36 +251,12 @@ fun GameScreen(
 
     LaunchedEffect(state) {
         if (state is GameRuntimeState.Error || state == GameRuntimeState.Finished) {
-            scope.launch { drawerState.close() }
-            drawerPage = GameDrawerPage.List
+            menuOpen = false
+            settingsPage = null
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        // Sem gesto de borda: o swipe da borda brigaria com o D-pad.
-        gesturesEnabled = false,
-        drawerContent = {
-            GameDrawerSheet(
-                viewModel = viewModel,
-                session = session,
-                state = state,
-                surfaceWidth = surfaceWidth,
-                surfaceHeight = surfaceHeight,
-                page = drawerPage,
-                onPageChange = { drawerPage = it },
-                onResume = { resumeFromDrawer() },
-                onRestart = { restartFromDrawer() },
-                resumeFocusRequester = drawerFocusRequester,
-                onOpenControlProfiles = onOpenControlProfiles,
-                onExit = {
-                    viewModel.exitGame()
-                    onExit()
-                },
-            )
-        },
-    ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
             GameSurface(
                 session = session,
                 onSurfaceSize = { width, height ->
@@ -284,7 +265,7 @@ fun GameScreen(
                 },
             )
 
-            if (settings.showFps) {
+            if (settings.showFps && !menuOpen) {
                 // Deslocado para a direita do ombro L (canto superior
                 // esquerdo do overlay): antes o L ficava sobre o HUD.
                 val clearShoulder = settings.touchControlsEnabled &&
@@ -308,7 +289,9 @@ fun GameScreen(
                 )
             }
 
-            if (state is GameRuntimeState.Running || state is GameRuntimeState.Paused) {
+            if (!menuOpen &&
+                (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
+            ) {
                 // Um único botão pequeno e semi-transparente no topo, entre
                 // o StatsPill (TopStart) e o ombro R (TopEnd) — não cobre o
                 // centro da tela. Abre o drawer pausado. Alfa 0.55, igual
@@ -324,7 +307,7 @@ fun GameScreen(
                     contentColor = Color.White,
                 ) {
                     Row {
-                        IconButton(onClick = { openDrawer() }) {
+                        IconButton(onClick = { openMenu() }) {
                             Icon(Icons.Filled.Menu, contentDescription = stringResource(R.string.drawer_open_menu))
                         }
                         IconButton(onClick = { nameEntryOpen = true }) {
@@ -396,7 +379,7 @@ fun GameScreen(
                 )
             }
 
-            if (settings.touchControlsEnabled &&
+            if (!menuOpen && settings.touchControlsEnabled &&
                 (state is GameRuntimeState.Running || state is GameRuntimeState.Paused)
             ) {
                 // Perfil com elementos visíveis desenha na camada de
@@ -618,19 +601,44 @@ fun GameScreen(
                 )
                 else -> Unit
             }
-        }
+
+            // Tela de pausa por cima do jogo (papel + jogo visível atrás),
+            // no estilo PPSSPP; o jogo só é retomado por Continuar/Voltar.
+            AnimatedVisibility(
+                visible = menuOpen,
+                enter = fadeIn(animationSpec = tween(180)) +
+                    scaleIn(initialScale = 0.97f, animationSpec = tween(220)),
+                exit = fadeOut(animationSpec = tween(140)) +
+                    scaleOut(targetScale = 0.98f, animationSpec = tween(160)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                GamePauseOverlay(
+                    viewModel = viewModel,
+                    session = session,
+                    state = state,
+                    settingsPage = settingsPage,
+                    onPageChange = { settingsPage = it },
+                    onResume = { resumeFromMenu() },
+                    onRestart = { restartFromMenu() },
+                    onExit = {
+                        viewModel.exitGame()
+                        onExit()
+                    },
+                    onOpenControlProfiles = onOpenControlProfiles,
+                    resumeFocusRequester = resumeFocusRequester,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
     }
 
-    // Voltar com o drawer aberto — declarado DEPOIS do drawer para ganhar
-    // do back handler interno do ModalNavigationDrawer: nível 2 volta para
-    // a lista (edição volta para Controles); nível 1 fecha o drawer (o
-    // jogo continua pausado).
-    BackHandler(enabled = drawerState.isOpen) {
-        val target = drawerBackTarget(drawerPage)
-        if (target == null) {
-            scope.launch { drawerState.close() }
+    // Voltar com a pausa aberta: na tela principal retoma o jogo; nas
+    // configurações volta um nível (categoria → lista → pausa).
+    BackHandler(enabled = menuOpen) {
+        val page = settingsPage
+        if (page == null) {
+            resumeFromMenu()
         } else {
-            drawerPage = target
+            settingsPage = drawerBackTarget(page)
         }
     }
 }
