@@ -17,6 +17,10 @@ import androidx.compose.ui.graphics.Color
 /** Semente da marca (Material 3 baseline). */
 val BrandSeed = Color(0xFF6750A4)
 
+/** Papel da tela de pausa (claro/escuro) — tokens do efeito de papel. */
+val PaperLight = Color(0xFFF4EBDC)
+val PaperDark = Color(0xFF231F1A)
+
 val LightColors = lightColorScheme(
     primary = BrandSeed,
     onPrimary = Color.White,

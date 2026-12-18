@@ -471,6 +471,14 @@ private fun DetailsBody(
 }
 
 @Composable
+fun aspectRatioLabel(mode: com.mdgemu.data.AspectRatioMode): String = when (mode) {
+    com.mdgemu.data.AspectRatioMode.FILL -> stringResource(R.string.settings_aspect_ratio_fill)
+    com.mdgemu.data.AspectRatioMode.RATIO_16_9 -> stringResource(R.string.settings_aspect_ratio_16_9)
+    com.mdgemu.data.AspectRatioMode.RATIO_4_3 -> stringResource(R.string.settings_aspect_ratio_4_3)
+    com.mdgemu.data.AspectRatioMode.RATIO_21_9 -> stringResource(R.string.settings_aspect_ratio_21_9)
+}
+
+@Composable
 fun resolutionLabel(resolution: Resolution): String = when (resolution) {
     Resolution.NATIVE -> stringResource(R.string.settings_resolution_native)
     Resolution.P720 -> stringResource(R.string.settings_resolution_720)

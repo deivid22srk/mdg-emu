@@ -85,6 +85,8 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setResolution(resolution: Resolution) = edit { it[KEY_RESOLUTION] = resolution.id }
 
+    suspend fun setAspectRatio(mode: AspectRatioMode) = edit { it[KEY_ASPECT_RATIO] = mode.id }
+
     suspend fun setShowFps(enabled: Boolean) = edit { it[KEY_SHOW_FPS] = enabled }
 
     suspend fun setTouchControlsEnabled(enabled: Boolean) = edit { it[KEY_TOUCH] = enabled }
@@ -330,6 +332,7 @@ class SettingsRepository(private val context: Context) {
         prefs.remove(KEY_CPU)
         prefs.remove(KEY_FPS)
         prefs.remove(KEY_RESOLUTION)
+        prefs.remove(KEY_ASPECT_RATIO)
         prefs.remove(KEY_SHOW_FPS)
         prefs.remove(KEY_TOUCH)
         prefs.remove(KEY_TOUCH_OPACITY)
@@ -369,6 +372,7 @@ class SettingsRepository(private val context: Context) {
         cpuMode = CpuMode.fromId(prefs[KEY_CPU]),
         fpsLimit = prefs[KEY_FPS] ?: AppSettings.DEFAULT_FPS,
         resolution = Resolution.fromId(prefs[KEY_RESOLUTION]),
+        aspectRatio = AspectRatioMode.fromId(prefs[KEY_ASPECT_RATIO]),
         showFps = prefs[KEY_SHOW_FPS] ?: true,
         touchControlsEnabled = prefs[KEY_TOUCH] ?: true,
         touchOpacity = prefs[KEY_TOUCH_OPACITY] ?: AppSettings.DEFAULT_TOUCH_OPACITY,
@@ -427,6 +431,7 @@ class SettingsRepository(private val context: Context) {
         private val KEY_CPU = stringPreferencesKey("cpu_mode")
         private val KEY_FPS = intPreferencesKey("fps_limit")
         private val KEY_RESOLUTION = stringPreferencesKey("resolution")
+        private val KEY_ASPECT_RATIO = stringPreferencesKey("aspect_ratio")
         private val KEY_SHOW_FPS = booleanPreferencesKey("show_fps")
         private val KEY_TOUCH = booleanPreferencesKey("touch_controls")
         private val KEY_TOUCH_OPACITY = floatPreferencesKey("touch_opacity")

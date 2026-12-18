@@ -36,6 +36,8 @@ data class AppSettings(
     val cpuMode: CpuMode = CpuMode.JIT,
     val fpsLimit: Int = DEFAULT_FPS,
     val resolution: Resolution = Resolution.NATIVE,
+    /** Proporção da área de jogo na tela (Preencher/16:9/4:3/21:9). */
+    val aspectRatio: AspectRatioMode = AspectRatioMode.FILL,
     val showFps: Boolean = true,
     val touchControlsEnabled: Boolean = true,
     val touchOpacity: Float = DEFAULT_TOUCH_OPACITY,
@@ -117,6 +119,7 @@ data class AppSettings(
             cpuMode = gameOverride?.cpuMode ?: cpuMode,
             fpsLimit = gameOverride?.fpsLimit ?: fpsLimit,
             resolution = gameOverride?.resolution ?: resolution,
+            aspectRatio = aspectRatio,
             touchScale = gameOverride?.touchScale ?: touchScale,
             touchOpacity = touchOpacity,
             leftHanded = leftHanded,
@@ -241,6 +244,24 @@ enum class CpuMode(val id: String, val wire: Int, val jit: Boolean) {
 }
 
 /**
+ * Proporção da área de jogo na tela. FILL estica/preenche a tela inteira
+ * (comportamento histórico); as demais letras/pilares (letterbox) mantêm a
+ * proporção escolhida com barras pretas nas sobras.
+ */
+enum class AspectRatioMode(val id: String, val ratio: Float?) {
+    FILL("fill", null),
+    RATIO_16_9("16_9", 16f / 9f),
+    RATIO_4_3("4_3", 4f / 3f),
+    RATIO_21_9("21_9", 21f / 9f),
+    ;
+
+    companion object {
+        fun fromId(id: String?): AspectRatioMode =
+            entries.firstOrNull { it.id == id } ?: FILL
+    }
+}
+
+/**
  * Resolução interna entregue ao D3D8 (`Machine::display`). NATIVE usa o
  * tamanho real da SurfaceView; as demais fixam o backbuffer.
  */
@@ -284,6 +305,8 @@ data class EffectiveSettings(
     val cpuMode: CpuMode,
     val fpsLimit: Int,
     val resolution: Resolution,
+    /** Proporção da área de jogo na tela (Preencher/16:9/4:3/21:9). */
+    val aspectRatio: AspectRatioMode = AspectRatioMode.FILL,
     val touchScale: Float,
     val touchOpacity: Float,
     val leftHanded: Boolean,

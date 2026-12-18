@@ -262,6 +262,13 @@
     <string name="settings_video">Video</string>
     <string name="settings_video_summary">Direct3D 8 internal resolution and Vulkan driver (Turnip).</string>
     <string name="settings_resolution">Internal resolution</string>
+    <string name="settings_aspect_ratio">Screen aspect ratio</string>
+    <string name="settings_aspect_ratio_summary">How the game image fits the screen.</string>
+    <string name="settings_aspect_ratio_fill">Fill</string>
+    <string name="settings_aspect_ratio_16_9">16:9</string>
+    <string name="settings_aspect_ratio_4_3">4:3</string>
+    <string name="settings_aspect_ratio_21_9">21:9</string>
+    <string name="settings_aspect_ratio_note">Applies immediately. Fill uses the whole screen (current behavior); the others keep the chosen aspect with black bars.</string>
     <string name="settings_resolution_summary">Backbuffer handed to Direct3D 8.</string>
     <string name="settings_resolution_summary_short">D3D8 internal backbuffer.</string>
     <string name="settings_resolution_native">Native</string>

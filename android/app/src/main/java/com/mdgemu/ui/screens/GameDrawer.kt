@@ -574,7 +574,7 @@ private fun TouchMouseControlsSections(
     }
 }
 
-/** Vídeo: só o mostrar FPS — a resolução fica em Desempenho. */
+/** Vídeo: FPS, proporção da tela (a resolução interna fica em Desempenho). */
 @Composable
 private fun VideoDrawerPage(
     settings: AppSettings,
@@ -588,6 +588,35 @@ private fun VideoDrawerPage(
                 checked = settings.showFps,
                 onCheckedChange = viewModel::setShowFps,
             )
+            SettingsDivider()
+            Column(Modifier.padding(MaterialTheme.spacing.xl)) {
+                Text(
+                    text = stringResource(R.string.settings_aspect_ratio),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = stringResource(R.string.settings_aspect_ratio_summary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(MaterialTheme.spacing.md))
+                val aspectOptions = com.mdgemu.data.AspectRatioMode.entries.map {
+                    aspectRatioLabel(it)
+                }
+                OptionPillRow(
+                    options = aspectOptions,
+                    selectedIndex = com.mdgemu.data.AspectRatioMode.entries.indexOf(settings.aspectRatio),
+                    onSelected = { index ->
+                        viewModel.setAspectRatio(com.mdgemu.data.AspectRatioMode.entries[index])
+                    },
+                )
+                Spacer(Modifier.height(MaterialTheme.spacing.sm))
+                Text(
+                    text = stringResource(R.string.settings_aspect_ratio_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             SettingsDivider()
             Text(
                 text = stringResource(R.string.drawer_video_resolution_note),

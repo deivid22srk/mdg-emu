@@ -201,6 +201,40 @@ pub fn load_custom_entry(path: &str) -> Result<ash::Entry, String> {
     }
 }
 
+/// `true` se o `.so` do driver personalizado está mapeado no processo
+/// (`/proc/self/maps`). É a prova direta de que o hook do libadrenotools
+/// carregou o Turnip em vez de cair no ICD do sistema — o nome do device
+/// não serve para isso porque forks do Turnip se anunciam como
+/// "PurpleVK-public Adreno (TM) ..." / "Adreno (TM) ...".
+#[cfg(target_os = "android")]
+pub fn custom_driver_loaded(path: &str) -> bool {
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+        return false;
+    };
+    let file_name = std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned());
+    let marker = file_name.as_ref().map(|n| format!("/{n}"));
+    maps.lines().any(|line| {
+        let Some(idx) = line.find('/') else {
+            return false;
+        };
+        let mapped = &line[idx..];
+        if !mapped.contains(".so") {
+            return false;
+        }
+        mapped.contains(path)
+            || marker
+                .as_deref()
+                .is_some_and(|m| mapped.trim_end().ends_with(m) || mapped.contains(m))
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn custom_driver_loaded(_path: &str) -> bool {
+    false
+}
+
 /// Fora do Android não há `libadrenotools`: sempre `Err` (o chamador usa o
 /// driver do sistema, com o motivo no status).
 #[cfg(not(target_os = "android"))]

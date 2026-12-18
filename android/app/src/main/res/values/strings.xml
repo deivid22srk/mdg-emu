@@ -272,6 +272,13 @@
     <string name="settings_video">Vídeo</string>
     <string name="settings_video_summary">Resolução interna do Direct3D 8 e driver Vulkan (Turnip).</string>
     <string name="settings_resolution">Resolução interna</string>
+    <string name="settings_aspect_ratio">Proporção da tela</string>
+    <string name="settings_aspect_ratio_summary">Como a imagem do jogo se ajusta à tela.</string>
+    <string name="settings_aspect_ratio_fill">Preencher</string>
+    <string name="settings_aspect_ratio_16_9">16:9</string>
+    <string name="settings_aspect_ratio_4_3">4:3</string>
+    <string name="settings_aspect_ratio_21_9">21:9</string>
+    <string name="settings_aspect_ratio_note">Muda na hora. Preencher ocupa toda a tela (comportamento atual); as outras opções mantêm a proporção escolhida com barras pretas.</string>
     <string name="settings_resolution_summary">Backbuffer entregue ao Direct3D 8.</string>
     <string name="settings_resolution_summary_short">Backbuffer interno do D3D8.</string>
     <string name="settings_resolution_native">Nativa</string>

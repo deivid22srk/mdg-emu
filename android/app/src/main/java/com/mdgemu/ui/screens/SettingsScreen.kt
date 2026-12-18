@@ -509,6 +509,33 @@ private fun VideoSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(MaterialTheme.spacing.lg))
+            Text(
+                text = stringResource(R.string.settings_aspect_ratio),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                text = stringResource(R.string.settings_aspect_ratio_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(MaterialTheme.spacing.md))
+            val aspectOptions = com.mdgemu.data.AspectRatioMode.entries.map {
+                aspectRatioLabel(it)
+            }
+            OptionPillRow(
+                options = aspectOptions,
+                selectedIndex = com.mdgemu.data.AspectRatioMode.entries.indexOf(settings.aspectRatio),
+                onSelected = { index ->
+                    viewModel.setAspectRatio(com.mdgemu.data.AspectRatioMode.entries[index])
+                },
+            )
+            Spacer(Modifier.height(MaterialTheme.spacing.sm))
+            Text(
+                text = stringResource(R.string.settings_aspect_ratio_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

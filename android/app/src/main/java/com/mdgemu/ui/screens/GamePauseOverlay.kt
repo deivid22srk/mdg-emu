@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,10 +29,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Gamepad
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -43,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -55,6 +60,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -66,19 +72,22 @@ import com.mdgemu.R
 import com.mdgemu.SAVE_SLOT_COUNT
 import com.mdgemu.SaveSlotInfo
 import com.mdgemu.ui.components.SavePreviewImage
+import com.mdgemu.ui.theme.PaperDark
+import com.mdgemu.ui.theme.PaperLight
 import com.mdgemu.ui.theme.spacing
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Tela de pausa no estilo PPSSPP: fica POR CIMA do jogo (que continua
- * visível atrás, escurecido), em painéis de papel com textura sutil.
+ * Tela de pausa no estilo PPSSPP: preenche a tela inteira por cima do jogo
+ * (que fica visível atrás com opacidade moderada), num papel quente com
+ * textura de fibras/grãos, sombra nas bordas e layout organizado.
  *
- * A tela principal é limpa: à esquerda os 5 slots de save state (miniatura,
- * data, Salvar/Carregar) e à direita o menu curto (Continuar, Configurações
- * do jogo, Reiniciar, Sair). As configurações ficam num segundo nível,
- * acessível só por "Configurações do jogo", para não poluir a pausa.
+ * Home: à esquerda os 5 save states (miniatura, data, Salvar/Carregar) e à
+ * direita o menu curto (Continuar/Configurações do jogo/Reiniciar/Sair).
+ * Configurações: painel de duas colunas — categorias à esquerda, opções da
+ * categoria selecionada à direita — sem poluir a pausa.
  */
 @Composable
 fun GamePauseOverlay(
@@ -94,20 +103,12 @@ fun GamePauseOverlay(
     resumeFocusRequester: FocusRequester?,
     modifier: Modifier = Modifier,
 ) {
-    val scrim = MaterialTheme.colorScheme.scrim
-    // Consome os toques para nada atravessar para o jogo/controles atrás.
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val blocker = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        scrim.copy(alpha = 0.62f),
-                        scrim.copy(alpha = 0.46f),
-                    ),
-                ),
-            )
+            .paperBackdrop(dark)
             .clickable(
                 interactionSource = blocker,
                 indication = null,
@@ -118,53 +119,20 @@ fun GamePauseOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.displayCutout)
-                .padding(MaterialTheme.spacing.md),
+                .padding(
+                    horizontal = MaterialTheme.spacing.xl,
+                    vertical = MaterialTheme.spacing.lg,
+                ),
         ) {
             val wide = maxWidth > maxHeight
             val page = settingsPage
             if (page != null) {
-                PaperPanel(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(MaterialTheme.spacing.sm),
-                    fillHeight = true,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .padding(MaterialTheme.spacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.md),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
-                        ) {
-                            IconButton(onClick = { onPageChange(drawerBackTarget(page)) }) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = stringResource(R.string.action_back),
-                                )
-                            }
-                            Text(
-                                text = drawerPageTitle(page),
-                                style = MaterialTheme.typography.headlineSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        GameSettingsContent(
-                            viewModel = viewModel,
-                            page = page,
-                            onPageChange = onPageChange,
-                            onOpenControlProfiles = onOpenControlProfiles,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                        )
-                    }
-                }
+                PauseSettingsTwoPane(
+                    viewModel = viewModel,
+                    page = page,
+                    onPageChange = onPageChange,
+                    onOpenControlProfiles = onOpenControlProfiles,
+                )
             } else if (wide) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -179,15 +147,20 @@ fun GamePauseOverlay(
                             .weight(1.35f)
                             .fillMaxHeight(),
                     )
+                    VerticalDivider(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(vertical = MaterialTheme.spacing.sm),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    )
                     PauseMenuPanel(
                         gameName = viewModel.selectedGame?.name,
                         state = state,
                         onResume = onResume,
-                        onOpenSettings = { onPageChange(GameDrawerPage.List) },
+                        onOpenSettings = { onPageChange(GameDrawerPage.Performance) },
                         onRestart = onRestart,
                         onExit = onExit,
                         resumeFocusRequester = resumeFocusRequester,
-                        fillHeight = true,
                         modifier = Modifier
                             .weight(0.85f)
                             .fillMaxHeight(),
@@ -204,11 +177,10 @@ fun GamePauseOverlay(
                         gameName = viewModel.selectedGame?.name,
                         state = state,
                         onResume = onResume,
-                        onOpenSettings = { onPageChange(GameDrawerPage.List) },
+                        onOpenSettings = { onPageChange(GameDrawerPage.Performance) },
                         onRestart = onRestart,
                         onExit = onExit,
                         resumeFocusRequester = resumeFocusRequester,
-                        fillHeight = false,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     PauseSaveStatesPanel(
@@ -224,68 +196,62 @@ fun GamePauseOverlay(
 }
 
 /**
- * Painel com cara de papel: superfície clara/neutra do tema, cantos
- * generosos, sombra suave e textura de fibras/grãos desenhada de forma
- * determinística (sem bitmap, custo baixo).
+ * Papel de tela cheia: cor quente de papel com opacidade moderada (o jogo
+ * aparece atrás), gradiente de luz, fibras, grãos e vinheta nas bordas.
  */
 @Composable
-private fun PaperPanel(
-    modifier: Modifier = Modifier,
-    fillHeight: Boolean = false,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val grain = MaterialTheme.colorScheme.onSurface
-    val fiber = MaterialTheme.colorScheme.outline
-    val base = MaterialTheme.colorScheme.surfaceContainerLow
-    val shape = MaterialTheme.shapes.extraLarge
-    Surface(
-        modifier = modifier,
-        shape = shape,
-        color = base,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = MaterialTheme.spacing.xs,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (fillHeight) Modifier.fillMaxHeight() else Modifier)
-                .drawBehind {
-                    val w = size.width
-                    val h = size.height
-                    // Véu quente bem sutil (papel envelhecido) sem fugir do tema.
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                grain.copy(alpha = 0.025f),
-                                Color.Transparent,
-                                grain.copy(alpha = 0.045f),
-                            ),
-                        ),
-                    )
-                    // Fibras horizontais curtas.
-                    for (i in 0 until 26) {
-                        val y = (((i * 37 + 13) % 97) / 97f) * h
-                        val x0 = (((i * 53 + 7) % 89) / 89f) * w
-                        val len = (0.06f + ((i * 29 + 3) % 17) / 120f) * w
-                        drawLine(
-                            color = fiber.copy(alpha = 0.035f),
-                            start = Offset(x0, y),
-                            end = Offset((x0 + len).coerceAtMost(w), y),
-                            strokeWidth = 1f,
-                        )
-                    }
-                    // Grãos espalhados.
-                    for (i in 0 until 64) {
-                        val x = (((i * 73 + 11) % 97) / 97f) * w
-                        val y = (((i * 41 + 5) % 89) / 89f) * h
-                        drawCircle(
-                            color = grain.copy(alpha = 0.04f),
-                            radius = 0.7f * density,
-                            center = Offset(x, y),
-                        )
-                    }
-                },
-            content = content,
+private fun Modifier.paperBackdrop(dark: Boolean): Modifier {
+    val paper = if (dark) PaperDark else PaperLight
+    val grain = if (dark) Color.White else Color.Black
+    val fiber = if (dark) Color.White else Color.Black
+    return drawBehind {
+        val w = size.width
+        val h = size.height
+        // Papel semitransparente (deixa o jogo visível atrás).
+        drawRect(color = paper.copy(alpha = 0.84f))
+        // Luz suave de cima para baixo (papel envelhecido).
+        drawRect(
+            brush = Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (dark) 0.05f else 0.20f),
+                    Color.Transparent,
+                    Color.Black.copy(alpha = if (dark) 0.10f else 0.06f),
+                ),
+            ),
+        )
+        // Fibras longas (horizontais e algumas diagonais).
+        for (i in 0 until 90) {
+            val y = (((i * 37 + 13) % 101) / 101f) * h
+            val x0 = (((i * 53 + 7) % 97) / 97f) * w
+            val len = (0.08f + ((i * 29 + 3) % 23) / 110f) * w
+            val dy = if (i % 7 == 0) (((i * 11) % 13) - 6) / 240f * h else 0f
+            drawLine(
+                color = fiber.copy(alpha = if (dark) 0.07f else 0.10f),
+                start = Offset(x0, y),
+                end = Offset((x0 + len).coerceAtMost(w), y + dy),
+                strokeWidth = if (i % 5 == 0) 1.6f else 1f,
+            )
+        }
+        // Grãos de papel.
+        for (i in 0 until 220) {
+            val x = (((i * 73 + 11) % 103) / 103f) * w
+            val y = (((i * 41 + 5) % 97) / 97f) * h
+            drawCircle(
+                color = grain.copy(alpha = if (dark) 0.07f else 0.09f),
+                radius = (0.6f + ((i * 17) % 5) / 5f) * density,
+                center = Offset(x, y),
+            )
+        }
+        // Vinheta discreta nas bordas (profundidade de folha).
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    Color.Black.copy(alpha = if (dark) 0.30f else 0.10f),
+                ),
+                center = Offset(w / 2f, h / 2f),
+                radius = maxOf(w, h) * 0.72f,
+            ),
         )
     }
 }
@@ -299,66 +265,61 @@ private fun PauseMenuPanel(
     onRestart: () -> Unit,
     onExit: () -> Unit,
     resumeFocusRequester: FocusRequester?,
-    fillHeight: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val canRestart = state is GameRuntimeState.Running ||
         state is GameRuntimeState.Paused
-    PaperPanel(modifier = modifier, fillHeight = fillHeight) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(MaterialTheme.spacing.lg),
-            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
-        ) {
-            Text(
-                text = stringResource(R.string.game_paused),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+    ) {
+        Text(
+            text = stringResource(R.string.game_paused),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            text = gameName ?: stringResource(R.string.app_name),
+            style = MaterialTheme.typography.headlineSmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(MaterialTheme.spacing.xs))
+        val continueModifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (resumeFocusRequester != null) {
+                    Modifier.focusRequester(resumeFocusRequester)
+                } else {
+                    Modifier
+                },
             )
-            Text(
-                text = gameName ?: stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineSmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(MaterialTheme.spacing.xs))
-            val continueModifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (resumeFocusRequester != null) {
-                        Modifier.focusRequester(resumeFocusRequester)
-                    } else {
-                        Modifier
-                    },
-                )
-            PauseActionButton(
-                title = stringResource(R.string.action_continue),
-                icon = Icons.Filled.PlayArrow,
-                primary = true,
-                onClick = onResume,
-                modifier = continueModifier,
-            )
-            PauseActionButton(
-                title = stringResource(R.string.game_settings),
-                icon = Icons.Filled.Tune,
-                onClick = onOpenSettings,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            PauseActionButton(
-                title = stringResource(R.string.drawer_restart_game),
-                icon = Icons.Filled.RestartAlt,
-                enabled = canRestart,
-                onClick = onRestart,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            PauseActionButton(
-                title = stringResource(R.string.action_quit_game),
-                icon = Icons.Filled.ExitToApp,
-                onClick = onExit,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        PauseActionButton(
+            title = stringResource(R.string.action_continue),
+            icon = Icons.Filled.PlayArrow,
+            primary = true,
+            onClick = onResume,
+            modifier = continueModifier,
+        )
+        PauseActionButton(
+            title = stringResource(R.string.game_settings),
+            icon = Icons.Filled.Tune,
+            onClick = onOpenSettings,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        PauseActionButton(
+            title = stringResource(R.string.drawer_restart_game),
+            icon = Icons.Filled.RestartAlt,
+            enabled = canRestart,
+            onClick = onRestart,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        PauseActionButton(
+            title = stringResource(R.string.action_quit_game),
+            icon = Icons.Filled.ExitToApp,
+            onClick = onExit,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -375,7 +336,7 @@ private fun PauseActionButton(
     val container = if (primary) {
         MaterialTheme.colorScheme.primary
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f)
     }
     val content = if (primary) {
         MaterialTheme.colorScheme.onPrimary
@@ -453,14 +414,13 @@ private fun PauseSaveStatesPanel(
         state is GameRuntimeState.Paused
     val used = slots.count { it.exists }
     LaunchedEffect(Unit) { session.refreshSaveSlots() }
-    PaperPanel(modifier = modifier, fillHeight = fillHeight) {
+    Column(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = MaterialTheme.spacing.lg,
-                    end = MaterialTheme.spacing.lg,
-                    top = MaterialTheme.spacing.lg,
+                    start = MaterialTheme.spacing.sm,
+                    end = MaterialTheme.spacing.sm,
                     bottom = MaterialTheme.spacing.sm,
                 ),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -494,11 +454,7 @@ private fun PauseSaveStatesPanel(
             Modifier.fillMaxWidth()
         }
         Column(
-            modifier = listModifier.padding(
-                start = MaterialTheme.spacing.lg,
-                end = MaterialTheme.spacing.lg,
-                bottom = MaterialTheme.spacing.lg,
-            ),
+            modifier = listModifier,
             verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xs),
         ) {
             slots.forEach { slot ->
@@ -532,6 +488,157 @@ private fun PauseSaveStatesPanel(
 }
 
 @Composable
+private fun PauseSettingsTwoPane(
+    viewModel: AppViewModel,
+    page: GameDrawerPage,
+    onPageChange: (GameDrawerPage?) -> Unit,
+    onOpenControlProfiles: () -> Unit,
+) {
+    val categories = remember {
+        listOf(
+            GameDrawerPage.Performance to Icons.Filled.Speed,
+            GameDrawerPage.Controls to Icons.Filled.Gamepad,
+            GameDrawerPage.Video to Icons.Filled.Movie,
+            GameDrawerPage.Game to Icons.Filled.SportsEsports,
+            GameDrawerPage.System to Icons.Filled.Build,
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxSize(),
+        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.lg),
+    ) {
+        // Esquerda: cabeçalho com voltar + categorias.
+        Column(
+            modifier = Modifier
+                .weight(0.34f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xs),
+            ) {
+                IconButton(onClick = { onPageChange(null) }) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.action_back),
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.game_settings),
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xs),
+            ) {
+                categories.forEach { (category, icon) ->
+                    PauseCategoryItem(
+                        title = drawerPageTitle(category),
+                        icon = icon,
+                        selected = category == page,
+                        onClick = { onPageChange(category) },
+                    )
+                }
+            }
+        }
+        VerticalDivider(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(vertical = MaterialTheme.spacing.sm),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        )
+        // Direita: configurações da categoria selecionada.
+        Column(
+            modifier = Modifier
+                .weight(0.66f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+        ) {
+            Text(
+                text = drawerPageTitle(page),
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(
+                    start = MaterialTheme.spacing.sm,
+                    top = MaterialTheme.spacing.sm,
+                ),
+            )
+            GameSettingsContent(
+                viewModel = viewModel,
+                page = page,
+                onPageChange = { onPageChange(it) },
+                onOpenControlProfiles = onOpenControlProfiles,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PauseCategoryItem(
+    title: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = MaterialTheme.shapes.large
+    val container = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f)
+    }
+    val content = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(role = Role.Tab, onClick = onClick),
+        shape = shape,
+        color = container,
+        contentColor = content,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = MaterialTheme.spacing.touchTarget)
+                .padding(
+                    horizontal = MaterialTheme.spacing.sm,
+                    vertical = MaterialTheme.spacing.xs,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sm),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(MaterialTheme.spacing.xxl),
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun PauseSlotRow(
     slot: SaveSlotInfo,
     enabled: Boolean,
@@ -555,15 +662,13 @@ private fun PauseSlotRow(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = if (busy) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
         } else {
-            MaterialTheme.colorScheme.surfaceContainer
+            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f)
         },
+        shadowElevation = MaterialTheme.spacing.xs,
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // Em painéis estreitos (retrato/celular pequeno) os botões vão
-            // para baixo da miniatura; em paisagem ficam à direita, como
-            // no PPSSPP, mantendo a linha compacta para caberem os 5 slots.
             val stacked = maxWidth < MaterialTheme.spacing.sectionXl * 3f
             if (stacked) {
                 Column(

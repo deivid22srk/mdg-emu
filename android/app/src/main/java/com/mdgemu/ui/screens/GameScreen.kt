@@ -18,6 +18,9 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -256,9 +259,33 @@ fun GameScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Proporção da área de jogo: Preencher ocupa a tela toda (como era);
+        // 16:9/4:3/21:9 ajustam a SurfaceView mantendo a proporção, com
+        // barras pretas nas sobras (letterbox/pillarbox). O núcleo continua
+        // apresentando na SurfaceView; o swapchain recria no tamanho novo.
+        val ratio = effective.aspectRatio.ratio
+        val stageModifier = if (ratio == null) {
+            Modifier.fillMaxSize()
+        } else {
+            val screenRatio = if (maxHeight.value > 0f) {
+                maxWidth.value / maxHeight.value
+            } else {
+                ratio
+            }
+            if (screenRatio > ratio) {
+                Modifier.fillMaxHeight().aspectRatio(ratio)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(ratio)
+            }
+        }
+        Box(modifier = stageModifier) {
             GameSurface(
                 session = session,
+                modifier = Modifier.fillMaxSize(),
                 onSurfaceSize = { width, height ->
                     surfaceWidth = width
                     surfaceHeight = height
@@ -566,6 +593,8 @@ fun GameScreen(
                 }
             }
 
+        }
+
             when (state) {
                 GameRuntimeState.Preparing -> GameOverlayMessage(
                     title = stringResource(R.string.game_preparing),
@@ -634,11 +663,10 @@ fun GameScreen(
     // Voltar com a pausa aberta: na tela principal retoma o jogo; nas
     // configurações volta um nível (categoria → lista → pausa).
     BackHandler(enabled = menuOpen) {
-        val page = settingsPage
-        if (page == null) {
+        if (settingsPage == null) {
             resumeFromMenu()
         } else {
-            settingsPage = drawerBackTarget(page)
+            settingsPage = null
         }
     }
 }
@@ -647,6 +675,7 @@ fun GameScreen(
 private fun GameSurface(
     session: com.mdgemu.GameSession,
     onSurfaceSize: (Int, Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val holderCallback = remember {
         object : SurfaceHolder.Callback {
@@ -673,7 +702,7 @@ private fun GameSurface(
         onDispose { session.detachSurface() }
     }
     AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier,
         factory = { context ->
             SurfaceView(context).also { view ->
                 view.holder.addCallback(holderCallback)

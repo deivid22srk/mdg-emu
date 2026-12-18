@@ -27,6 +27,7 @@ import com.mdgemu.data.LibraryState
 import com.mdgemu.data.LogStore
 import com.mdgemu.data.TouchMouseMode
 import com.mdgemu.data.PhysicalGamepadMapping
+import com.mdgemu.data.AspectRatioMode
 import com.mdgemu.data.Resolution
 import com.mdgemu.data.SettingsRepository
 import com.mdgemu.data.StickKeyMap
@@ -429,6 +430,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.setResolution(resolution)
             LogStore.log("settings", "resolution=${resolution.id}")
+        }
+    }
+
+    fun setAspectRatio(mode: AspectRatioMode) {
+        viewModelScope.launch {
+            settingsRepo.setAspectRatio(mode)
+            LogStore.log("settings", "aspect_ratio=${mode.id}")
         }
     }
 
