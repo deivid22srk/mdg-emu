@@ -46,6 +46,47 @@ fn fpu_eq(a: &emu_cpu::x87::Fpu, b: &emu_cpu::x87::Fpu) -> bool {
         && (0..8).all(|i| a.st(i).to_bits() == b.st(i).to_bits() && a.is_empty(i) == b.is_empty(i))
 }
 
+/// Marcos HLE/COM que vão para o anel diagnóstico (BEGIN/END com
+/// insn/frames/ret): as chamadas que delimitam o boot de um jogo
+/// (janela, D3D, DI, DS, diálogo de vídeo, espera). Sem isto, no
+/// celular não dá para saber se o guest chegou ao CreateDevice ou
+/// travou antes — o eprintln se perde e só sobram as fatias.
+fn hle_is_milestone(dll: &str, func: &str) -> bool {
+    if dll.eq_ignore_ascii_case("com") {
+        return matches!(
+            func,
+            // Sem CreateTexture/VB/IB/CreateSoundBuffer: são centenas
+            // no boot e inundariam o anel (a GPU já loga create_texture).
+            "IDirect3D8:15"          // CreateDevice
+                | "IDirect3DDevice8:14" // Reset
+                | "IDirect3DDevice8:15" // Present
+                | "IDirect3DDevice8:34" // BeginScene
+                | "IDirectInput8:3"     // CreateDevice (DI)
+                | "IDirectInput8:4"     // EnumDevices
+        );
+    }
+    matches!(
+        func,
+        "CreateWindowExA"
+            | "ShowWindow"
+            | "DialogBoxParamA"
+            | "CreateDialogParamA"
+            | "Direct3DCreate8"
+            | "DirectInput8Create"
+            | "DirectSoundCreate"
+            | "DirectSoundCreate8"
+            | "CoCreateInstance"
+            | "CreateThread"
+            | "WaitForSingleObject"
+            | "WaitForMultipleObjects"
+            | "Sleep"
+            | "SleepEx"
+            | "GetMessageA"
+            | "ExitProcess"
+            | "TerminateProcess"
+    )
+}
+
 pub mod affinity;
 pub mod com;
 pub mod d3d8;
@@ -3179,6 +3220,12 @@ pub struct Machine {
     pub trap_last_esp: u32,
     /// Imprime um resumo de progresso a cada N instruções (0 = desligado).
     pub status_every: u64,
+    /// Próxima marca de instruções do anel diagnóstico (a cada 1M até
+    /// 400M: no celular, se uma fatia nunca retorna, a última marca
+    /// nomeia o EIP de despacho e o último marco HLE antes do hang).
+    diag_next_mark: u64,
+    /// Último marco HLE/COM chamado (p/ a marca de instruções).
+    diag_last_hle: String,
     /// Bisseção por hash de estado (`EMU_STATE_HASH=N`, rodada 4 do JIT
     /// zero-interpretador): a cada N instruções registra um hash da
     /// memória do guest (0 = desligado). Loga um hash combinado por
@@ -4380,6 +4427,8 @@ impl Machine {
             trap_hits: 0,
             trap_last_esp: 0,
             status_every: 0,
+            diag_next_mark: 1_000_000,
+            diag_last_hle: String::new(),
             state_hash_every: 0,
             state_hash_last: 0,
             state_hash_cache: std::collections::HashMap::new(),
@@ -5979,6 +6028,25 @@ impl Machine {
                 last_status = executed;
                 self.print_status(executed);
             }
+            // Marca diagnóstica a cada 1M instruções (até 400M): EIP de
+            // despacho + último marco HLE. Se o guest travar dentro de
+            // uma cadeia JIT ou de um handler, a última marca é o
+            // ponto mais próximo do hang que o log exportado mostra.
+            if self.instructions >= self.diag_next_mark && self.diag_next_mark <= 400_000_000 {
+                emu_api::diag::diag_log_limited(
+                    "insn_mark",
+                    400,
+                    format!(
+                        "mark insn={} frames={} eip={:#010x} esp={:#010x} last_hle={}",
+                        self.instructions,
+                        self.frames,
+                        self.regs.eip,
+                        self.regs.esp,
+                        self.diag_last_hle
+                    ),
+                );
+                self.diag_next_mark = (self.instructions / 1_000_000 + 1) * 1_000_000;
+            }
             // Hash de estado (`EMU_STATE_HASH=N`, rodada 4): amostra a
             // memória do guest a cada N instruções para bisseção do
             // resíduo de draws (divergência só-de-memória). Usa
@@ -6346,6 +6414,18 @@ impl Machine {
                         self.trace_count, self.regs.eip, self.regs.eax, self.regs.esp
                     );
                 }
+                let milestone = hle_is_milestone(&dll, &func);
+                if milestone {
+                    self.diag_last_hle = format!("{dll}!{func} insn={}", self.instructions);
+                    emu_api::diag::diag_log_limited(
+                        "hle_milestone",
+                        120,
+                        format!(
+                            "hle {dll}!{func} BEGIN insn={} frames={} esp={:#010x}",
+                            self.instructions, self.frames, self.regs.esp
+                        ),
+                    );
+                }
                 {
                     let prof_t0 = if self.prof_enabled {
                         Some(std::time::Instant::now())
@@ -6362,6 +6442,16 @@ impl Machine {
                             .or_insert((0, 0));
                         e.0 += 1;
                         e.1 += ns;
+                    }
+                    if milestone {
+                        emu_api::diag::diag_log_limited(
+                            "hle_milestone_end",
+                            120,
+                            format!(
+                                "hle {dll}!{func} END ret={:#010x} insn={} frames={}",
+                                self.regs.eax, self.instructions, self.frames
+                            ),
+                        );
                     }
                     r?;
                 }

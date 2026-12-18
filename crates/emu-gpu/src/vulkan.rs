@@ -9047,7 +9047,17 @@ impl GpuBackend for VulkanGpu {
     }
 
     fn resize(&mut self, extent: Extent2D) -> EmuResult<()> {
+        diag_log_limited(
+            "gpu_resize",
+            16,
+            format!(
+                "gpu_resize BEGIN {}x{} -> {}x{} has_surface={}",
+                self.rt_extent.width, self.rt_extent.height, extent.width, extent.height,
+                self.has_surface
+            ),
+        );
         if extent == self.rt_extent {
+            diag_log_limited("gpu_resize_end", 16, "gpu_resize END (no-op)".into());
             return Ok(());
         }
         // Extent degenerado (0 em alguma dimensão — janela minimizada ou
@@ -9075,8 +9085,14 @@ impl GpuBackend for VulkanGpu {
         // em `prepara_vertices`).
         // SAFETY: device válido; espera o trabalho anterior terminar
         // antes de destruir recursos (nada em voo).
+        diag_log_limited(
+            "gpu_resize_wait",
+            16,
+            "gpu_resize device_wait_idle BEGIN".into(),
+        );
         unsafe { self.device.device_wait_idle() }
             .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
+        diag_log_limited("gpu_resize_wait_end", 16, "gpu_resize device_wait_idle END".into());
         self.frame_pending = false;
         // SAFETY: recursos válidos; device idle, nada em uso. O
         // framebuffer vai primeiro (referencia a view antiga).
@@ -9135,6 +9151,7 @@ impl GpuBackend for VulkanGpu {
         self.rt_extent = extent;
         self.rt_layout = vk::ImageLayout::UNDEFINED;
         self.fb_extent = None;
+        diag_log_limited("gpu_resize_end", 16, "gpu_resize END".into());
         Ok(())
     }
 

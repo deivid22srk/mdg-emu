@@ -7343,7 +7343,12 @@ fn idirect3d8(
             // `GetClientRect` 1024x768 < raster 1280x1024 -> raster NULL
             // -> fault 0x4364fd). Se os params pedem 0, o back buffer já
             // é o `display` e o resize é no-op.
+            emu_api::diag::diag_log(format!(
+                "CreateDevice backbuffer={bw}x{bh} fmt={bfmt} display={:?} insn={} resize BEGIN",
+                m.display, m.instructions
+            ));
             let _ = m.resize_display(bw, bh);
+            emu_api::diag::diag_log("CreateDevice resize END".into());
             let chain = m.create_com_object(
                 "IDirect3DSwapChain8",
                 emu_d3d8::IDIRECT3DSWAPCHAIN8,

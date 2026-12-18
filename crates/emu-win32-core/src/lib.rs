@@ -730,6 +730,16 @@ fn debug_string_a(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let ptr = ctx.arg32(0)?;
     let s = ctx.memory_read_cstr(ptr, 1024)?;
     eprintln!("[OutputDebugString] {}", String::from_utf8_lossy(&s));
+    // No celular o eprintln se perde: a string do guest (marcos de
+    // init do engine) vai para o anel diagnóstico exportável.
+    emu_api::diag::diag_log_limited(
+        "output_debug_string",
+        60,
+        format!(
+            "OutputDebugString: {}",
+            String::from_utf8_lossy(&s).trim()
+        ),
+    );
     Ok(0)
 }
 

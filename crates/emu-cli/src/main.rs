@@ -688,6 +688,18 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     if let Ok(args) = std::env::var("EMU_CMDLINE") {
         machine.cmdline_args = args;
     }
+    // Display virtual (`EMU_DISPLAY=2400x1080`): reproduz headless o
+    // tamanho de superfície do celular (GetClientRect/GetAdapterDisplayMode
+    // leem daqui; no Android o JNI usa o tamanho real da Surface).
+    if let Ok(d) = std::env::var("EMU_DISPLAY") {
+        if let Some((w, h)) = d.split_once('x') {
+            if let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) {
+                if w > 0 && h > 0 {
+                    machine.display = (w, h);
+                }
+            }
+        }
+    }
     match iso_mount {
         Some((iso, exe_dir)) => {
             // A pasta do jogo vira `C:\` no guest; as escritas vão para
@@ -1195,6 +1207,12 @@ fn run_pe(path: &str) -> Result<(), emu_api::EmuError> {
     // o código depois do match nunca rodaria no fim de orçamento (o caso
     // normal de validação). Sem engine, não há `pump()`: os contadores já
     // refletem tudo o que foi empurrado.
+    // Anel diagnóstico (`EMU_DIAG=1`): o mesmo que o app exporta na
+    // tela Sobre — marcos HLE, marcas de instruções, etapas Vulkan.
+    if std::env::var("EMU_DIAG").is_ok() {
+        eprintln!("--- diagnóstico nativo ---\n{}", emu_api::diag::diag_snapshot());
+    }
+
     if std::env::var("EMU_AUDIO_LOG").is_ok() {
         eprintln!(
             "[audio] frames_pushed={} pushes={} global_frames={} global_pushes={}",
