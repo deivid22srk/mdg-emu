@@ -230,10 +230,12 @@ class GameSession(private val appContext: android.content.Context) {
     fun onTrimMemory(level: Int) {
         LogStore.log("game", "onTrimMemory level=$level")
         runCatching { NativeBridge.nativeTrimMemory(level) }
-        // TRIM_MEMORY_RUNNING_CRITICAL = 15.
-        if (level >= 15 && state is GameRuntimeState.Running) {
-            pause()
-        }
+        // NÃO pausar por trim: TRIM_MEMORY_UI_HIDDEN (20) e
+        // BACKGROUND (40) disparam com o app em uso (seletor de
+        // arquivos, drawer) e nada retomava o jogo depois — tela
+        // congelada branca com present_ok=0 (reteste 2026-12-18).
+        // Pressão de memória só solta caches no núcleo; pausa é
+        // decisão do usuário (drawer) ou do ON_PAUSE da Activity.
     }
 
     /**

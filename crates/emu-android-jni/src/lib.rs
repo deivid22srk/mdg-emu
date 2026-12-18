@@ -541,6 +541,9 @@ fn apply_pending_window(machine: &mut emu_core::Machine) {
         .unwrap_or_else(|e| e.into_inner())
         .take();
     let Some(new_window) = pending else { return };
+    emu_api::diag::diag_log(format!(
+        "apply_pending_window BEGIN new={new_window:#x}"
+    ));
     let old_window = *STATE.window.lock().unwrap_or_else(|e| e.into_inner());
     if new_window == old_window {
         // Mesma janela re-anunciada: a referência nova é excedente.
@@ -559,6 +562,13 @@ fn apply_pending_window(machine: &mut emu_core::Machine) {
         }
         None => Ok(()),
     };
+    emu_api::diag::diag_log(format!(
+        "apply_pending_window END result={}",
+        match &result {
+            Ok(()) => "Ok".to_string(),
+            Err(e) => format!("Err({e})"),
+        }
+    ));
     match result {
         Ok(()) => {
             *STATE.window.lock().unwrap_or_else(|e| e.into_inner()) = new_window;
@@ -1189,6 +1199,13 @@ fn native_start_inner(
     }
     // Pedidos da sessão anterior não vazam p/ esta máquina.
     clear_pending_requests();
+    // Contadores da sessão anterior não podem vazar p/ esta: o
+    // diagnóstico misturava inst/frames/present_status velhos com
+    // o anel novo (260M/ok=0 de outra sessão na tela).
+    STATE.instructions.store(0, Ordering::Relaxed);
+    STATE.frames.store(0, Ordering::Relaxed);
+    *STATE.present_status.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *STATE.gpu_status.lock().unwrap_or_else(|e| e.into_inner()) = None;
     emu_api::diag::diag_clear();
     emu_api::diag::diag_log(format!(
         "session_start path={path} fps={fps} {width}x{height}"
@@ -1494,6 +1511,12 @@ fn run_game_inner(exe: &str, width: u32, height: u32, window: usize) -> bool {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
+            // A/B Fase 3/Adreno (present_ok=0): força depth D32
+            // (master pré-Fase3) em vez do D24S8+stencil novo.
+            // SAFETY: thread do emulador, antes de criar a GPU;
+            // nenhuma outra thread lê esta env em paralelo.
+            unsafe { std::env::set_var("EMU_FORCE_D32", "1") };
+            emu_api::diag::diag_log("depth A/B: EMU_FORCE_D32=1 (D32 sem stencil)".into());
             let cfg = emu_gpu::VulkanConfig {
                 surface: emu_gpu::SurfaceKind::Android { window },
                 width: display_w,
@@ -1608,6 +1631,10 @@ fn run_game_inner(exe: &str, width: u32, height: u32, window: usize) -> bool {
         apply_pending_requests(&mut machine);
         if STATE.paused.load(Ordering::SeqCst) {
             if !was_paused {
+                emu_api::diag::diag_log(format!(
+                    "paused BEGIN insn={} frames={}",
+                    machine.instructions, machine.frames
+                ));
                 // Congela o instante guest: o tempo de pausa não
                 // entra no relógio do jogo.
                 machine.pause_wallclock();
@@ -1617,10 +1644,19 @@ fn run_game_inner(exe: &str, width: u32, height: u32, window: usize) -> bool {
             continue;
         }
         if was_paused || STATE.resume_reanchor.swap(false, Ordering::SeqCst) {
+            emu_api::diag::diag_log("paused END (retomado)".into());
             machine.reanchor_wallclock();
             was_paused = false;
         }
         let slice_started = Instant::now();
+        emu_api::diag::diag_log_limited(
+            "slice",
+            80,
+            format!(
+                "slice BEGIN insn={} frames={}",
+                machine.instructions, machine.frames
+            ),
+        );
         match machine.run(5_000_000) {
             Ok(emu_api::cpu::StepResult::Exit(_)) => return true,
             Ok(_) => {}

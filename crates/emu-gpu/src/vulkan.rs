@@ -19,7 +19,7 @@ use emu_api::gpu::{
 use emu_api::{EmuError, EmuResult};
 
 use crate::spirv;
-use emu_api::diag::diag_log;
+use emu_api::diag::{diag_log, diag_log_limited};
 
 /// Teto de espera do `vkAcquireNextImageKHR` (ns). Era `u64::MAX`:
 /// com a superfície morrendo/pausada (sair do jogo, background, drawer
@@ -1623,9 +1623,15 @@ impl VulkanGpu {
             render_pass_load: None,
             render_pass_load_ccd: None,
             render_pass_load_all: None,
-            depth_format: if capabilities.d24s8 {
+            depth_format: if capabilities.d24s8
+                && std::env::var_os("EMU_FORCE_D32").is_none()
+            {
                 vk::Format::D24_UNORM_S8_UINT
             } else {
+                // A/B Fase 3/Adreno: EMU_FORCE_D32=1 volta ao depth
+                // D32 sem stencil do master pré-Fase3 (o D24S8 com
+                // stencil CLEAR/STORE é o candidato 1 do travamento
+                // present_ok=0 no celular).
                 vk::Format::D32_SFLOAT
             },
             depth_image: None,
@@ -2096,6 +2102,18 @@ impl VulkanGpu {
     /// a cada present SUBOPTIMAL — um `device_wait_idle` + destroy/create
     /// do swapchain por frame, com o gralloc realocado junto.
     fn present_surface(&mut self, color: ClearColor, depth: f32, stencil: u32) -> EmuResult<()> {
+        diag_log_limited(
+            "present_surface",
+            24,
+            format!(
+                "present_surface BEGIN pending={} ok={} depth_fmt={:?} rt={}x{}",
+                self.pending_draws.len(),
+                self.present_ok,
+                self.depth_format,
+                self.rt_extent.width,
+                self.rt_extent.height
+            ),
+        );
         // `merged`: o frame foi gravado SEM submeter (cmd aberto) — o blit
         // entra no mesmo command buffer e sai num submit só (1 espera de
         // fence por frame em vez de 2).
@@ -2166,6 +2184,7 @@ impl VulkanGpu {
         let image_available = self.frame_image_available[slot];
         let render_finished = self.frame_render_finished[slot];
         // SAFETY: objetos válidos.
+        diag_log_limited("queue_submit_present", 24, "queue_submit(present) BEGIN".into());
         let submit_res = unsafe {
             self.device.reset_fences(&[fence]).ok();
             let wait = [image_available];
@@ -2279,6 +2298,7 @@ impl VulkanGpu {
                     "acquire_next_image: sem swapchain_loader".into(),
                 ));
             };
+            diag_log_limited("acquire", 24, "acquire BEGIN".into());
             // SAFETY: swapchain e semáforo válidos.
             let res = unsafe {
                 swl.acquire_next_image(
@@ -2330,6 +2350,11 @@ impl VulkanGpu {
     /// offscreen (ACHADO-046). Idempotente; o chamador só libera o
     /// `ANativeWindow` DEPOIS disto (a VkSurface referencia a janela).
     fn destroy_surface_chain(&mut self) -> EmuResult<()> {
+        diag_log_limited(
+            "destroy_surface_chain",
+            16,
+            format!("destroy_surface_chain BEGIN has_surface={}", self.has_surface),
+        );
         if !self.has_surface
             && self.surface == vk::SurfaceKHR::null()
             && self.swapchain == vk::SwapchainKHR::null()
@@ -2523,6 +2548,16 @@ impl VulkanGpu {
     /// Espera o frame em voo (se houver) terminar — chamar antes de reusar
     /// `self.cmd` (reset) ou de zerar a arena de scratch.
     fn wait_pending(&mut self) -> EmuResult<()> {
+        if self.frame_pending || self.frame_pending_slot.iter().any(|p| *p) {
+            diag_log_limited(
+                "wait_pending",
+                40,
+                format!(
+                    "wait_pending BEGIN frame_pending={} slots={:?}",
+                    self.frame_pending, self.frame_pending_slot
+                ),
+            );
+        }
         if self.frame_pending {
             // SAFETY: fence válida e já submetida.
             unsafe { self.device.wait_for_fences(&[self.fence], true, FENCE_TIMEOUT_NS) }
@@ -2575,6 +2610,11 @@ impl VulkanGpu {
     /// Espera só a fence do slot de frame (reuso do cmd/scratch dele).
     fn wait_frame_slot(&mut self, slot: usize) -> EmuResult<()> {
         if self.frame_pending_slot[slot] {
+            diag_log_limited(
+                "wait_frame_slot",
+                40,
+                format!("wait_frame_slot BEGIN slot={slot}"),
+            );
             let f = self.frame_fences[slot];
             unsafe { self.device.wait_for_fences(&[f], true, FENCE_TIMEOUT_NS) }
                 .map_err(|e| EmuError::Gpu(format!("wait_for_fences(frame slot): {e}")))?;
@@ -2647,6 +2687,14 @@ impl VulkanGpu {
                 return Ok(());
             }
         }
+        diag_log_limited(
+            "ensure_depth",
+            16,
+            format!(
+                "ensure_depth BEGIN need={}x{} fmt={:?}",
+                need.width, need.height, self.depth_format
+            ),
+        );
         let want = Extent2D {
             width: need.width.max(self.rt_extent.width),
             height: need.height.max(self.rt_extent.height),
@@ -2862,6 +2910,11 @@ impl VulkanGpu {
             .attachments(&attachments)
             .subpasses(std::slice::from_ref(&subpass))
             .dependencies(std::slice::from_ref(&dep));
+        diag_log_limited(
+            "render_pass_create",
+            16,
+            format!("render_pass_create BEGIN mode={mode} depth_fmt={:?}", self.depth_format),
+        );
         // SAFETY: create_info válido.
         let rp = unsafe { self.device.create_render_pass(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_render_pass: {e}")))?;
@@ -2891,6 +2944,7 @@ impl VulkanGpu {
             .width(self.rt_extent.width)
             .height(self.rt_extent.height)
             .layers(1);
+        diag_log_limited("framebuffer_create", 16, "framebuffer_create BEGIN".into());
         // SAFETY: create_info válido; `rt_view` e extent válidos.
         let fb = unsafe { self.device.create_framebuffer(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_framebuffer: {e}")))?;
@@ -3092,6 +3146,7 @@ impl VulkanGpu {
     /// demanda quando o corrente lota — estourar o pool nunca derruba a
     /// criação de textura (antes propagava Err e vazava a imagem).
     fn descriptor_pool_new(&mut self) -> EmuResult<vk::DescriptorPool> {
+        diag_log_limited("descriptor_pool", 16, "descriptor_pool_create BEGIN".into());
         let size = vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .descriptor_count(8192);
@@ -3130,6 +3185,7 @@ impl VulkanGpu {
     /// mipmap LINEAR fixo (bleeding/costura nos tiles do Bob Esponja
     /// quando o jogo pede POINT).
     fn sampler(&mut self, state: SamplerState) -> EmuResult<vk::Sampler> {
+        diag_log_limited("sampler", 40, format!("sampler BEGIN {state:?}"));
         if let Some(s) = self.samplers.get(&state) {
             return Ok(*s);
         }
@@ -3568,6 +3624,7 @@ impl VulkanGpu {
     where
         F: FnOnce(&ash::Device, vk::CommandBuffer) -> EmuResult<()>,
     {
+        diag_log_limited("record_one_time", 40, "record_one_time BEGIN".into());
         self.wait_pending()?;
         let device = &self.device;
         let cmd = self.cmd;
@@ -3640,6 +3697,16 @@ impl VulkanGpu {
         extent_depth: u32,
         src_bgra_mip: bool,
     ) -> EmuResult<()> {
+        diag_log_limited(
+            "update_texture",
+            40,
+            format!(
+                "update_texture BEGIN mip={mip} {}x{} pitch={row_pitch} bytes={}",
+                extent.width,
+                extent.height,
+                data.len()
+            ),
+        );
         if data.is_empty() {
             return Ok(());
         }
@@ -5457,20 +5524,28 @@ impl VulkanGpu {
             spec.fs, spec.depth_write, spec.uv_dim, spec.extra_uvs,
             spec.specular_attr, spec.point_size_attr, spec.raster
         );
-        diag_log(format!("pipeline_create BEGIN {spec_name}"));
+        diag_log_limited(
+            "pipeline_create",
+            60,
+            format!("pipeline_create BEGIN {spec_name}"),
+        );
         let t0 = std::time::Instant::now();
         let created = unsafe {
             self.device
                 .create_graphics_pipelines(cache, std::slice::from_ref(&ci), None)
         };
-        diag_log(format!(
+        diag_log_limited(
+            "pipeline_create_end",
+            60,
+            format!(
             "pipeline_create END result={} ms={} {spec_name}",
             match &created {
                 Ok(_) => "Ok".to_string(),
                 Err((_, e)) => format!("Err({e})"),
             },
             t0.elapsed().as_millis()
-        ));
+            ),
+        );
         let pipelines = match created {
             Ok(p) => {
                 if cache != vk::PipelineCache::null() {
@@ -6682,6 +6757,14 @@ impl VulkanGpu {
             None
         };
         let slot = self.frame_slot;
+        diag_log_limited(
+            "record_frame",
+            24,
+            format!(
+                "record_frame BEGIN slot={slot} pending={} load={load} wait={wait}",
+                self.pending_draws.len()
+            ),
+        );
         self.wait_frame_slot(slot)?;
         self.scratch_offset[slot] = 0;
         self.ubo_offsets[slot] = 0;
@@ -6746,6 +6829,11 @@ impl VulkanGpu {
                 }
             }
         }
+        diag_log_limited(
+            "record_frame_prepared",
+            24,
+            format!("record_frame prepared={} (prepare_draw ok)", prepared.len()),
+        );
         let fps_overlay = self.prepare_fps_overlay();
         // Framebuffers/render passes de todos os alvos (resolve antes
         // da gravação unsafe).
@@ -6764,6 +6852,7 @@ impl VulkanGpu {
         for t in &targets {
             framebuffers.insert(*t, self.target_framebuffer(*t)?);
         }
+        diag_log_limited("record_frame_fb", 24, "record_frame framebuffers ok".into());
         let rp_clear = self.render_pass(0)?;
         let rp_load_ccd = self.render_pass(2)?;
         let rp_load_all = self.render_pass(3)?;
@@ -8125,6 +8214,11 @@ fn decode_dxt(
 
 /// Cria um módulo de shader a partir de palavras SPIR-V.
 fn create_shader_module(device: &ash::Device, words: &[u32]) -> EmuResult<vk::ShaderModule> {
+    diag_log_limited(
+        "shader_module",
+        60,
+        format!("shader_module BEGIN words={}", words.len()),
+    );
     // SPIR-V inválido nunca chega ao driver: o llvmpipe aceita (ex.:
     // tipo duplicado do chain_fs da Fase 3), o compilador do Adreno
     // pode travar/derrubar o device na criação do pipeline — e o guest
@@ -8158,6 +8252,14 @@ impl GpuBackend for VulkanGpu {
     }
 
     fn create_texture(&mut self, desc: TextureDesc) -> EmuResult<GpuResource> {
+        diag_log_limited(
+            "create_texture",
+            40,
+            format!(
+                "create_texture BEGIN fmt={:?} {}x{} levels={} usage={:?}",
+                desc.format, desc.extent.width, desc.extent.height, desc.levels, desc.usage
+            ),
+        );
         // As imagens têm 1 nível de mip (só o nível 0 é enviado; ver
         // `update_texture`): o sampler usa `maxLod = 0`, então a amostragem
         // nunca lê outro nível.
@@ -8863,6 +8965,15 @@ impl GpuBackend for VulkanGpu {
                 Ok(())
             }
             GpuCommand::Present => {
+                diag_log_limited(
+                    "present_cmd",
+                    24,
+                    format!(
+                        "present_cmd BEGIN pending={} has_surface={}",
+                        self.pending_draws.len(),
+                        self.has_surface
+                    ),
+                );
                 self.fps_tick();
                 let color = self.clear_pending.take().unwrap_or(ClearColor {
                     r: 0.0,
@@ -8924,6 +9035,7 @@ impl GpuBackend for VulkanGpu {
     }
 
     fn flush(&mut self) -> EmuResult<()> {
+        diag_log_limited("flush", 16, "flush device_wait_idle BEGIN".into());
         // SAFETY: device válido.
         unsafe { self.device.device_wait_idle() }
             .map_err(|e| EmuError::Gpu(format!("device_wait_idle: {e}")))?;
@@ -9238,6 +9350,11 @@ impl GpuBackend for VulkanGpu {
     }
 
     fn recreate_surface(&mut self, window: usize) -> EmuResult<()> {
+        diag_log_limited(
+            "recreate_surface",
+            16,
+            format!("recreate_surface BEGIN window={window:#x}"),
+        );
         // ACHADO-046: a Surface renasceu (ex.: voltar do background).
         // Destrói a cadeia órfã, cria VkSurface nova sobre o
         // ANativeWindow novo e recria o swapchain (old=null). O
@@ -9291,6 +9408,7 @@ impl GpuBackend for VulkanGpu {
     }
 
     fn detach_surface(&mut self) -> EmuResult<()> {
+        diag_log_limited("detach_surface", 16, "detach_surface BEGIN".into());
         // ACHADO-046: surfaceDestroyed — destrói swapchain+VkSurface;
         // o Present passa a offscreen até recreate_surface.
         let r = self.destroy_surface_chain();

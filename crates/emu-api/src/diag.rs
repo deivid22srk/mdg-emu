@@ -13,7 +13,7 @@
 //! Cada linha leva timestamp relativo (ms desde o primeiro evento
 //! após o clear) — no export o app acrescenta o horário de parede.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -23,6 +23,7 @@ struct Diag {
     start: Instant,
     lines: VecDeque<String>,
     dropped: u64,
+    counts: HashMap<&'static str, u64>,
 }
 
 fn diag() -> &'static Mutex<Diag> {
@@ -32,6 +33,7 @@ fn diag() -> &'static Mutex<Diag> {
             start: Instant::now(),
             lines: VecDeque::new(),
             dropped: 0,
+            counts: HashMap::new(),
         })
     })
 }
@@ -50,12 +52,34 @@ pub fn diag_log(msg: String) {
     }
 }
 
+/// Como `diag_log`, mas só as primeiras `limit` ocorrências da
+/// chave (e depois 1 a cada 1000): instrumentação de caminho quente
+/// (upload/present/fence) sem inundar o anel nem evictar os eventos
+/// iniciais, que são os que importam num travamento no 1º frame.
+pub fn diag_log_limited(key: &'static str, limit: u64, msg: String) {
+    if let Ok(mut d) = diag().lock() {
+        let n = d.counts.entry(key).or_insert(0);
+        *n += 1;
+        let n = *n;
+        if n > limit && n % 1000 != 0 {
+            return;
+        }
+        let ms = d.start.elapsed().as_millis();
+        if d.lines.len() >= MAX_LINES {
+            d.lines.pop_front();
+            d.dropped += 1;
+        }
+        d.lines.push_back(format!("[+{ms}ms] {msg} (#{n})"));
+    }
+}
+
 /// Limpa o anel e zera o relógio (início de sessão).
 pub fn diag_clear() {
     if let Ok(mut d) = diag().lock() {
         d.start = Instant::now();
         d.lines.clear();
         d.dropped = 0;
+        d.counts.clear();
     }
 }
 
