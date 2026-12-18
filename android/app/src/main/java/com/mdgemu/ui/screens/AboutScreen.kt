@@ -265,7 +265,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 } else {
                     SelectionContainer {
                         Text(
-                            text = lines.takeLast(24).joinToString("\n"),
+                            text = LogStore.summary(),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(MaterialTheme.spacing.lg),
@@ -369,6 +369,16 @@ private fun logSnapshot(
     appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString()}")
     appendLine("Núcleo: ${nativeVersion ?: "ausente"}")
     appendLine("Nativo carregado: ${NativeBridge.isAvailable}")
-    appendLine("--- logs ---")
+    appendLine("--- resumo ---")
+    appendLine(LogStore.summary())
+    appendLine("--- logs (completo) ---")
     appendLine(LogStore.snapshot())
+    appendLine("--- diagnóstico nativo (completo) ---")
+    appendLine(
+        if (NativeBridge.isAvailable) {
+            runCatching { NativeBridge.nativeDiagLog() }.getOrDefault("")
+        } else {
+            ""
+        },
+    )
 }

@@ -5,6 +5,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use emu_api::diag::diag_log;
 use emu_api::hle::{CallingConvention, HleContext, HleFunction, HleHandler, HleModule};
 use emu_api::EmuResult;
 
@@ -41,6 +42,11 @@ fn exit_process(ctx: &mut dyn HleContext) -> EmuResult<u32> {
         esp = 0;
         let _ = esp;
     }
+    let ret = ctx.memory_read_u32(ctx.regs().esp).unwrap_or(0);
+    diag_log(format!(
+        "guest_exit via=ExitProcess code={code} caller_ret={ret:#010x} eip={:#010x}",
+        ctx.regs().eip
+    ));
     ctx.request_exit(code);
     Ok(0)
 }
@@ -3403,6 +3409,10 @@ fn raise_exception(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     if ctx.dispatch_exception_ex(code, &info) {
         return Ok(0);
     }
+    diag_log(format!(
+        "guest_exit via=RaiseException-sem-handler code={code:#010x} eip={:#010x}",
+        ctx.regs().eip
+    ));
     ctx.request_exit(code);
     Ok(0)
 }
@@ -5216,11 +5226,21 @@ fn crt_getmainargs(ctx: &mut dyn HleContext) -> EmuResult<u32> {
 
 fn crt_exit(ctx: &mut dyn HleContext) -> EmuResult<u32> {
     let code = ctx.arg32(0)?;
+    let ret = ctx.memory_read_u32(ctx.regs().esp).unwrap_or(0);
+    diag_log(format!(
+        "guest_exit via=crt-exit code={code} caller_ret={ret:#010x} eip={:#010x}",
+        ctx.regs().eip
+    ));
     ctx.request_exit(code);
     Ok(0)
 }
 
 fn crt_abort(ctx: &mut dyn HleContext) -> EmuResult<u32> {
+    let ret = ctx.memory_read_u32(ctx.regs().esp).unwrap_or(0);
+    diag_log(format!(
+        "guest_exit via=crt-abort code=3 caller_ret={ret:#010x} eip={:#010x}",
+        ctx.regs().eip
+    ));
     ctx.request_exit(3);
     Ok(0)
 }

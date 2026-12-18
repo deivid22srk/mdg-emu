@@ -239,6 +239,9 @@ object NativeBridge {
     /** Contadores do Present com superfície ("" sem superfície ou antes do primeiro Present). */
     external fun nativePresentStatus(): String
 
+    /** Anel completo de diagnóstico da sessão (export); "" se vazio. */
+    external fun nativeDiagLog(): String
+
     /** Resumo da amostragem de CPU da thread do emulador ("" sem amostras): núcleo, cluster, migrações e afinidade. */
     external fun nativeCpuStatus(): String
 

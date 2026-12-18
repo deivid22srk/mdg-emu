@@ -320,6 +320,8 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     let vec2 = b.id();
     let vec3 = b.id();
     let vec4 = b.id();
+    let bvec2 = b.id();
+    let bvec3 = b.id();
     let mat4 = b.id();
     let push_struct = b.id();
     let ptr_push = b.id();
@@ -442,6 +444,8 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
     b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    b.instr(op::TYPE_VECTOR, &[bvec2, bool_ty, 2]);
+    b.instr(op::TYPE_VECTOR, &[bvec3, bool_ty, 3]);
     b.instr(op::TYPE_MATRIX, &[mat4, vec4, 4]);
     if push_wv {
         b.instr(op::TYPE_STRUCT, &[push_struct, mat4, mat4, int, int]);
@@ -587,7 +591,15 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         let viewer_ne = b.id();
         b.instr(op::I_NOT_EQUAL, &[bool_ty, viewer_ne, viewer, i0]);
         let eye = b.id();
-        b.instr(op::SELECT, &[vec3, eye, viewer_ne, eye_local, c001]);
+        // OpSelect com resultado vetor exige condição vetor do mesmo
+        // tamanho (condição escalar é SPIR-V inválido — spirv-val
+        // rejeita; llvmpipe tolera, compilador Adreno pode travar).
+        let viewer_ne3 = b.id();
+        b.instr(
+            op::COMPOSITE_CONSTRUCT,
+            &[bvec3, viewer_ne3, viewer_ne, viewer_ne, viewer_ne],
+        );
+        b.instr(op::SELECT, &[vec3, eye, viewer_ne3, eye_local, c001]);
         let neg_eye = b.id();
         b.instr(op::F_NEGATE, &[vec3, neg_eye, eye]);
         let refl = b.id();
@@ -634,16 +646,34 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
         // coord = tci==4 ? sphere : tci==3 ? refl : tci==1 ? ncam.xy : coord
         let c4 = b.id();
         b.instr(op::I_EQUAL, &[bool_ty, c4, tci, i4]);
+        let c4v = b.id();
+        if uv_dim == 3 {
+            b.instr(op::COMPOSITE_CONSTRUCT, &[bvec3, c4v, c4, c4, c4]);
+        } else {
+            b.instr(op::COMPOSITE_CONSTRUCT, &[bvec2, c4v, c4, c4]);
+        }
         let s1 = b.id();
-        b.instr(op::SELECT, &[vec_uv, s1, c4, sphere, coord]);
+        b.instr(op::SELECT, &[vec_uv, s1, c4v, sphere, coord]);
         let c3 = b.id();
         b.instr(op::I_EQUAL, &[bool_ty, c3, tci, i3]);
+        let c3v = b.id();
+        if uv_dim == 3 {
+            b.instr(op::COMPOSITE_CONSTRUCT, &[bvec3, c3v, c3, c3, c3]);
+        } else {
+            b.instr(op::COMPOSITE_CONSTRUCT, &[bvec2, c3v, c3, c3]);
+        }
         let s2 = b.id();
-        b.instr(op::SELECT, &[vec_uv, s2, c3, refl2, s1]);
+        b.instr(op::SELECT, &[vec_uv, s2, c3v, refl2, s1]);
         let c1 = b.id();
         b.instr(op::I_EQUAL, &[bool_ty, c1, tci, i1]);
+        let c1v = b.id();
+        if uv_dim == 3 {
+            b.instr(op::COMPOSITE_CONSTRUCT, &[bvec3, c1v, c1, c1, c1]);
+        } else {
+            b.instr(op::COMPOSITE_CONSTRUCT, &[bvec2, c1v, c1, c1]);
+        }
         let s3 = b.id();
-        b.instr(op::SELECT, &[vec_uv, s3, c1, ncam2, s2]);
+        b.instr(op::SELECT, &[vec_uv, s3, c1v, ncam2, s2]);
         coord = s3;
     }
     // coord = tci==2 ? pcam.xy : coord
@@ -655,8 +685,14 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
     }
     let c2 = b.id();
     b.instr(op::I_EQUAL, &[bool_ty, c2, tci, i2]);
+    let c2v = b.id();
+    if uv_dim == 3 {
+        b.instr(op::COMPOSITE_CONSTRUCT, &[bvec3, c2v, c2, c2, c2]);
+    } else {
+        b.instr(op::COMPOSITE_CONSTRUCT, &[bvec2, c2v, c2, c2]);
+    }
     let scoord = b.id();
-    b.instr(op::SELECT, &[vec_uv, scoord, c2, pcam2, coord]);
+    b.instr(op::SELECT, &[vec_uv, scoord, c2v, pcam2, coord]);
     b.instr(op::STORE, &[out_uv, scoord]);
 
     if with_col {
@@ -1178,11 +1214,7 @@ pub fn pass_fs(
     let sampled_image = b.id();
     let ptr_in_vec4 = b.id();
     let ptr_in_vec2 = b.id();
-    let ptr_in_coord = if coord_dim == 2 {
-        ptr_in_vec2
-    } else {
-        b.id()
-    };
+    let ptr_in_coord = if coord_dim == 2 { ptr_in_vec2 } else { b.id() };
     let ptr_out_vec4 = b.id();
     let ptr_sampled = b.id();
     let fn_ty = b.id();
@@ -2357,6 +2389,23 @@ pub fn validate_module(words: &[u32]) -> Result<(), String> {
                         words[i + o],
                         words[i + 1]
                     ));
+                }
+            }
+        }
+        if opcode == op::SELECT && wc == 6 {
+            // Condição deve ter o mesmo nº de componentes do resultado
+            // (escalar + vetor é inválido — spirv-val rejeita, foi o
+            // transform_vs; llvmpipe tolera, Adreno pode travar).
+            if let (Some(rd), Some(ct)) = (
+                lookup(&vec_dim, words[i + 1]),
+                lookup(&value_ty, words[i + 3]),
+            ) {
+                if let Some(cd) = lookup(&vec_dim, ct) {
+                    if cd != rd {
+                        return Err(format!(
+                            "OpSelect na palavra {i}: condição com {cd} componentes p/ resultado de {rd}"
+                        ));
+                    }
                 }
             }
         }

@@ -1189,6 +1189,10 @@ fn native_start_inner(
     }
     // Pedidos da sessão anterior não vazam p/ esta máquina.
     clear_pending_requests();
+    emu_api::diag::diag_clear();
+    emu_api::diag::diag_log(format!(
+        "session_start path={path} fps={fps} {width}x{height}"
+    ));
     STATE.fps_limit.store(fps, Ordering::SeqCst);
     STATE.width.store(width.max(0), Ordering::SeqCst);
     STATE.height.store(height.max(0), Ordering::SeqCst);
@@ -1308,7 +1312,7 @@ fn pipeline_cache_path() -> Option<String> {
     }
     Some(
         writable_base_dir()
-            .join("pipeline_cache.bin")
+            .join("pipeline_cache_v2.bin") // v2: invalida cache da era SPIR-V inválido (Fase 3)
             .to_string_lossy()
             .into_owned(),
     )
@@ -2660,16 +2664,47 @@ pub extern "system" fn Java_com_mdgemu_NativeBridge_nativePresentStatus(
 }
 
 fn Java_com_mdgemu_NativeBridge_nativePresentStatus_inner(env: JNIEnv, _this: JClass) -> jstring {
-    let msg = STATE
+    // O status guardado só avança entre fatias; o anel de diagnóstico
+    // é lido direto (outra thread) — se a thread do guest travou
+    // dentro do driver, o último BEGIN sem END aparece aqui mesmo
+    // com o status congelado.
+    let stored = STATE
         .present_status
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_default();
+    let tail = emu_api::diag::diag_tail(12);
+    let msg = if tail.is_empty() {
+        stored
+    } else if stored.is_empty() {
+        tail
+    } else {
+        format!("{stored}\n{tail}")
+    };
     match env.new_string(msg) {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+/// `nativeDiagLog() -> String`: anel completo de diagnóstico da
+/// sessão (BEGIN/END de pipeline/shader, acquire/submit/present com
+/// VkResult, motivo de saída do guest, timestamps relativos). Vai
+/// inteiro no arquivo exportado; a tela Sobre mostra só o resumo.
+#[no_mangle]
+pub extern "system" fn Java_com_mdgemu_NativeBridge_nativeDiagLog(
+    env: JNIEnv,
+    _this: JClass,
+) -> jstring {
+    guarded("nativeDiagLog", || {
+        let msg = emu_api::diag::diag_snapshot();
+        match env.new_string(msg) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// `nativeCpuStatus() -> String`: resumo da amostragem de CPU da thread

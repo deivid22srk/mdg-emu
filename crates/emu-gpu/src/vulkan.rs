@@ -19,6 +19,7 @@ use emu_api::gpu::{
 use emu_api::{EmuError, EmuResult};
 
 use crate::spirv;
+use emu_api::diag::diag_log;
 
 /// Teto de espera do `vkAcquireNextImageKHR` (ns). Era `u64::MAX`:
 /// com a superfície morrendo/pausada (sair do jogo, background, drawer
@@ -2064,6 +2065,7 @@ impl VulkanGpu {
     /// vez, o primeiro. O primeiro é o que importa quando o device se
     /// perde — os seguintes são só a cascata do device já perdido.
     fn set_present_err(&mut self, msg: String) {
+        diag_log(format!("present_err {msg}"));
         if self.present_first_err.is_empty() {
             self.present_first_err = msg.clone();
         }
@@ -2175,6 +2177,15 @@ impl VulkanGpu {
                 .signal_semaphores(std::slice::from_ref(&render_finished));
             self.device.queue_submit(queue, &[submit], fence)
         };
+        if self.present_ok < 8 || submit_res.is_err() {
+            diag_log(format!(
+                "queue_submit result={}",
+                match &submit_res {
+                    Ok(()) => "Ok".to_string(),
+                    Err(e) => format!("Err({e})"),
+                }
+            ));
+        }
         if let Err(e) = submit_res {
             self.present_err_submit += 1;
             self.set_present_err(format!("queue_submit: {e}"));
@@ -2197,7 +2208,19 @@ impl VulkanGpu {
             return Err(EmuError::Gpu("queue_present: sem swapchain_loader".into()));
         };
         // SAFETY: swapchain válido.
+        if self.present_ok < 8 {
+            diag_log("queue_present BEGIN".into());
+        }
         let res = unsafe { swl.queue_present(queue, &present) };
+        if self.present_ok < 8 || res.is_err() {
+            diag_log(format!(
+                "queue_present END result={}",
+                match &res {
+                    Ok(sub) => format!("Ok(suboptimal={sub})"),
+                    Err(e) => format!("Err({e})"),
+                }
+            ));
+        }
         match res {
             Ok(present_suboptimal) => {
                 self.present_ok += 1;
@@ -2267,6 +2290,11 @@ impl VulkanGpu {
             };
             match res {
                 Ok((index, suboptimal)) => {
+                    if self.present_ok < 8 {
+                        diag_log(format!(
+                            "acquire result=Ok index={index} suboptimal={suboptimal}"
+                        ));
+                    }
                     return Ok((index, self.swap_images[index as usize], suboptimal));
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR) if attempt == 0 => {
@@ -5422,10 +5450,27 @@ impl VulkanGpu {
         // de outro device/driver), desliga o cache e tenta UMA vez sem ele
         // — criar pipeline nunca pode falhar por causa do cache persistido.
         let cache = self.pipeline_cache.unwrap_or_else(vk::PipelineCache::null);
+        // BEGIN sem END no log = travou dentro do compilador do
+        // driver (Adreno) — o spec nomeia o shader/estado culpado.
+        let spec_name = format!(
+            "fvf={fvf:#06x} variant={variant} fs={:?} topo={topology:?} stride={stride} blend={blend:?} depth_test={depth_test} depth_write={} kind={kind:?} uv_dim={} extra_uvs={} specular={} point_size={} raster={:?}",
+            spec.fs, spec.depth_write, spec.uv_dim, spec.extra_uvs,
+            spec.specular_attr, spec.point_size_attr, spec.raster
+        );
+        diag_log(format!("pipeline_create BEGIN {spec_name}"));
+        let t0 = std::time::Instant::now();
         let created = unsafe {
             self.device
                 .create_graphics_pipelines(cache, std::slice::from_ref(&ci), None)
         };
+        diag_log(format!(
+            "pipeline_create END result={} ms={} {spec_name}",
+            match &created {
+                Ok(_) => "Ok".to_string(),
+                Err((_, e)) => format!("Err({e})"),
+            },
+            t0.elapsed().as_millis()
+        ));
         let pipelines = match created {
             Ok(p) => {
                 if cache != vk::PipelineCache::null() {
@@ -8086,13 +8131,25 @@ fn create_shader_module(device: &ash::Device, words: &[u32]) -> EmuResult<vk::Sh
     // congela dentro do primeiro Present sem nenhum erro contado.
     // Falhar aqui derruba só o draw, com o motivo no log.
     if let Err(e) = spirv::validate_module(words) {
+        diag_log(format!(
+            "shader_module RECUSADO spv_words={} motivo={e}",
+            words.len()
+        ));
         eprintln!("[emu-gpu] SPIR-V inválido recusado antes do driver: {e}");
         return Err(EmuError::Gpu(format!("SPIR-V inválido: {e}")));
     }
     let ci = vk::ShaderModuleCreateInfo::default().code(words);
     // SAFETY: `words` é SPIR-V válido (verificado por `validate_module`).
-    unsafe { device.create_shader_module(&ci, None) }
-        .map_err(|e| EmuError::Gpu(format!("create_shader_module: {e}")))
+    let res = unsafe { device.create_shader_module(&ci, None) };
+    diag_log(format!(
+        "shader_module spv_words={} result={}",
+        words.len(),
+        match &res {
+            Ok(_) => "Ok".to_string(),
+            Err(e) => format!("Err({e})"),
+        }
+    ));
+    res.map_err(|e| EmuError::Gpu(format!("create_shader_module: {e}")))
 }
 
 impl GpuBackend for VulkanGpu {

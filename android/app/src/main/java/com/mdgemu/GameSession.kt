@@ -115,6 +115,7 @@ class GameSession(private val appContext: android.content.Context) {
     private var lastConfigAt = 0L
     private var gpuStatusLogged = false
     private var presentStatusLogged = false
+    private var lastPresentStatus = ""
     private var jitStatusLogged = false
 
     fun prepare(game: GameEntry, settings: EffectiveSettings) {
@@ -332,9 +333,16 @@ class GameSession(private val appContext: android.content.Context) {
         // Present): contadores ok/erros por estágio e o último erro — é o
         // diagnóstico da tela branca quando o Vulkan inicializa mas nada
         // aparece. O status final (totais da sessão) é logado no stop.
-        if (!presentStatusLogged) {
+        // Periódico (a cada refresh, ~5 s) e só quando muda: se a
+        // thread do guest travar dentro do driver, o último BEGIN
+        // sem END do anel de diagnóstico aparece no log mesmo sem a
+        // sessão encerrar — antes só o 1º status era logado e o
+        // final só na morte da thread, então um hang não deixava
+        // evidência nenhuma.
+        run {
             val present = runCatching { NativeBridge.nativePresentStatus() }.getOrDefault("")
-            if (present.isNotBlank()) {
+            if (present.isNotBlank() && present != lastPresentStatus) {
+                lastPresentStatus = present
                 presentStatusLogged = true
                 LogStore.log("native", present)
             }
@@ -470,6 +478,7 @@ class GameSession(private val appContext: android.content.Context) {
         }
         gpuStatusLogged = false
         presentStatusLogged = false
+        lastPresentStatus = ""
         jitStatusLogged = false
         audioStatusLogged = false
         // Launch enfileirado durante o encerramento: agora pode sair.
