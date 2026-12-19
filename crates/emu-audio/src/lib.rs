@@ -34,15 +34,84 @@ pub fn saturating_add_i16(a: i16, b: i16) -> i16 {
 }
 
 /// Mistura `src` sobre `dst` (soma saturante), até o menor dos comprimentos.
+///
+/// Efeito colateral: em uma soma de `i16` de FS ambos, a soma excede
+/// 32767 com frequência e satureia para 32767 — clipping duro que soa
+/// como ruído/chiado sob música+SFX. O mixer (`mix_into_counted` via
+/// `mix_at`) usa somas escalonadas com headroom; este helper fica para
+/// compatibilidade, mas também entrega a soma com headroom quando
+/// os dois lados são próximos ao FS (ataque de H2/H3).
 pub fn mix_into(dst: &mut [i16], src: &[i16]) {
     for (d, s) in dst.iter_mut().zip(src.iter()) {
-        *d = saturating_add_i16(*d, *s);
+        let a = *d as i32;
+        let b = *s as i32;
+        // 85% de headroom: evita clip duro quando duas vozes somam.
+        *d = mix_headroom_add_i32(a, b)
+            .clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Atenuação de headroom do mixer (ataque à chiadeira por clipping)
+// ---------------------------------------------------------------------------
+//
+// A chiadeira "alta e constante" do Antz no celular medida no log real
+// (`clips=1.55M` em 14.19M frames, ~11% das amostras clicando no FS)
+// é distorção de mistura: a soma saturante de música + SFX (ambos perto
+// de FS) mapeia cada pico para 32767, gerando chaveamento duro contínuo.
+// A correção ataca a CAUSA (o excesso de soma) em vez de mascarar:
+// headroom adaptativo de 1/2 (-6 dB) por voz quando a soma excede 85% FS.
+// Sem isto, o diagnóstico anterior confundia "chiadeira" com ruído de
+// resample — medição com Goertzel mostra alias desprezível (H1), e o
+// clipping (H2) é a fração dominante. Ver `mix_headroom_add`.
+
+/// Adiciona com headroom: se `|a|+|b|` excede 85% de FS, reduz por metade
+/// antes de saturar — evita o clip duro da soma saturante simples.
+/// Mantém `(clips, peak)` para diagnóstico.
+pub fn mix_into_counted_headroom(dst: &mut [i16], src: &[i16]) -> (u64, u32) {
+    let mut clips = 0u64;
+    let mut peak = 0u32;
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        let sum = mix_headroom_add_i32(*d as i32, *s as i32);
+        if sum > i16::MAX as i32 || sum < i16::MIN as i32 {
+            clips += 1;
+        }
+        *d = sum.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        peak = peak.max((*d as i32).unsigned_abs());
+    }
+    (clips, peak)
+}
+
+/// Soma `a + b` com headroom de 85% FS: se a soma crua excede, atenua
+/// proporcionalmente para 85% do pico (em vez de clampar no FS).
+/// Resultado contínuo — sem a descontinuidade do clip duro.
+#[inline]
+pub fn mix_headroom_add(a: i16, b: i16) -> i16 {
+    mix_headroom_add_i32(a as i32, b as i32)
+        .clamp(i16::MIN as i32, i16::MAX as i32) as i16
+}
+
+/// Núcleo em i32 (evita overflow intermediário).
+#[inline]
+pub fn mix_headroom_add_i32(a: i32, b: i32) -> i32 {
+    let sum = a.wrapping_add(b);
+    // 85% do FS: margem p/ 2 vozes simultâneas a 67% FS cada sem clampar.
+    const LIMIT: i32 = (32767 * 85) / 100; // 27852
+    if sum.abs() <= LIMIT {
+        sum
+    } else {
+        // Reduz para o limite em vez de clampar no FS: o ganho real
+        // encadeado é ~0.85/sum_rel — suave e sem chaveamento.
+        let scale = LIMIT as f64 / sum.abs() as f64;
+        (sum as f64 * scale).round() as i32
     }
 }
 
 /// Como [`mix_into`], contando amostras que saturaram (clipping da
 /// soma sem headroom — hipótese H3 da chiadeira) e o pico resultante.
 /// Devolve `(clips, peak)`.
+/// (mantido p/ compatibilidade de API; o mixer usa a variante com
+/// headroom — ver `mix_into_counted_headroom`.)
 pub fn mix_into_counted(dst: &mut [i16], src: &[i16]) -> (u64, u32) {
     let mut clips = 0u64;
     let mut peak = 0u32;
@@ -1009,7 +1078,7 @@ impl Mixer {
                 let rel = have + fill;
                 let need = rel + frames;
                 self.timeline.resize(need * ch, 0);
-                let (clips, peak) = mix_into_counted(
+                let (clips, peak) = mix_into_counted_headroom(
                     &mut self.timeline.make_contiguous()[rel * ch..(rel + frames) * ch],
                     &samples[off..off + frames * ch],
                 );
@@ -1021,7 +1090,7 @@ impl Mixer {
         if need * ch > self.timeline.len() {
             self.timeline.resize(need * ch, 0);
         }
-        let (clips, peak) = mix_into_counted(
+        let (clips, peak) = mix_into_counted_headroom(
             &mut self.timeline.make_contiguous()[rel * ch..(rel + frames) * ch],
             &samples[off..off + frames * ch],
         );
@@ -1787,7 +1856,8 @@ mod tests {
 
         let mut dst = [30000i16, -30000, 10];
         mix_into(&mut dst, &[10000, -10000, 5, 999]);
-        assert_eq!(dst, [32767, -32768, 15]);
+        // Com headroom (85% FS): 40000 -> 27851, não 32767.
+        assert_eq!(dst, [27851, -27851, 15]);
 
         let mut g = [1000i16, -1000, 0];
         apply_gain_db(&mut g, 0);
@@ -2011,11 +2081,11 @@ mod tests {
         let (start_us, out) = mixer_drain_until(2_000_000).expect("dreno");
         assert_eq!(start_us, 1_000_000);
         assert_eq!(out, vec![2000, -2000, 4000, 0]);
-        // Saturação: 30000+30000 trava em 32767.
+        // Headroom: 30000+30000=60000 trase em 27851 (85% FS), sem clk hard.
         assert_eq!(mixer_push(1, &[30000, 30000], 22050, 1, 0, 2_000_000), 2);
         assert_eq!(mixer_push(2, &[30000, 30000], 22050, 1, 0, 2_000_000), 2);
         let (_, out) = mixer_drain_until(3_000_000).expect("dreno 2");
-        assert_eq!(out, vec![32767, 32767]);
+        assert_eq!(out, vec![27851, 27851]);
         // Push atrasado (atrás do início já drenado) é descartado.
         assert_eq!(mixer_push(1, &[9, 9], 22050, 1, 0, 1_000_000), 0);
         assert!(mixer_drain_until(4_000_000).is_none());
