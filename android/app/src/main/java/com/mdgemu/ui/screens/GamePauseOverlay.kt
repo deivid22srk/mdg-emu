@@ -3,6 +3,7 @@
 package com.mdgemu.ui.screens
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -511,6 +512,14 @@ private fun PaperSheet(
                     }
                 }
                 .drawBehind {
+                    // toPx() precisa do DrawScope (Density) como receiver:
+                    // dentro do lambda do withTransform o receiver é
+                    // DrawTransform, então os deslocamentos são resolvidos
+                    // aqui fora.
+                    val farShiftX = PauseSheetDimens.farShadowShiftX.toPx()
+                    val farShiftY = PauseSheetDimens.farShadowShiftY.toPx()
+                    val nearShiftX = PauseSheetDimens.nearShadowShiftX.toPx()
+                    val nearShiftY = PauseSheetDimens.nearShadowShiftY.toPx()
                     // Camada distante: bitmap pré-renderizado com blur de
                     // software, deslocado para compensar o respiro interno.
                     // Sem bitmap (gerando/OOM): sólido de alpha baixo como
@@ -526,12 +535,12 @@ private fun PaperSheet(
                             ),
                         )
                     } else {
-                        withTransform({ translate(PauseSheetDimens.farShadowShiftX.toPx(), PauseSheetDimens.farShadowShiftY.toPx()) }) {
+                        withTransform({ translate(farShiftX, farShiftY) }) {
                             drawPath(deckle, Color.Black.copy(alpha = shadowFarFallback))
                         }
                     }
                     // Camada próxima: contato sólido, levemente deslocada.
-                    withTransform({ translate(PauseSheetDimens.nearShadowShiftX.toPx(), PauseSheetDimens.nearShadowShiftY.toPx()) }) {
+                    withTransform({ translate(nearShiftX, nearShiftY) }) {
                         drawPath(deckle, Color.Black.copy(alpha = shadowNear))
                     }
                 },
@@ -567,7 +576,7 @@ private fun PaperSheet(
             PaperTape(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .offset(x = (-4).dp, y = (-16).dp)
+                    .offset(x = -PauseSheetDimens.tapeInsetX, y = PauseSheetDimens.tapeLiftY)
                     .width(PauseSheetDimens.tapeWidth)
                     .height(PauseSheetDimens.tapeHeight) // dimensão de componente (altura da tira)
                     .graphicsLayer { rotationZ = -12f },
@@ -590,8 +599,11 @@ private fun PaperSheet(
                     .padding(end = shadowEndDp, bottom = shadowBottomDp)
                     .size(PauseSheetDimens.foldSize) // dimensão de componente (tamanho da dobra)
                     .drawBehind {
+                        // Resolvidos no DrawScope (ver comentário na sombra).
+                        val foldShiftPx = PauseSheetDimens.foldShadowOffset.toPx()
+                        val foldEdgePx = PauseSheetDimens.foldEdgeWidth.toPx()
                         // Sombra suave da aba sobre o papel, deslocada.
-                        withTransform({ translate(PauseSheetDimens.foldShadowOffset.toPx(), PauseSheetDimens.foldShadowOffset.toPx()) }) {
+                        withTransform({ translate(foldShiftPx, foldShiftPx) }) {
                             drawPath(fold.path, Color.Black.copy(alpha = 0.10f))
                         }
                         drawPath(
@@ -604,7 +616,7 @@ private fun PaperSheet(
                             color = if (dark) Color.Black.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.55f),
                             start = fold.chordStart,
                             end = fold.chordEnd,
-                            strokeWidth = PauseSheetDimens.foldEdgeWidth.toPx(),
+                            strokeWidth = foldEdgePx,
                         )
                     },
             )
@@ -618,8 +630,8 @@ private fun PaperSheet(
  * rampa rápida própria. Lido na fase de desenho — não recompõe conteúdo.
  */
 private fun Modifier.paperEntrance(
-    entrance: Animatable<Float>,
-    entranceAlpha: Animatable<Float>,
+    entrance: Animatable<Float, AnimationVector1D>,
+    entranceAlpha: Animatable<Float, AnimationVector1D>,
     sheetHeightPx: Int,
 ): Modifier = graphicsLayer {
     val p = entrance.value
