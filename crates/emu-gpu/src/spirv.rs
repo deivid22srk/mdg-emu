@@ -720,6 +720,12 @@ pub fn transform_vs(with_col: bool, with_normal: bool, uv_dim: u32, push_wv: boo
 pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]); // Shader
+    let glsl_set = b.id();
+    {
+        let mut ops = vec![glsl_set];
+        ops.extend(Builder::string_words("GLSL.std.450"));
+        b.instr(op::EXT_INST_IMPORT, &ops);
+    }
     b.instr(op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
 
     let void = b.id();
@@ -729,9 +735,7 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     let push_struct = b.id();
     let ptr_push = b.id();
     let ptr_in_vec4 = b.id();
-    let ptr_in_vec_uv = b.id();
     let ptr_out_vec4 = b.id();
-    let ptr_out_vec_uv = b.id();
     let fn_ty = b.id();
     let in_pos = b.id();
     let in_col = b.id();
@@ -838,14 +842,22 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
     b.instr(op::F_SUB, &[float, cy, cy_pre, f1]);
     let z_pre = b.id();
     b.instr(op::F_MUL, &[float, z_pre, pz, prhw]);
-    // RHW: emitir z já em [0,1] (z*rhw), NÃO remapeado para [-1,1].
-    // Medido: com cz<0 (z<0.5, ex.: overlays 2D com z=0 do Batman) o
-    // Turnip/llvmpipe clipam o primitivo inteiro nestes pipelines com
-    // depth-test desligado (synth z=0.49 preta, z=0.51 correta).
-    // Como o depth-test é desligado para 0x144, o valor de depth é
-    // irrelevante aqui — [0,1] está sempre dentro do volume de clip.
+    // RHW: emitir z já em [0,1] (clamp(z*rhw, 0, 1)), NÃO remapeado para
+    // [-1,1]. Medido: com cz<0 (z<0.5, ex.: overlays 2D com z=0 do
+    // Batman) o Turnip/llvmpipe clipam o primitivo inteiro nestes
+    // pipelines com depth-test desligado (synth z=0.49 preta, z=0.51
+    // correta). Como o depth-test é desligado para 0x144, o valor de
+    // depth é irrelevante aqui — [0,1] está sempre dentro do volume de
+    // clip. O FClamp replica o `clamp(0,1)` do caminho CPU
+    // (`prepara_vertices_ex`), sem divergência p/ z*rhw fora de [0,1];
+    // o ×0.99999 evita o plano z=1 exato na borda do volume de clip.
+    let z_clamped = b.id();
+    b.instr(
+        op::EXT_INST,
+        &[float, z_clamped, glsl_set, op::GLSL_FCLAMP, z_pre, f0, f1],
+    );
     let czr = b.id();
-    b.instr(op::F_MUL, &[float, czr, z_pre, f099999]);
+    b.instr(op::F_MUL, &[float, czr, z_clamped, f099999]);
     let clip = b.id();
     b.instr(op::COMPOSITE_CONSTRUCT, &[vec4, clip, cx, cy, czr, f1]);
     b.instr(op::STORE, &[out_pos, clip]);
@@ -861,7 +873,6 @@ pub fn rhw_vs(uv_dim: u32) -> Vec<u32> {
         b.instr(op::LOAD, &[vec2, uv, in_uv]);
         b.instr(op::STORE, &[out_uv, uv]);
     }
-    let _ = f0;
     b.instr(op::RETURN, &[]);
     b.instr(op::FUNCTION_END, &[]);
 
@@ -1123,11 +1134,11 @@ pub struct FsStage {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FsSpec {
     pub stages: Vec<FsStage>,
-    /// Alpha test: função `D3DCMP_*` (0 = desligado) e ref 0..255.
+    /// Alpha test: função `D3DCMP_*` (0 = desligado). A ref (0..255)
+    /// NÃO entra mais aqui: vai como push constant do FS (20 B com o
+    /// tfactor) — cozida no módulo, cada ref/factor distinto gerava um
+    /// shader+pipeline novo (explosão de variantes; ver `chain_fs`).
     pub atest_func: u32,
-    pub atest_ref: u32,
-    /// `D3DRS_TEXTUREFACTOR` (ARGB) embutido como constante.
-    pub tfactor: u32,
     pub point_sprite: bool,
     /// Entrada specular (location 2) presente.
     pub specular: bool,
@@ -1135,6 +1146,51 @@ pub struct FsSpec {
     pub extra_uvs: u8,
     /// Dimensão da UV do stage 0 (2 ou 3).
     pub uv0_dim: u32,
+}
+
+impl FsSpec {
+    /// Forma canônica p/ chave de cache: zera campos que o `chain_fs`
+    /// avalia mas cujo valor NÃO chega à saída (o `eval_op` devolve
+    /// `a1`/`a2`/`current` conforme o op; os args são computados mas
+    /// mortos quando o op não os usa). Sem isto, draws idênticos na
+    /// GPU com `arg0`/`tfactor` diferentes no estado do jogo criavam
+    /// módulo+pipeline novos por combinação (contagem de pipelines do
+    /// Antz: 355 na tela-título). Saída pixel-idêntica por construção:
+    /// cada regra espelha um braço do `eval_op`/`arg` acima.
+    pub fn canonical(mut self) -> Self {
+        fn canon_triple(op: u8, a1: &mut u32, a2: &mut u32, a0: &mut u32) {
+            // arg0 só é lido por MULTIPLYADD(25)/LERP(26).
+            if !matches!(op, 25 | 26) {
+                *a0 = 0;
+            }
+            match op {
+                // SELECTARG1(2)/PREMODULATE(17): só a1 (ops
+                // desconhecidos ficam conservadores, com a2 vivo).
+                2 | 17 => *a2 = 0,
+                // SELECTARG2(3): só a2.
+                3 => *a1 = 0,
+                _ => {}
+            }
+        }
+        for st in &mut self.stages {
+            canon_triple(
+                st.color_op,
+                &mut st.color_arg1,
+                &mut st.color_arg2,
+                &mut st.color_arg0,
+            );
+            canon_triple(
+                st.alpha_op,
+                &mut st.alpha_arg1,
+                &mut st.alpha_arg2,
+                &mut st.alpha_arg0,
+            );
+        }
+        // tfactor/atest_ref não vivem mais na spec: são push constants
+        // do FS (20 B por draw), então nenhum valor morto precisa de
+        // normalização p/ colapsar a chave do cache.
+        self
+    }
 }
 
 /// Declara constantes do alpha test em escopo de módulo (OpConstant
@@ -1741,7 +1797,25 @@ impl ChainCtx {
 /// sobre `CURRENT` (inicial = difusa), com `TEMP`, TFACTOR constante,
 /// specular opcional, UVs extras e alpha test no fim. Aritmética
 /// float — só fora do llvmpipe.
+/// Conveniência SÓ PARA TESTES (base 0). O backend usa `chain_fs_at`
+/// com `fs_push_offset()` (64/80/144, alinhado a 16 B).
+#[cfg(test)]
 pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
+    chain_fs_at(spec, 0)
+}
+
+/// `chain_fs` com o bloco de push constants colocado em `push_base`
+/// (MÚLTIPLO DE 16: o membro 0 é vec4 e não pode "straddle" alinhamento
+/// — `spirv-val` rejeita base 72/136 com "improperly straddling vector").
+/// Os `Offset` dos membros de um bloco PushConstant são ABSOLUTOS no
+/// espaço de push constants (Vulkan 1.1: cada membro precisa cair dentro
+/// de um `VkPushConstantRange` do estágio) — o backend põe o range do
+/// FRAGMENT depois do range do VERTEX (`fs_push_offset`, arredondado p/
+/// 16: 64/80/144), então os membros são decorados em
+/// `push_base`/`push_base+16`, não em 0/16 (com 0/16 o FS lia a região
+/// do VS — lixo/zeros no lugar de tfactor/aref; medido no Antz: sumia o
+/// texto e apareciam manchas).
+pub fn chain_fs_at(spec: &FsSpec, push_base: u32) -> Vec<u32> {
     let mut b = Builder::new();
     b.instr(op::CAPABILITY, &[1]);
     let glsl = b.id();
@@ -1791,6 +1865,12 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
             ptr_sampled[dim] = b.id();
         }
     }
+    // Push constants do FS: { vec4 tfactor; float aref; } (20 B) — o
+    // backend empurra por draw (ver vulkan.rs `fs_push_offset`); cozidos
+    // como constantes, tfactor/atest_ref explodiam os módulos/pipelines.
+    let push_struct = b.id();
+    let ptr_push = b.id();
+    let push_var = b.id();
     let fn_ty = b.id();
     let in_col = b.id();
     let in_uv = b.id();
@@ -1838,12 +1918,26 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
         }
     }
     b.instr(op::DECORATE, &[out_col, decoration::LOCATION, 0]);
+    b.instr(op::DECORATE, &[push_struct, decoration::BLOCK]);
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 0, decoration::OFFSET, push_base],
+    );
+    b.instr(
+        op::MEMBER_DECORATE,
+        &[push_struct, 1, decoration::OFFSET, push_base + 16],
+    );
     b.instr(op::TYPE_VOID, &[void]);
     b.instr(op::TYPE_FLOAT, &[float, 32]);
     b.instr(op::TYPE_BOOL, &[bool_ty]);
     b.instr(op::TYPE_VECTOR, &[vec2, float, 2]);
     b.instr(op::TYPE_VECTOR, &[vec3, float, 3]);
     b.instr(op::TYPE_VECTOR, &[vec4, float, 4]);
+    b.instr(op::TYPE_STRUCT, &[push_struct, vec4, float]);
+    b.instr(
+        op::TYPE_POINTER,
+        &[ptr_push, storage::PUSH_CONSTANT, push_struct],
+    );
     if !matches!(spec.uv0_dim, 2 | 3 | 4) {
         b.instr(op::TYPE_VECTOR, &[vec_uv0, float, spec.uv0_dim]);
     }
@@ -1889,22 +1983,11 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
     b.instr(op::CONSTANT_COMPOSITE, &[vec4, one4, f1, f1, f1, f1]);
     let half4 = b.id();
     b.instr(op::CONSTANT_COMPOSITE, &[vec4, half4, f05, f05, f05, f05]);
-    let tf = spec.tfactor;
-    let tfc: Vec<u32> = [16u32, 8, 0, 24]
-        .iter()
-        .map(|sh| {
-            let id = b.id();
-            let v = ((tf >> sh) & 0xFF) as f32 / 255.0;
-            b.instr(op::CONSTANT, &[float, id, v.to_bits()]);
-            id
-        })
-        .collect();
-    let tfactor = b.id();
-    b.instr(
-        op::CONSTANT_COMPOSITE,
-        &[vec4, tfactor, tfc[0], tfc[1], tfc[2], tfc[3]],
-    );
-    let (aref_id, zero_id) = declare_atest_constants(&mut b, float, spec.atest_ref);
+    // tfactor/aref vêm do push constant (carregados no corpo da função,
+    // como o VS de transformação — ver transform_vs). O zero do alpha
+    // test é o f0 já declarado.
+    let zero_id = f0;
+    b.instr(op::VARIABLE, &[ptr_push, push_var, storage::PUSH_CONSTANT]);
     b.instr(op::VARIABLE, &[ptr_in_vec4, in_col, storage::INPUT]);
     b.instr(op::VARIABLE, &[ptr_in_uv0, in_uv, storage::INPUT]);
     if spec.specular {
@@ -1929,6 +2012,13 @@ pub fn chain_fs(spec: &FsSpec) -> Vec<u32> {
     b.instr(op::FUNCTION, &[void, main, 0, fn_ty]);
     let label = b.id();
     b.instr(op::LABEL, &[label]);
+    // pc = Load(push); tfactor = pc[0]; aref = pc[1].
+    let pcfs = b.id();
+    b.instr(op::LOAD, &[push_struct, pcfs, push_var]);
+    let tfactor = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[vec4, tfactor, pcfs, 0]);
+    let aref_id = b.id();
+    b.instr(op::COMPOSITE_EXTRACT, &[float, aref_id, pcfs, 1]);
     let ctx = ChainCtx {
         float,
         vec2,
@@ -2643,8 +2733,6 @@ mod tests {
                 },
             ],
             atest_func: 5,
-            atest_ref: 0,
-            tfactor: 0xffff_ffff,
             point_sprite: false,
             specular: true,
             extra_uvs: 1,
@@ -2752,8 +2840,6 @@ mod tests {
                             },
                         ],
                         atest_func: 5,
-                        atest_ref: 0,
-                        tfactor: 0xffff_ffff,
                         point_sprite,
                         specular: true,
                         extra_uvs: 1,
@@ -2858,8 +2944,6 @@ mod tests {
                         },
                     ],
                     atest_func: 5,
-                    atest_ref: 0,
-                    tfactor: 0,
                     point_sprite: false,
                     specular: true,
                     extra_uvs: 2,
@@ -2908,8 +2992,6 @@ mod tests {
                 result_arg: 1,
             }],
             atest_func: 0,
-            atest_ref: 0,
-            tfactor: 0,
             point_sprite: false,
             specular: false,
             extra_uvs: 0,
@@ -2955,8 +3037,6 @@ mod tests {
                         },
                     ],
                     atest_func: 7,
-                    atest_ref: 128,
-                    tfactor: 0x80ff_8040,
                     point_sprite: false,
                     specular: true,
                     extra_uvs: 1,
@@ -2982,8 +3062,6 @@ mod tests {
                     result_arg: 1,
                 }],
                 atest_func: 0,
-                atest_ref: 0,
-                tfactor: 0,
                 point_sprite: dim == 1,
                 specular: false,
                 extra_uvs: 0,
@@ -3086,5 +3164,208 @@ mod tests {
         let err =
             validate_module(&words).expect_err("UniformConstant na interface deve ser rejeitado");
         assert!(err.contains("storage class"), "erro inesperado: {err}");
+    }
+
+    #[test]
+    fn fs_spec_canonical_zera_campos_mortos() {
+        let base = FsSpec {
+            stages: vec![FsStage {
+                dim: 1,
+                color_op: 2, // SELECTARG1: arg2/arg0 mortos
+                color_arg1: 2,
+                color_arg2: 3, // TFACTOR morto aqui
+                color_arg0: 4,
+                alpha_op: 4, // MODULATE: arg0 morto, arg1/arg2 vivos
+                alpha_arg1: 0,
+                alpha_arg2: 2,
+                alpha_arg0: 3, // TFACTOR morto aqui
+                result_arg: 1,
+            }],
+            atest_func: 8, // ALWAYS
+            point_sprite: false,
+            specular: false,
+            extra_uvs: 0,
+            uv0_dim: 2,
+        };
+        let c = base.clone().canonical();
+        assert_eq!(c.stages[0].color_arg2, 0);
+        assert_eq!(c.stages[0].color_arg0, 0);
+        assert_eq!(c.stages[0].alpha_arg0, 0);
+        assert_eq!(c.stages[0].color_arg1, 2, "arg1 vivo de SELECTARG1 fica");
+        assert_eq!(c.stages[0].alpha_arg2, 2, "arg2 vivo de MODULATE fica");
+
+        // MULTIPLYADD lê arg0; arg com base TFACTOR (3) fica vivo.
+        let live = FsSpec {
+            stages: vec![FsStage {
+                dim: 1,
+                color_op: 25,
+                color_arg1: 3,
+                color_arg2: 2,
+                color_arg0: 1,
+                alpha_op: 2,
+                alpha_arg1: 2,
+                alpha_arg2: 0,
+                alpha_arg0: 0,
+                result_arg: 1,
+            }],
+            atest_func: 5,
+            point_sprite: false,
+            specular: false,
+            extra_uvs: 0,
+            uv0_dim: 2,
+        };
+        let c = live.clone().canonical();
+        assert_eq!(c.stages[0].color_arg0, 1);
+        // Os dois specs canônicos geram o mesmo FS quando só os args
+        // mortos diferiam (o ponto da canonicalização). Valores
+        // DIFERENTES da base: base tem color_arg2=3/color_arg0=4/
+        // alpha_arg0=3; aqui viram 0/0/1 (todos mortos em SELECTARG1/
+        // MODULATE) — sem isto o teste era vácuo (dead == base).
+        let mut dead = base.clone();
+        dead.stages[0].color_arg2 = 0;
+        dead.stages[0].color_arg0 = 0;
+        dead.stages[0].alpha_arg0 = 1;
+        assert_ne!(dead, base, "o teste precisa de specs diferentes");
+        assert_eq!(chain_fs(&dead.canonical()), chain_fs(&base.canonical()));
+        // tfactor/atest_ref NÃO são mais constantes do módulo: o FS de
+        // cadeia declara uma variável PushConstant (20B empurrados pelo
+        // backend) — é o que colapsa a explosão de variantes.
+        let words = chain_fs(&live.canonical());
+        let mut has_push = false;
+        let mut i = 5;
+        while i < words.len() {
+            let wc = (words[i] >> 16) as usize;
+            if wc == 0 || i + wc > words.len() {
+                break;
+            }
+            if (words[i] & 0xffff) as u16 == op::VARIABLE && wc >= 4 && words[i + 3] == storage::PUSH_CONSTANT {
+                has_push = true;
+            }
+            i += wc;
+        }
+        assert!(has_push, "chain_fs deveria declarar push constant do FS");
+    }
+
+    #[test]
+    fn chain_fs_push_offsets_sao_absolutos_na_base() {
+        // Spec 1.1: Offset de membro de bloco PushConstant é absoluto e
+        // precisa cair dentro do VkPushConstantRange do estágio. Com o
+        // range FRAGMENT do backend começando em `push_base`, os membros
+        // têm que ser decorados em push_base (vec4 tfactor) e
+        // push_base+16 (float aref).
+        let spec = FsSpec {
+            stages: vec![FsStage {
+                dim: 1,
+                color_op: 4,
+                color_arg1: 2,
+                color_arg2: 0,
+                color_arg0: 1,
+                alpha_op: 2,
+                alpha_arg1: 2,
+                alpha_arg2: 0,
+                alpha_arg0: 1,
+                result_arg: 1,
+            }],
+            atest_func: 5,
+            point_sprite: false,
+            specular: false,
+            extra_uvs: 0,
+            uv0_dim: 2,
+        };
+        // O backend alinha o início do range do FS a 16 B (64/80/144):
+        // um membro vec4 num Offset não múltiplo de 16 é SPIR-V inválido
+        // (spirv-val: "member 0 is an improperly straddling vector").
+        // Aqui validamos em processo as bases alinhadas que o device
+        // produz (o `spirv-val` externo é exercitado pelo teste
+        // `#[ignore] dump_spirv_para_spirv_val`, abaixo, rodado pela
+        // CLI — NÃO spawnar subprocesso aqui: sob EMU_TEST_VULKAN=1 os
+        // testes Vulkan rodam em outras threads e o fork do
+        // `Command::output()` no bionic trava o filho antes do exec).
+        for base in [0u32, 64, 80, 144] {
+            assert_eq!(base % 16, 0, "base do vec4 precisa ser múltipla de 16");
+            let words = chain_fs_at(&spec, base);
+            validate_module(&words).unwrap();
+            let mut offsets = Vec::new();
+            let mut i = 5;
+            while i < words.len() {
+                let wc = (words[i] >> 16) as usize;
+                if wc == 0 || i + wc > words.len() {
+                    break;
+                }
+                if (words[i] & 0xffff) as u16 == op::MEMBER_DECORATE
+                    && wc >= 5
+                    && words[i + 3] == decoration::OFFSET
+                {
+                    offsets.push(words[i + 4]);
+                }
+                i += wc;
+            }
+            assert_eq!(offsets, vec![base, base + 16], "push_base={base}");
+            assert_eq!(offsets[0] % 16, 0, "vec4 desalinhado em base={base}");
+            assert_eq!(offsets[1] % 4, 0, "float desalinhado em base={base}");
+        }
+    }
+
+    #[test]
+    fn rhw_vs_aplica_clamp_de_z_e_valida() {
+        // M7: o caminho CPU faz clamp(z*rhw, 0, 1); o rhw_vs passa a usar
+        // FClamp do GLSL.std.450 no mesmo ponto, antes do ×0.99999.
+        for dim in [2u32, 3] {
+            let words = rhw_vs(dim);
+            validate_module(&words).unwrap();
+            assert!(
+                words.iter().any(|&w| w == op::GLSL_FCLAMP),
+                "rhw_vs({dim}) deveria conter FClamp"
+            );
+        }
+    }
+
+    /// Grava os módulos que o backend realmente gera (`chain_fs_at` nas
+    /// bases alinhadas 0/64/80/144 + `rhw_vs` 2D/3D) em
+    /// `$TMPDIR/mdg_spv_check/*.spv` para validação EXTERNA com
+    /// `spirv-val --target-env vulkan1.1` (rode com
+    /// `cargo test -p emu-gpu --profile fastdev -- --ignored
+    /// dump_spirv_para_spirv_val`). Fica `#[ignore]` de propósito:
+    /// subprocesso em teste concorrente com os testes Vulkan trava no
+    /// fork do bionic (ver comentário acima).
+    #[test]
+    #[ignore]
+    fn dump_spirv_para_spirv_val() {
+        let spec = FsSpec {
+            stages: vec![FsStage {
+                dim: 1,
+                color_op: 4,
+                color_arg1: 2,
+                color_arg2: 0,
+                color_arg0: 1,
+                alpha_op: 2,
+                alpha_arg1: 2,
+                alpha_arg2: 0,
+                alpha_arg0: 1,
+                result_arg: 1,
+            }],
+            atest_func: 5,
+            point_sprite: false,
+            specular: false,
+            extra_uvs: 0,
+            uv0_dim: 2,
+        };
+        let dir = std::env::temp_dir().join("mdg_spv_check");
+        std::fs::create_dir_all(&dir).unwrap();
+        let dump = |name: &str, words: &[u32]| {
+            let mut bytes = Vec::with_capacity(words.len() * 4);
+            for w in words {
+                bytes.extend_from_slice(&w.to_le_bytes());
+            }
+            let p = dir.join(name);
+            std::fs::write(&p, &bytes).unwrap();
+            println!("SPV {}", p.display());
+        };
+        for base in [0u32, 64, 80, 144] {
+            dump(&format!("chain_fs_base{base}.spv"), &chain_fs_at(&spec, base));
+        }
+        for dim in [2u32, 3] {
+            dump(&format!("rhw_vs_{dim}.spv"), &rhw_vs(dim));
+        }
     }
 }

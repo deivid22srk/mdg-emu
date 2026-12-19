@@ -5355,6 +5355,15 @@ impl Machine {
 
     /// Troca para a thread `idx` (regs + FPU restaurados).
     fn switch_to(&mut self, idx: usize) {
+        // Salva o contexto vivo da atual ANTES de trocar: é o único
+        // momento em que ele precisa estar fresco nas threads[] (o
+        // `schedule_threads` não salva mais por iteração — ver lá).
+        // `idx == cur` é no-op: recarregar o salvo (potencialmente
+        // defasado) por cima do vivo reverteria a execução.
+        if idx == self.cur_thread {
+            return;
+        }
+        self.save_cur_ctx();
         self.cur_thread = idx;
         self.regs = self.threads[idx].regs;
         self.interp.fpu = self.threads[idx].fpu.clone();
@@ -5658,9 +5667,16 @@ impl Machine {
                 // cria uma worker que retorna logo após o update por frame
                 // começar a rodar e morria aí (9 frames).
                 self.thread_yield = true;
-            } else if self.threads.len() > 1 {
-                self.save_cur_ctx();
             }
+            // Sem save por iteração com >1 threads (deferido): o contexto
+            // vivo só precisa estar em threads[cur] na TROCA de thread
+            // (`switch_to` salva antes de trocar), na saída pelo
+            // sentinela (acima), no savestate (`save_state` salva antes
+            // de serializar) e nos dumps de status/fim de orçamento
+            // (salvam antes de ler threads[cur]). Salvar a cada despacho
+            // copiava Registers+Fpu (~300 B) por iteração à toa — sob
+            // JIT são milhões de cópias p/ contextos que ninguém lê
+            // até a próxima fatia.
         }
         if !self.thread_yield {
             return;
@@ -5829,6 +5845,16 @@ impl Machine {
     /// salvos: é o valor de retorno do wait (o handler deixou o preset
     /// WAIT_FAILED; o timeout o sobrescreve).
     fn expire_due_deadlines(&mut self) {
+        // Early-out sem relógio: ninguém bloqueado com deadline = nada
+        // a expirar, e `now_micros` (divisões do relógio virtual/parede)
+        // rodava a CADA despacho do loop principal à toa.
+        if !self
+            .threads
+            .iter()
+            .any(|t| t.state == 1 && t.wait_deadline_micros != 0)
+        {
+            return;
+        }
         let now = self.now_micros();
         let mut wake: Vec<usize> = Vec::new();
         for (i, t) in self.threads.iter().enumerate() {
@@ -6016,7 +6042,20 @@ impl Machine {
     /// Faz **time-slicing cooperativo**: troca de thread a cada
     /// [`THREAD_SLICE`] instruções, simulando a concorrência do Windows (o jogo
     /// cria threads que não cede a vez explicitamente via `Wait`/`Sleep`).
+    ///
+    /// O contexto vivo da thread corrente é salvo em `threads[cur]`
+    /// ANTES de retornar (Exit/Continue/Raise/erro): o save do
+    /// escalonador é deferido p/ a troca de thread (`switch_to`), mas
+    /// consumidores externos (testes, `print_status`, savestate, CLI)
+    /// leem `threads[i].regs/fpu` depois de `run()` voltar e precisam
+    /// vê-los frescos.
     pub fn run(&mut self, budget: u64) -> EmuResult<StepResult> {
+        let r = self.run_inner(budget);
+        self.save_cur_ctx();
+        r
+    }
+
+    fn run_inner(&mut self, budget: u64) -> EmuResult<StepResult> {
         let mut executed = 0u64;
         // Teto de parede da fatia (JNI): devolve Continue ao vencer,
         // mesmo com orçamento de instruções sobrando. Checado a CADA
@@ -7449,6 +7488,7 @@ impl Machine {
         if let Err(EmuError::Internal(ref msg)) = result {
             if msg.contains("orçamento") {
                 self.dump_op_stats();
+                self.save_cur_ctx(); // idem print_status: dump lê threads[cur].regs
                 eprintln!("--- estado no fim do orçamento ---");
                 for (i, t) in self.threads.iter().enumerate() {
                     eprintln!(
@@ -8193,6 +8233,9 @@ impl Machine {
     /// Mostra a thread principal, os contadores de render e quantas entradas no
     /// `trap_entry` ocorreram. Ajuda a ver o jogo progredir sem gerar GB de log.
     pub fn print_status(&mut self, executed: u64) {
+        // threads[cur].regs pode estar defasado (save deferido): refresca
+        // antes de imprimir eip/esp da thread corrente.
+        self.save_cur_ctx();
         let t = &self.threads[self.cur_thread];
         // Diagnóstico do despachante de plugins: qual handler está no slot
         // `[0x62ac18+0x98]` (o id 0x0A da cena). Só aparece com `EMU_STATUS_EVERY`.

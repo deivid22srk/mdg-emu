@@ -161,6 +161,10 @@ fn blend_from(id: u8) -> EmuResult<Blend> {
 impl Machine {
     /// Serializa o estado completo p/ bytes `MGST` (ver módulo).
     pub fn save_state(&mut self) -> EmuResult<Vec<u8>> {
+        // O contexto vivo da thread corrente só é copiado p/ threads[]
+        // na troca de thread (save deferido no escalonador): sem isto
+        // o componente THREADS serializaria regs/FPU defasados dela.
+        self.save_cur_ctx();
         if let Some(gpu) = self.gpu.as_mut() {
             // Drena comandos pendentes antes da foto (contrato do
             // `GpuBackend::flush`: "usado antes de savestate").

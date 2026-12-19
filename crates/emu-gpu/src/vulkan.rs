@@ -201,6 +201,9 @@ struct UboAlloc {
     buffer: vk::Buffer,
     memory: vk::DeviceMemory,
     set: vk::DescriptorSet,
+    /// Pool dono do `set` (p/ liberar o set na aposentadoria — sem isto
+    /// cada UBO aposentado vazava um descriptor set do pool).
+    pool: vk::DescriptorPool,
     size: u64,
     mapped: usize,
 }
@@ -343,6 +346,10 @@ struct PreparedPass {
     descriptor_set: Option<vk::DescriptorSet>,
     buffer: vk::Buffer,
     offset: vk::DeviceSize,
+    /// Push constants do FS de cadeia `(texture_factor ARGB, atest_ref)`:
+    /// `Some` só nos passes `FsKey::Chain` (os demais FSs não leem o
+    /// range do fragmento). Empurrado no record quando muda.
+    fs_push: Option<(u32, u32)>,
 }
 
 /// Draw resolvido p/ gravação.
@@ -411,6 +418,46 @@ struct PipelineSpec {
     specular_attr: bool,
     point_size_attr: bool,
 }
+
+/// Tamanho do push constant do FS de cadeia: `{vec4 tfactor; float aref}`.
+const FS_PUSH_SIZE: u32 = 20;
+
+/// Tamanho do range de push constants do VS (matriz [+ wv] + tci +
+/// viewer): 136 com world-view, 72 com transform, 64 sem VS. Função pura
+/// p/ ser testável sem device (ver `fs_push_offset_puro`).
+const fn vs_push_size_puro(use_push_wv: bool, use_vs_transform: bool) -> u32 {
+    if use_push_wv {
+        136
+    } else if use_vs_transform {
+        72
+    } else {
+        64
+    }
+}
+
+/// Offset do range do FS (`{vec4 tfactor; float aref}` = 20B), disjunto
+/// do range do VS e ALINHADO A 16 B: o membro 0 do bloco PushConstant
+/// do FS é um `vec4` e a spec Vulkan 1.1 (`spirv-val`) rejeita vetor
+/// desalinhado ("improperly straddling vector", ex. offset 72/136).
+/// Resultado: 64 (sem VS), 80 (VS transform), 144 (VS + world_view).
+const fn fs_push_offset_puro(use_push_wv: bool, use_vs_transform: bool) -> u32 {
+    (vs_push_size_puro(use_push_wv, use_vs_transform) + 15) & !15
+}
+
+/// `maxPushConstantsSize` mínimo p/ o FS de cadeia caber depois do range
+/// do VS (fs_offset + 20): 84 (sem VS), 100 (VS transform), 164 (VS +
+/// world_view).
+const fn fs_push_ok_puro(
+    max_push: u32,
+    use_push_wv: bool,
+    use_vs_transform: bool,
+) -> bool {
+    max_push >= fs_push_offset_puro(use_push_wv, use_vs_transform) + FS_PUSH_SIZE
+}
+
+/// Limiar de `maxPushConstantsSize` p/ world-view em push constant junto
+/// com o FS: `fs_push_offset_puro(true, true) + FS_PUSH_SIZE` = 164.
+const PUSH_WV_MIN: u32 = fs_push_offset_puro(true, true) + FS_PUSH_SIZE;
 
 /// FVF do primeiro formato suportado: XYZRHW + DIFFUSE + TEX1
 /// (16 + 4 + 8 = 28 bytes por vértice). Outros FVFs são ignorados com
@@ -702,6 +749,13 @@ pub struct VulkanGpu {
     canon_scratch: Vec<CanonVert>,
     prep_cpu_draws: u64,
     prep_cpu_verts: u64,
+    /// Motivo do caminho CPU por draw (primeiro que casa, na ordem de
+    /// `force_cpu`): 0=fog 1=clip 2=texform 3=point 4=lighting
+    /// 5=vtxblend 6=generic_fvf 7=target+rhw 8=chain_multistage
+    /// 9=chain/atest_sem_vs 10=rhw_0x104 11=outro (sem transform/sem VS)
+    /// 12=chain/atest_sem_textura (forçado CPU: GPU não tem alpha-test/
+    /// cadeia fora do Chain, e o Chain exige textura).
+    prep_cpu_reasons: [u64; 13],
     prof_wait_ns: u64,
     prof_resolve_ns: u64,
     /// Paleta P8 corrente do device (ver `set_palette`).
@@ -753,7 +807,9 @@ pub struct VulkanGpu {
     /// Alinhamento de offset dinâmico consultado no device
     /// (`minUniformBufferOffsetAlignment`), nunca hardcoded.
     ubo_align: u64,
-    retired_ubos: Vec<(vk::Buffer, vk::DeviceMemory)>,
+    /// `(buffer, memória, set, pool)` aposentados por crescimento do UBO:
+    /// o set volta ao pool no dreno (após os fences), senão vazava.
+    retired_ubos: Vec<(vk::Buffer, vk::DeviceMemory, vk::DescriptorSet, vk::DescriptorPool)>,
     /// Pool dos descriptor sets das texturas (1024 sets).
     descriptor_pools: Vec<vk::DescriptorPool>,
     /// Sampler compartilhado (LINEAR, WRAP, só mip 0 — as texturas têm 1 mip).
@@ -775,7 +831,10 @@ pub struct VulkanGpu {
     /// Render target corrente (`SetRenderTarget`); `None` = back buffer.
     current_render_target: Option<GpuResource>,
     /// Módulos FS/VS da Fase 3 cacheados por especificação.
-    fs_chain_modules: HashMap<spirv::FsSpec, vk::ShaderModule>,
+    /// `(spec, push_base)`: o bloco PushConstant do FS de cadeia usa
+    /// offsets absolutos (`push_base` = `fs_push_offset()`), parte da
+    /// chave do módulo (ver `spirv::chain_fs_at`).
+    fs_chain_modules: HashMap<(spirv::FsSpec, u32), vk::ShaderModule>,
     fs_pass_modules: HashMap<(u32, u8, u32, u32, bool), vk::ShaderModule>,
     vs_ex_modules: HashMap<(u32, u8, bool, bool), vk::ShaderModule>,
     /// Mensagens de fallback logadas uma vez (sampler/stencil/etc.).
@@ -886,6 +945,11 @@ pub struct VulkanGpu {
     ib_ranges: HashMap<(GpuResource, u32, u32, u32, u64), (i64, i64)>,
     /// Cache de pipelines: (FVF, topologia, stride, texturizado, blend, kind) → pipeline.
     pipelines: HashMap<PipelineSpec, vk::Pipeline>,
+    /// Fallbacks de specs de cadeia que falharam na criação (spec original
+    /// → pipeline simples). Mapa separado de `pipelines` porque o handle
+    /// pertence à entrada da spec simples; o `Drop` deduplica handles
+    /// (HashSet) para não destruir o mesmo `VkPipeline` duas vezes.
+    pipeline_fallbacks: HashMap<PipelineSpec, vk::Pipeline>,
     /// Draws ignorados por FVF não suportado (fora do conjunto
     /// 0x144/0x102/0x142/0x152/0x112/0x104).
     draws_skipped_fvf: u64,
@@ -992,9 +1056,17 @@ pub struct VulkanGpu {
     stencil_clear_pending: Option<u32>,
     use_vs_transform: bool,
     /// World-view em push constants (136B) em vez do UBO dinâmico:
-    /// só quando `maxPushConstantsSize >= 136` (Turnip). Stock Adreno
-    /// (128) segue no UBO. `EMU_NO_PUSH_WV=1` força o UBO (testes A/B).
+    /// só quando cabe o range do FS alinhado a 16 B junto
+    /// (144+20=164B, `PUSH_WV_MIN`; Turnip=256). Stock Adreno (128)
+    /// segue no UBO (FS em offset 80: 80+20=100 ≤ 128).
+    /// `EMU_NO_PUSH_WV=1` força o UBO (testes A/B).
     use_push_wv: bool,
+    /// `maxPushConstantsSize` do device (limite p/ os dois ranges).
+    max_push_constants: u32,
+    /// Pipelines de cadeia que falharam na criação e caíram p/ FS simples.
+    pipe_fallbacks: u64,
+    /// `vkCmdPushConstants` do range do fragmento (tfactor/atest).
+    binds_fspush: u64,
     /// `EMU_NO_MODULATE` lido UMA vez no init (antes: a cada draw).
     no_modulate: bool,
     /// MODULATE em 1 passe via FS (`spirv::modulated_fs`): só fora do
@@ -1604,6 +1676,7 @@ impl VulkanGpu {
             prep_vs_chain_draws: 0,
             canon_scratch: Vec::new(),
             prep_cpu_draws: 0,
+            prep_cpu_reasons: [0; 13],
             prep_cpu_verts: 0,
             prof_wait_ns: 0,
             prof_resolve_ns: 0,
@@ -1699,6 +1772,7 @@ impl VulkanGpu {
             scratch_mapped: [None, None],
             ib_ranges: HashMap::new(),
             pipelines: HashMap::new(),
+            pipeline_fallbacks: HashMap::new(),
             draws_skipped_fvf: 0,
             skipped_fvf_logged: HashSet::new(),
             surface_draws_logged: false,
@@ -1761,11 +1835,20 @@ impl VulkanGpu {
             use_vs_transform: (!device_name.to_lowercase().contains("llvmpipe")
                 || std::env::var_os("EMU_FORCE_PHONE_GPU").is_some())
                 && std::env::var_os("EMU_NO_VS").is_none(),
-            use_push_wv: max_push >= 136
+            // 164 = PUSH_WV_MIN: 144 (136 do VS arredondado p/ 16 — o
+            // range do FS começa em offset múltiplo de 16 p/ o membro
+            // vec4 do bloco PushConstant ser válido em Vulkan 1.1) + 20
+            // do FS (tfactor+aref). Sem folga p/ os dois ranges, o VS
+            // cai p/ o UBO dinâmico (caminho pré-existente) e o FS fica
+            // em 80+20=100 ≤ 128 (stock Adreno).
+            use_push_wv: max_push >= PUSH_WV_MIN
                 && (!device_name.to_lowercase().contains("llvmpipe")
                     || std::env::var_os("EMU_FORCE_PHONE_GPU").is_some())
                 && std::env::var_os("EMU_NO_VS").is_none()
                 && std::env::var_os("EMU_NO_PUSH_WV").is_none(),
+            max_push_constants: max_push,
+            pipe_fallbacks: 0,
+            binds_fspush: 0,
             no_modulate: std::env::var_os("EMU_NO_MODULATE").is_some(),
             // Fora do llvmpipe o `OpFMul` do FS funciona (mesmo gate do VS);
             // lá o MODULATE segue em 2 passes (ver `record_and_submit_frame`).
@@ -2217,8 +2300,17 @@ impl VulkanGpu {
         let render_finished = self.frame_render_finished[slot];
         // SAFETY: objetos válidos.
         diag_log_limited("queue_submit_present", 24, "queue_submit(present) BEGIN".into());
+        // Reset da fence do slot: antes era `reset_fences(...).ok()`
+        // ignorando erro — com a fence pendente o reset é inválido e o
+        // erro era engolido. Aqui o slot já foi esperado no record;
+        // `pending` false quando não há submit em voo (inclusive 1º uso).
+        let slot_pending = self.frame_pending_slot[slot];
+        if let Err(e) = self.reset_frame_fence(fence, slot_pending) {
+            self.present_err_submit += 1;
+            self.set_present_err(format!("queue_submit: {e}"));
+            return Err(e);
+        }
         let submit_res = unsafe {
-            self.device.reset_fences(&[fence]).ok();
             let wait = [image_available];
             let wait_stage = [vk::PipelineStageFlags::TRANSFER];
             let submit = vk::SubmitInfo::default()
@@ -2622,8 +2714,11 @@ impl VulkanGpu {
         }
         // UBOs aposentados por crescimento: com os dois fences esperados
         // acima, nenhum cmd em voo os referencia.
-        for (buf, mem) in self.retired_ubos.drain(..) {
+        for (buf, mem, set, pool) in self.retired_ubos.drain(..) {
             unsafe {
+                // Devolve o set ao pool (com os fences já esperados, nenhum
+                // cmd em voo o referencia) — antes vazava 1 set por UBO.
+                let _ = self.device.free_descriptor_sets(pool, &[set]);
                 self.device.destroy_buffer(buf, None);
                 self.device.free_memory(mem, None);
             }
@@ -2640,6 +2735,34 @@ impl VulkanGpu {
     }
 
     /// Espera só a fence do slot de frame (reuso do cmd/scratch dele).
+    /// Reseta a fence de frame para o próximo submit. Pela spec Vulkan
+    /// 1.1, `vkResetFences` numa fence PENDENTE (submit em voo) é uso
+    /// inválido; uma fence recém-criada é não-sinalizada mas NÃO
+    /// pendente, e resetá-la é legal (e barato). Por isso o estado
+    /// pendente vem do nosso rastreamento (`pending`), não de
+    /// `vkGetFenceStatus`: o primeiro submit de cada slot resetava uma
+    /// fence não-sinalizada e, se o código esperasse por status, pagava
+    /// o timeout de 250 ms por frame (medido: Present 111s/439 frames).
+    /// Se estiver pendente, espera antes de resetar: fecha o caminho em
+    /// que um chamador chega ao submit sem o `wait_frame_slot` (resize,
+    /// erro no meio do record) sem virar UB.
+    fn reset_frame_fence(&self, fence: vk::Fence, pending: bool) -> EmuResult<()> {
+        if pending {
+            unsafe {
+                self.device
+                    .wait_for_fences(&[fence], true, FENCE_TIMEOUT_NS)
+                    .map_err(|e| EmuError::Gpu(format!("wait_for_fences(reset): {e}")))?;
+            }
+        }
+        // SAFETY: fence nossa e não pendente (pendente foi esperada acima).
+        unsafe {
+            self.device
+                .reset_fences(&[fence])
+                .map_err(|e| EmuError::Gpu(format!("reset_fences: {e}")))?;
+        }
+        Ok(())
+    }
+
     fn wait_frame_slot(&mut self, slot: usize) -> EmuResult<()> {
         if self.frame_pending_slot[slot] {
             diag_log_limited(
@@ -2656,8 +2779,9 @@ impl VulkanGpu {
         // aposentadas por crescimento podem morrer já aqui — mantém o
         // pico retido limitado a um frame entre drenos.
         if !self.frame_pending_slot[0] && !self.frame_pending_slot[1] && !self.frame_pending {
-            for (buf, mem) in self.retired_ubos.drain(..) {
+            for (buf, mem, set, pool) in self.retired_ubos.drain(..) {
                 unsafe {
+                    let _ = self.device.free_descriptor_sets(pool, &[set]);
                     self.device.destroy_buffer(buf, None);
                     self.device.free_memory(mem, None);
                 }
@@ -2683,10 +2807,9 @@ impl VulkanGpu {
     fn submit_frame_slot(&mut self, slot: usize) -> EmuResult<()> {
         let cmd = self.frame_cmds[slot];
         let fence = self.frame_fences[slot];
+        let slot_pending = self.frame_pending_slot[slot];
+        self.reset_frame_fence(fence, slot_pending)?;
         unsafe {
-            self.device
-                .reset_fences(&[fence])
-                .map_err(|e| EmuError::Gpu(format!("reset_fences(frame): {e}")))?;
             let submit = vk::SubmitInfo::default().command_buffers(std::slice::from_ref(&cmd));
             let prof_q_t0 = if self.prof {
                 Some(std::time::Instant::now())
@@ -2985,6 +3108,30 @@ impl VulkanGpu {
         Ok(fb)
     }
 
+    /// Wrapper fino de [`vs_push_size_puro`] (lógica pura testável).
+    fn vs_push_size(&self) -> u32 {
+        vs_push_size_puro(self.use_push_wv, self.use_vs_transform)
+    }
+
+    /// Wrapper fino de [`fs_push_offset_puro`]: 64/80/144 (alinhado a
+    /// 16 B p/ o `vec4` do bloco PushConstant do FS).
+    fn fs_push_offset(&self) -> u32 {
+        fs_push_offset_puro(self.use_push_wv, self.use_vs_transform)
+    }
+
+    /// O FS de cadeia lê tfactor/atest do push constant: só com folga
+    /// no limite do device. Pior caso 144+20=164 (garantido pelo gate
+    /// `max_push >= PUSH_WV_MIN` do `use_push_wv`); com VS transform sem
+    /// push_wv 80+20=100 (stock 128 passa); sem VS 64+20=84. O guard é
+    /// barato e o fallback é o multipass/sem push.
+    fn fs_push_ok(&self) -> bool {
+        fs_push_ok_puro(
+            self.max_push_constants,
+            self.use_push_wv,
+            self.use_vs_transform,
+        )
+    }
+
     /// Layout de pipeline: inclui o descriptor set das texturas (binding 0,
     /// sampler combinado). O FS difuso não o declara — um set declarado no
     /// layout e não usado pelo shader é legal, e não amarrar o set também é.
@@ -3002,17 +3149,23 @@ impl VulkanGpu {
         let push_range = vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::VERTEX)
             .offset(0)
-            .size(if self.use_push_wv {
-                136
-            } else if self.use_vs_transform {
-                72
-            } else {
-                64
-            });
+            .size(self.vs_push_size());
+        // Segundo range DISJUNTO p/ o fragmento (tfactor+aref do FS de
+        // cadeia): sem folga no device, o range some e os caminhos de
+        // cadeia são desligados no prepare_draw (`fs_push_ok`).
+        let fs_range = vk::PushConstantRange::default()
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+            .offset(self.fs_push_offset())
+            .size(FS_PUSH_SIZE);
+        let push_ranges: &[vk::PushConstantRange] = if self.fs_push_ok() {
+            &[push_range, fs_range]
+        } else {
+            std::slice::from_ref(&push_range)
+        };
         let layouts = [set_layout, ubo_layout];
         let ci = vk::PipelineLayoutCreateInfo::default()
             .set_layouts(&layouts)
-            .push_constant_ranges(std::slice::from_ref(&push_range));
+            .push_constant_ranges(push_ranges);
         // SAFETY: create_info válido (um set layout).
         let layout = unsafe { self.device.create_pipeline_layout(&ci, None) }
             .map_err(|e| EmuError::Gpu(format!("create_pipeline_layout: {e}")))?;
@@ -3082,14 +3235,34 @@ impl VulkanGpu {
                 .map_err(|e| EmuError::Gpu(format!("map_memory(ubo): {e}")))?
         } as usize;
         let layout = self.ubo_set_layout()?;
-        let pool = self.descriptor_pool_current()?;
-        let ai = vk::DescriptorSetAllocateInfo::default()
-            .descriptor_pool(pool)
-            .set_layouts(std::slice::from_ref(&layout));
-        // SAFETY: pool/layout válidos.
-        let sets = unsafe { self.device.allocate_descriptor_sets(&ai) }
-            .map_err(|e| EmuError::Gpu(format!("allocate_descriptor_sets(ubo): {e}")))?;
-        let set = sets[0];
+        // Pool lotado (64 UBOs dinâmicos/pool) abre pool novo e tenta de
+        // novo — como combo/texture_descriptor_set; antes o estouro
+        // derrubava o draw via `?`.
+        let mut pool = self.descriptor_pool_current()?;
+        let mut set = vk::DescriptorSet::null();
+        for attempt in 0..2 {
+            let ai = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(pool)
+                .set_layouts(std::slice::from_ref(&layout));
+            // SAFETY: pool/layout válidos.
+            match unsafe { self.device.allocate_descriptor_sets(&ai) } {
+                Ok(sets) => {
+                    set = sets[0];
+                    break;
+                }
+                Err(e) if e == vk::Result::ERROR_OUT_OF_POOL_MEMORY && attempt == 0 => {
+                    pool = self.descriptor_pool_new()?;
+                }
+                Err(e) => {
+                    return Err(EmuError::Gpu(format!(
+                        "allocate_descriptor_sets(ubo): {e}"
+                    )));
+                }
+            }
+        }
+        if set == vk::DescriptorSet::null() {
+            return Err(EmuError::Gpu("allocate_descriptor_sets(ubo): pool cheio".into()));
+        }
         let info = vk::DescriptorBufferInfo::default()
             .buffer(buffer)
             .offset(0)
@@ -3105,6 +3278,7 @@ impl VulkanGpu {
             buffer,
             memory,
             set,
+            pool,
             size,
             mapped,
         });
@@ -3139,18 +3313,24 @@ impl VulkanGpu {
                 self.wait_pending()?;
                 let first = self.ubo_slots[slot].remove(0);
                 unsafe {
+                    let _ = self.device.free_descriptor_sets(first.pool, &[first.set]);
                     self.device.unmap_memory(first.memory);
                     self.device.destroy_buffer(first.buffer, None);
                     self.device.free_memory(first.memory, None);
                 }
                 self.ubo_offsets[slot] = 0;
+                // Reabre a alocação: sem isto o `last()` abaixo falhava
+                // com "sem alocação corrente" DEPOIS de liberar a antiga
+                // (todo draw no teto de 64 MB morria em erro).
+                self.ubo_new_alloc(slot, cur_size.max(1 << 20))?;
                 off = 0;
             } else {
                 let old = self.ubo_slots[slot]
                     .pop()
                     .ok_or_else(|| EmuError::Gpu("ubo_write_wv: slot esvaziou".into()))?;
                 unsafe { self.device.unmap_memory(old.memory) };
-                self.retired_ubos.push((old.buffer, old.memory));
+                self.retired_ubos
+                    .push((old.buffer, old.memory, old.set, old.pool));
                 self.ubo_new_alloc(slot, new_size)?;
                 off = 0;
             }
@@ -3197,6 +3377,14 @@ impl VulkanGpu {
         Ok(pool)
     }
 
+    /// Pool corrente = último criado. Pools antigos ficam na lista até o
+    /// Drop (retêm capacidade: 8192 samplers + 64 UBOs cada, ~algumas
+    /// centenas de KB de descritores; na prática 1–2 pools por sessão —
+    /// o Antz usa 1). Os sets liberados por `free_descriptor_sets`
+    /// voltam ao pool DONO deles, mas novos sets só saem do último; não
+    /// há varredura de pools antigos por espaço (custo/benefício não
+    /// compensa com 1 pool; trocar por reuso exigiria rastrear
+    /// capacidade livre por pool).
     fn descriptor_pool_current(&mut self) -> EmuResult<vk::DescriptorPool> {
         if let Some(p) = self.descriptor_pools.last() {
             return Ok(*p);
@@ -4616,18 +4804,23 @@ impl VulkanGpu {
         };
         let stride_in = (draw.stride as usize).max(4);
         let count = src_bytes.len() / stride_in;
-        let read_f = |vert: usize, idx: usize| -> f32 {
-            let off = vert * stride_in + idx * 4;
-            if idx * 4 + 4 <= stride_in && off + 4 <= src_bytes.len() {
-                f32::from_le_bytes(src_bytes[off..off + 4].try_into().unwrap())
+        // Leitura pela linha do vértice (`row` abaixo): como
+        // `count = len/stride`, cada linha tem exatamente `stride_in`
+        // bytes — a checagem `off+4 <= row.len()` é a mesma de antes
+        // (`idx*4+4 <= stride && vert+off+4 <= len`), sem recomputar
+        // vert*stride nem o segundo limite por componente.
+        let read_f = |row: &[u8], idx: usize| -> f32 {
+            let off = idx * 4;
+            if off + 4 <= row.len() {
+                f32::from_le_bytes([row[off], row[off + 1], row[off + 2], row[off + 3]])
             } else {
                 0.0
             }
         };
-        let read_u = |vert: usize, idx: usize| -> u32 {
-            let off = vert * stride_in + idx * 4;
-            if idx * 4 + 4 <= stride_in && off + 4 <= src_bytes.len() {
-                u32::from_le_bytes(src_bytes[off..off + 4].try_into().unwrap())
+        let read_u = |row: &[u8], idx: usize| -> u32 {
+            let off = idx * 4;
+            if off + 4 <= row.len() {
+                u32::from_le_bytes([row[off], row[off + 1], row[off + 2], row[off + 3]])
             } else {
                 0
             }
@@ -4674,16 +4867,17 @@ impl VulkanGpu {
         out.clear();
         out.reserve(count);
         for i in 0..count {
-            let raw_pos = [read_f(i, 0), read_f(i, 1), read_f(i, 2)];
-            let rhw = if layout.rhw { read_f(i, 3) } else { 1.0 };
+            let row = &src_bytes[i * stride_in..(i + 1) * stride_in];
+            let raw_pos = [read_f(row, 0), read_f(row, 1), read_f(row, 2)];
+            let rhw = if layout.rhw { read_f(row, 3) } else { 1.0 };
             let normal_raw = layout
                 .normal_off
-                .map(|o| [read_f(i, o), read_f(i, o + 1), read_f(i, o + 2)]);
+                .map(|o| [read_f(row, o), read_f(row, o + 1), read_f(row, o + 2)]);
             let vertex_diffuse = layout
                 .diffuse_off
-                .map(|o| read_u(i, o))
+                .map(|o| read_u(row, o))
                 .unwrap_or(0xffff_ffff);
-            let vertex_specular = layout.specular_off.map(|o| read_u(i, o)).unwrap_or(0);
+            let vertex_specular = layout.specular_off.map(|o| read_u(row, o)).unwrap_or(0);
             // Skinning (XYZB + VERTEXBLEND): mistura posição/normal
             // entre WORLD e WORLD1..3 com os pesos do vértice.
             let (blended_pos, blended_normal) = if !layout.rhw
@@ -4696,7 +4890,7 @@ impl VulkanGpu {
                 let mut weights = [0.0f32; 4];
                 let mut sum = 0.0;
                 for k in 0..nmat - 1 {
-                    weights[k] = read_f(i, layout.weights_off + k);
+                    weights[k] = read_f(row, layout.weights_off + k);
                     sum += weights[k];
                 }
                 weights[nmat - 1] = 1.0 - sum;
@@ -4784,7 +4978,10 @@ impl VulkanGpu {
                 [
                     raw_pos[0] * (2.0 / w) - 1.0,
                     raw_pos[1] * (2.0 / h) - 1.0,
-                    (raw_pos[2] * rhw).clamp(0.0, 1.0),
+                    // Paridade exata com o `rhw_vs` da GPU: clamp(0,1) e
+                    // depois ×0.99999 (evita o plano z=1 exato na borda
+                    // do volume de clip; depth-test é desligado p/ RHW).
+                    (raw_pos[2] * rhw).clamp(0.0, 1.0) * 0.99999,
                     1.0,
                 ]
             } else if let Some(m) = &draw.transform {
@@ -4840,7 +5037,7 @@ impl VulkanGpu {
                 let mut comps = [0.0f32; 4];
                 if uv_off != usize::MAX {
                     for c in 0..uv_n.min(4) {
-                        comps[c] = read_f(i, uv_off + c);
+                        comps[c] = read_f(row, uv_off + c);
                     }
                 }
                 let gen = gen_texcoord(
@@ -4891,7 +5088,7 @@ impl VulkanGpu {
             // Point size.
             let base_size = layout
                 .psize_off
-                .map(|o| read_f(i, o))
+                .map(|o| read_f(row, o))
                 .unwrap_or(state.point_size);
             let mut point_size = base_size;
             if let Some(scale) = &state.point_scale {
@@ -5154,12 +5351,15 @@ impl VulkanGpu {
     /// stride) e os shaders `passthrough_vs3`/`cube_fs`/`volume_fs`;
     /// 2D usa UV `vec2` (28 bytes) e `passthrough_vs`/`textured_fs`.
     fn fs_chain_module(&mut self, spec: &spirv::FsSpec) -> EmuResult<vk::ShaderModule> {
-        if let Some(m) = self.fs_chain_modules.get(spec) {
+        let push_base = self.fs_push_offset();
+        if let Some(m) = self.fs_chain_modules.get(&(spec.clone(), push_base)) {
             return Ok(*m);
         }
-        let words = spirv::chain_fs(spec);
+        // Offset dos membros do bloco push_constant do FS = base do range
+        // FRAGMENT no pipeline layout (spec 1.1: offsets são absolutos).
+        let words = spirv::chain_fs_at(spec, push_base);
         let m = create_shader_module(&self.device, &words)?;
-        self.fs_chain_modules.insert(spec.clone(), m);
+        self.fs_chain_modules.insert((spec.clone(), push_base), m);
         Ok(m)
     }
 
@@ -5198,11 +5398,78 @@ impl VulkanGpu {
         Ok(m)
     }
 
+    /// Criação de pipeline falhou: p/ FS de cadeia, tenta UM pipeline
+    /// simples (alpha-test via `FsKey::Pass`, MODULATE de 1 passe ou
+    /// difuso) — draw visível (semântica aproximada) em vez de buraco.
+    /// O handle pertence à spec SIMPLES em `self.pipelines`; o alias p/
+    /// a spec original vai no mapa separado `self.pipeline_fallbacks`
+    /// (consultado por `pipeline_for`; o `Drop` deduplica handles).
+    /// Specs não-cadeia (ou se o simples também falhar) propagam o erro
+    /// como antes.
+    fn pipeline_fallback_or_err(
+        &mut self,
+        key: &PipelineSpec,
+        e: vk::Result,
+    ) -> EmuResult<vk::Pipeline> {
+        let FsKey::Chain(chain) = &key.fs else {
+            return Err(EmuError::Gpu(format!("create_graphics_pipelines: {e}")));
+        };
+        let textured = chain.stages.iter().any(|s| s.dim != 0);
+        // Fallback preservando o alpha-test quando a cadeia o tinha:
+        // Modulated/Diffuse não emitem OpKill; `FsKey::Pass(dim, 0, af,
+        // 0, false)` tem o mesmo alpha-test (ref 0; sem push constant)
+        // e já existe no layout/pipelines atuais. O `pipeline_for` abaixo
+        // insere o handle na spec SIMPLES; guardamos o alias em
+        // `pipeline_fallbacks` (não em `pipelines`) e o `Drop`
+        // deduplica handles — sem double-destroy.
+        let mut simple = key.clone();
+        simple.fs = if chain.atest_func != 0 {
+            // Preserva o alpha-test da cadeia (Modulated/Diffuse não têm
+            // OpKill), sem push constants, no layout atual.
+            // LIMITAÇÃO CONHECIDA: `atest_ref` vai 0 fixo — o `FsSpec`
+            // atual não carrega mais a ref (é push constant dinâmica no
+            // FS de cadeia, por draw); o fallback só roda se a criação
+            // do pipeline de cadeia falhar, e a ref real não está
+            // disponível nesta camada (`pipeline_for`).
+            let dim = chain.stages[0].dim;
+            if dim == 0 {
+                // Sem textura: `Pass(1, 1, af, 0, false)` = difusa +
+                // alpha-test (`pass_fs` mode 1 devolve a difusa e emite
+                // o OpKill). `pass_fs(0, 0, ...)` amostraria a dummy
+                // branca (alfa 1): funções LESS/EQUAL descartariam tudo
+                // e o resto desenharia opaco — em ambos os casos errado.
+                FsKey::Pass(1, 1, chain.atest_func, 0, false)
+            } else {
+                FsKey::Pass(dim, 0, chain.atest_func, 0, false)
+            }
+        } else if textured {
+            FsKey::Modulated(key.kind)
+        } else {
+            FsKey::Diffuse
+        };
+        // Só conta/loga depois do pipeline simples existir de fato.
+        let p = self.pipeline_for(&simple)?;
+        self.pipe_fallbacks += 1;
+        self.log_once(
+            "pipe-fallback",
+            format!(
+                "pipeline de cadeia falhou ({e}); fallback p/ {:?} (kind={:?} fvf={:#06x} variant={} cadeia={:?})",
+                simple.fs, key.kind, key.fvf, key.variant, key.fs
+            ),
+        );
+        self.pipeline_fallbacks.insert(key.clone(), p);
+        Ok(p)
+    }
+
     fn pipeline_for(&mut self, spec: &PipelineSpec) -> EmuResult<vk::Pipeline> {
         // Lookup por referência: clonar PipelineSpec (FsKey::Chain carrega
         // Vec<FsStage>) por draw alocava/copiava no caminho quente de todo
         // draw; só clone no miss (criação do pipeline).
-        if let Some(p) = self.pipelines.get(spec) {
+        if let Some(p) = self
+            .pipelines
+            .get(spec)
+            .or_else(|| self.pipeline_fallbacks.get(spec))
+        {
             return Ok(*p);
         }
         let key = spec.clone();
@@ -5473,12 +5740,9 @@ impl VulkanGpu {
             2 if self.capabilities.fill_mode_non_solid => vk::PolygonMode::LINE,
             _ => vk::PolygonMode::FILL,
         };
-        if raster.fill_mode != 3 && !self.capabilities.fill_mode_non_solid {
-            self.log_once(
-                "fillmode",
-                "FILLMODE não-sólido sem feature fillModeNonSolid: SOLID".into(),
-            );
-        }
+        // (O aviso de FILLMODE sem fillModeNonSolid é logado no
+        // `prepare_draw`, antes de `make_spec` normalizar fill_mode=3 —
+        // aqui o log seria código morto.)
         // D3DCULL_CW (2) descarta faces CW em screen-space; com
         // front_face=CCW no framebuffer Vulkan essas faces são as
         // BACK (o quad RHW de frente, CW na tela, só some com
@@ -5623,17 +5887,19 @@ impl VulkanGpu {
                 // SAFETY: cache criado por nós e sem mais uso.
                 unsafe { self.device.destroy_pipeline_cache(cache, None) };
                 // SAFETY: idem acima.
-                unsafe {
+                match unsafe {
                     self.device.create_graphics_pipelines(
                         vk::PipelineCache::null(),
                         std::slice::from_ref(&ci),
                         None,
                     )
+                } {
+                    Ok(p) => p,
+                    Err((_, e2)) => return self.pipeline_fallback_or_err(&key, e2),
                 }
-                .map_err(|(_, e)| EmuError::Gpu(format!("create_graphics_pipelines: {e}")))?
             }
             Err((_, e)) => {
-                return Err(EmuError::Gpu(format!("create_graphics_pipelines: {e}")));
+                return self.pipeline_fallback_or_err(&key, e);
             }
         };
         let pipeline = pipelines[0];
@@ -6173,6 +6439,7 @@ impl VulkanGpu {
         });
         let vs_chain_ok = self.use_vs_transform
             && self.use_modulate_fs
+            && self.fs_push_ok()
             && stage_count == 1
             && !uses_specular
             && !fog_on
@@ -6184,14 +6451,24 @@ impl VulkanGpu {
             && state.vertex_blend == 0
             && !generic_fvf
             && !(target.is_some() && rhw)
-            && d.transform.is_some()
-            && matches!(
-                d.fvf & 0xFFFF,
-                FVF_XYZ_TEX1
-                    | FVF_XYZ_DIFFUSE_TEX1
-                    | FVF_XYZ_NORMAL_TEX1
-                    | FVF_XYZ_NORMAL_DIFFUSE_TEX1
-            )
+            && ((d.transform.is_some()
+                && matches!(
+                    d.fvf & 0xFFFF,
+                    FVF_XYZ_TEX1
+                        | FVF_XYZ_DIFFUSE_TEX1
+                        | FVF_XYZ_NORMAL_TEX1
+                        | FVF_XYZ_NORMAL_DIFFUSE_TEX1
+                ))
+                // RHW 0x144: o `rhw_vs` emite col@0/uv@1 nos mesmos
+                // locations que o VS de transform (passthrough_ex) que
+                // o chain_fs espera — a cadeia/alpha-test pode ir p/ a
+                // GPU igual, sem expandir na CPU. Cubo/volume segue
+                // exigindo a 3ª componente de UV do guest (mesmo gate
+                // do `use_rhw`: senão o atributo vec3 lê além do vértice).
+                || (d.transform.is_none()
+                    && (d.fvf & 0xFFFF) == FVF_XYZRHW_DIFFUSE_TEX1
+                    && (kind == TextureKind::TwoD
+                        || (d.stride >= 32 && fvf_texcoord_layout(d.fvf).3 >= 3))))
             && !tci_gen_any
             && fvf_texcoord_layout(d.fvf).3 >= if kind == TextureKind::TwoD { 2 } else { 3 };
         let force_cpu = fog_on
@@ -6203,6 +6480,14 @@ impl VulkanGpu {
             || state.vertex_blend != 0
             || generic_fvf
             || target.is_some() && rhw
+            // Sem textura, o caminho GPU de variante (Diffuse/Modulated/
+            // Textured) NÃO tem alpha-test nem cadeia: alpha-test sem
+            // textura precisa do `Pass(0,1,af,ar)` da CPU (alfa da
+            // difusa, como no baseline) e cadeia sem textura precisa do
+            // `Chain(dim=0)` da CPU (o `vs_chain` agora exige textura —
+            // ver gate C2; `texel=one4` do Chain com dim=0 descartava a
+            // alfa da difusa em SELECTARG1(TEX) default).
+            || (!textured && (chain_needed || atest_on))
             || ((chain_needed || atest_on) && !vs_chain_ok);
         // Bytes de origem.
         let vb_bytes: Vec<u8>;
@@ -6314,6 +6599,19 @@ impl VulkanGpu {
             self.use_modulate_fs,
             d.fvf & 0xFFFF,
         );
+        // Capacidades do device p/ a canonicalização da chave (cópias
+        // antes do closure: ele não pode capturar `self` — os chamadores
+        // alternam make_spec/pipeline_for(&mut self)).
+        let stencil_relevant = self.depth_format == vk::Format::D24_UNORM_S8_UINT;
+        let fill_non_solid = self.capabilities.fill_mode_non_solid;
+        // Diagnóstico vivo (make_spec normaliza fill_mode=3 quando a
+        // feature fillModeNonSolid não existe; logar depois seria morto).
+        if state.raster.fill_mode != 3 && !fill_non_solid {
+            self.log_once(
+                "fillmode",
+                "FILLMODE não-sólido sem feature fillModeNonSolid: SOLID".into(),
+            );
+        }
         let make_spec = |fs: FsKey,
                          blend: (bool, Blend, Blend),
                          raster: RasterState,
@@ -6325,6 +6623,33 @@ impl VulkanGpu {
                          point_size_attr: bool,
                          depth_write: bool|
          -> PipelineSpec {
+            // Canonicalização da chave: zera campos do RasterState que
+            // NÃO chegam ao VkPipelineState criado (ver `pipeline_for`)
+            // ou que já foram resolvidos em campos próprios do spec.
+            // Sem isto, draws funcionalmente idênticos com, p.ex.,
+            // `z_enable=None` vs `Some(true)`, stencil desligado com
+            // func/mask velhos, ou FVF genérico distinto só no guest
+            // criavam pipelines duplicados (355 no Antz 1B; cada um
+            // custa ~2-3 ms de compilação no driver a frio).
+            let mut raster = raster;
+            raster.z_enable = None; // resolvido em `depth_test` abaixo
+            raster.z_write = None; // resolvido em `depth_write`
+            if !depth_test {
+                raster.z_func = 4; // compareOp ignorado sem depth test
+            }
+            if !fill_non_solid {
+                raster.fill_mode = 3; // tudo vira FILL no pipeline_for
+            }
+            if !raster.stencil.enable || !stencil_relevant {
+                raster.stencil = Default::default();
+            }
+            let blend = if blend.0 {
+                blend
+            } else {
+                // Fatores/op de blend são ignorados com blend off.
+                raster.blend_op = 1;
+                (false, Blend::One, Blend::Zero)
+            };
             PipelineSpec {
                 // Bits base da variante (0..2): os bits 16/32
                 // (modulate/push_wv) não podem mudar o FVF — com
@@ -6333,9 +6658,11 @@ impl VulkanGpu {
                 // RHW (geometria some no Turnip).
                 fvf: if variant & 15 == 1 {
                     d.fvf & 0xFFFF
-                } else if generic_fvf && variant & 15 == 0 {
-                    d.fvf
                 } else {
+                    // CPU (0) e RHW (2): o VS/atributos não dependem do
+                    // FVF do guest (CPU já expandiu p/ o canônico;
+                    // RHW só roda no 0x144) — chave única 0x144 em vez
+                    // do FVF genérico, que só proliferava pipelines.
                     FVF_XYZRHW_DIFFUSE_TEX1
                 },
                 topology: primitive_topology(d.primitive),
@@ -6347,7 +6674,10 @@ impl VulkanGpu {
                 kind,
                 variant,
                 raster,
-                uv_dim,
+                // uv_dim só entra no pipeline_for na variante CPU
+                // (0, layout estendido); nas variantes VS/RHW quem manda
+                // é `kind`. Valor único fora da CPU = chave estável.
+                uv_dim: if variant & 15 != 0 { 2 } else { uv_dim },
                 extra_uvs,
                 specular_attr,
                 point_size_attr,
@@ -6360,20 +6690,37 @@ impl VulkanGpu {
             } else {
                 self.prep_rhw_draws += 1;
             }
-            let vs_chain = vs_chain_ok && variant == 1;
+            // Só p/ draws texturizados que REALMENTE precisam da cadeia
+            // (cadeia não-default/multi-stage ou alpha-test): os simples
+            // (0x144 sem textura, ou texturizado default) seguem pelos
+            // pipelines Diffuse/Textured/Modulated de sempre. Sem isso o
+            // Chain sequestrava draws simples com semântica errada:
+            // sem textura o `texel = one4` (dim=0) descartava a alfa da
+            // difusa; texturizado default perdia difusa.a*texel.a do
+            // Modulate de 1 passe; e o sampler tinha que ser o do Draw
+            // (`d.sampler_state`), não o do stage (testes constroem o
+            // Draw sem espelhar o sampler no DrawState).
+            let vs_chain = vs_chain_ok
+                && (variant == 1 || variant == 2)
+                && textured
+                && (chain_needed || atest_on);
             if vs_chain {
                 self.prep_vs_chain_draws += 1;
             }
             let descriptor_set = if vs_chain {
                 let mut key = [(None, SamplerState::DEFAULT); 8];
-                key[0] = (stage_texs[0], state.stages[0].sampler);
+                key[0] = (stage_texs[0], d.sampler_state);
                 Some(self.combo_descriptor_set(key)?)
             } else {
                 self.texture_descriptor_for(stage_texs[0], d.sampler_state)
             };
             let modulate_one_pass = modulate_eligible && self.use_modulate_fs && !vs_chain;
+            // tfactor/atest_ref do FS vão por push constant (20B), não
+            // mais cozidos no módulo — `fs_push` carrega os valores p/ o
+            // record empurrar quando o passe é de cadeia.
+            let chain_atest_ref = state.alpha_test_func_ref().1;
             let fs = if vs_chain {
-                let (atest_func, atest_ref) = state.alpha_test_func_ref();
+                let (atest_func, _atest_ref) = state.alpha_test_func_ref();
                 FsKey::Chain(spirv::FsSpec {
                     stages: vec![spirv::FsStage {
                         dim: stage_dims[0],
@@ -6388,13 +6735,11 @@ impl VulkanGpu {
                         result_arg: s0.result_arg,
                     }],
                     atest_func,
-                    atest_ref,
-                    tfactor: state.texture_factor,
                     point_sprite: false,
                     specular: false,
                     extra_uvs: 0,
                     uv0_dim: if stage_dims[0] >= 2 { 3 } else { 2 },
-                })
+                }.canonical())
             } else if textured && modulate_one_pass {
                 FsKey::Modulated(kind)
             } else if textured {
@@ -6436,6 +6781,11 @@ impl VulkanGpu {
                 descriptor_set,
                 buffer: buf,
                 offset: off,
+                fs_push: if vs_chain {
+                    Some((state.texture_factor, chain_atest_ref))
+                } else {
+                    None
+                },
             }];
             if modulate_eligible && !modulate_one_pass && !vs_chain {
                 let mspec = make_spec(
@@ -6460,6 +6810,7 @@ impl VulkanGpu {
                         descriptor_set: None,
                         buffer: buf,
                         offset: off,
+                        fs_push: None,
                     });
                 }
             }
@@ -6485,6 +6836,38 @@ impl VulkanGpu {
             }));
         }
         // Caminho CPU.
+        {
+            let reason = if fog_on {
+                0
+            } else if clip_on {
+                1
+            } else if tex_transform_on {
+                2
+            } else if point_list || state.point_sprite {
+                3
+            } else if state.lighting.is_some() {
+                4
+            } else if state.vertex_blend != 0 {
+                5
+            } else if generic_fvf {
+                6
+            } else if target.is_some() && rhw {
+                7
+            } else if chain_needed && stage_count > 1 {
+                8
+            } else if (chain_needed || atest_on) && !vs_chain_ok {
+                9
+            } else if !textured && (chain_needed || atest_on) {
+                12
+            } else if (d.fvf & 0xFFFF) == FVF_XYZRHW_TEX1 {
+                10
+            } else {
+                11
+            };
+            if self.prof {
+                self.prep_cpu_reasons[reason] += 1;
+            }
+        }
         let extra_uvs: u8 = if chain_needed && stage_count > 1 {
             (stage_count - 1) as u8
         } else {
@@ -6581,10 +6964,12 @@ impl VulkanGpu {
                     descriptor_set: $set,
                     buffer: buf,
                     offset: off,
+                    // None default; os ramos de cadeia preenchem após o macro.
+                    fs_push: None,
                 });
             }};
         }
-        if chain_needed && self.use_modulate_fs {
+        if chain_needed && self.use_modulate_fs && self.fs_push_ok() {
             // FS de cadeia (fora do llvmpipe).
             let spec_fs = spirv::FsSpec {
                 stages: (0..stage_count)
@@ -6605,18 +6990,20 @@ impl VulkanGpu {
                     })
                     .collect(),
                 atest_func,
-                atest_ref,
-                tfactor: state.texture_factor,
                 point_sprite: state.point_sprite,
                 specular: specular_attr,
                 extra_uvs,
                 uv0_dim: uv_dim,
-            };
+            }.canonical();
             let mut key = [(None, SamplerState::DEFAULT); 8];
-            for i in 0..8 {
+            // Stage 0 usa o sampler do Draw (`d.sampler_state`), que é a
+            // fonte autoritativa do caminho CPU/GPU; stages extras usam
+            // o sampler do próprio stage.
+            key[0] = (stage_texs[0], d.sampler_state);
+            for i in 1..8 {
                 key[i] = (stage_texs[i], state.stages[i].sampler);
             }
-            // Sem set válido o FS de cadeia amostaria descriptor
+            // Sem set válido o FS de cadeia amostraria descriptor
             // não-amarrado (uso inválido): derruba o draw, não o frame.
             let set = Some(self.combo_descriptor_set(key)?);
             cpu_pass!(
@@ -6627,6 +7014,9 @@ impl VulkanGpu {
                 &verts,
                 depth_write
             );
+            if let Some(p) = passes.last_mut() {
+                p.fs_push = Some((state.texture_factor, atest_ref));
+            }
         } else if chain_needed {
             // Multipass fixed-function (llvmpipe), só sem blend do jogo.
             let plan = if d.blend.0 {
@@ -6639,7 +7029,12 @@ impl VulkanGpu {
                     for (pass_idx, pass) in plan.into_iter().enumerate() {
                         let set = match pass.stage {
                             Some(i) => {
-                                self.texture_descriptor_for(stage_texs[i], state.stages[i].sampler)
+                                let smp = if i == 0 {
+                                    d.sampler_state
+                                } else {
+                                    state.stages[i].sampler
+                                };
+                                self.texture_descriptor_for(stage_texs[i], smp)
                             }
                             None => None,
                         };
@@ -6695,7 +7090,7 @@ impl VulkanGpu {
                 }
             }
         } else if atest_on || state.point_sprite {
-            if self.use_modulate_fs && textured {
+            if self.use_modulate_fs && textured && self.fs_push_ok() {
                 // Cadeia de 1 stage exata fora do llvmpipe.
                 let spec_fs = spirv::FsSpec {
                     stages: vec![spirv::FsStage {
@@ -6711,15 +7106,13 @@ impl VulkanGpu {
                         result_arg: s0.result_arg,
                     }],
                     atest_func,
-                    atest_ref,
-                    tfactor: state.texture_factor,
                     point_sprite: state.point_sprite,
                     specular: specular_attr,
                     extra_uvs: 0,
                     uv0_dim: uv_dim,
-                };
+                }.canonical();
                 let mut key = [(None, SamplerState::DEFAULT); 8];
-                key[0] = (stage_texs[0], state.stages[0].sampler);
+                key[0] = (stage_texs[0], d.sampler_state);
                 // Sem set válido o FS de cadeia amostaria descriptor
                 // não-amarrado (uso inválido): derruba o draw, não o frame.
                 let set = Some(self.combo_descriptor_set(key)?);
@@ -6731,6 +7124,9 @@ impl VulkanGpu {
                     &verts,
                     depth_write
                 );
+                if let Some(p) = passes.last_mut() {
+                    p.fs_push = Some((state.texture_factor, atest_ref));
+                }
             } else {
                 let set = self.texture_descriptor_for(stage_texs[0], d.sampler_state);
                 let fs = if textured {
@@ -7064,6 +7460,7 @@ impl VulkanGpu {
         let device = &self.device;
         let cmd = self.frame_cmds[slot];
         let pipeline_layout = self.pipeline_layout;
+        let fs_push_offset = self.fs_push_offset();
         let merge_draws = self.merge_draws;
         // SAFETY: command buffer com RESET; objetos resolvidos acima.
         unsafe {
@@ -7242,6 +7639,7 @@ impl VulkanGpu {
                 let mut last_vb: Option<(vk::Buffer, vk::DeviceSize)> = None;
                 let mut last_ib: Option<(vk::Buffer, vk::IndexType)> = None;
                 let mut last_push: Option<PushKey> = None;
+                let mut last_fs_push: Option<(u32, u32)> = None;
                 let mut last_vp: Option<(vk::Viewport, vk::Rect2D)> = None;
                 let mut ii = 0usize;
                 while ii < idxs.len() {
@@ -7278,6 +7676,9 @@ impl VulkanGpu {
                                         || n.use_ib
                                         || n.variant == 1
                                         || n.passes[0].pipeline != p.passes[0].pipeline
+                                        // tfactor/atest agora vão por push: a fusão
+                                        // (1 draw só) exige o mesmo fs_push.
+                                        || n.passes[0].fs_push != p.passes[0].fs_push
                                         || n.passes[0].descriptor_set != p.passes[0].descriptor_set
                                         || n.passes[0].buffer != p.passes[0].buffer
                                         || n.passes[0].offset != p.passes[0].offset + run_bytes
@@ -7411,6 +7812,37 @@ impl VulkanGpu {
                                 }
                             }
                             for (pass_i, pass) in p.passes.iter().enumerate() {
+                                // Push do FS de cadeia (tfactor+aref) quando
+                                // muda — range disjunto do VS, dedup por valor.
+                                if let Some(v) = pass.fs_push {
+                                    if last_fs_push != Some(v) {
+                                        if let Some(layout) = pipeline_layout {
+                                            let (tf, aref) = v;
+                                            let words = [
+                                                (((tf >> 16) & 0xFF) as f32 / 255.0).to_bits(),
+                                                (((tf >> 8) & 0xFF) as f32 / 255.0).to_bits(),
+                                                ((tf & 0xFF) as f32 / 255.0).to_bits(),
+                                                (((tf >> 24) & 0xFF) as f32 / 255.0).to_bits(),
+                                                (aref as f32 / 255.0).to_bits(),
+                                            ];
+                                            let bytes = std::slice::from_raw_parts(
+                                                words.as_ptr() as *const u8,
+                                                FS_PUSH_SIZE as usize,
+                                            );
+                                            if self.prof {
+                                                self.binds_fspush += 1;
+                                            }
+                                            device.cmd_push_constants(
+                                                cmd,
+                                                layout,
+                                                vk::ShaderStageFlags::FRAGMENT,
+                                                fs_push_offset,
+                                                bytes,
+                                            );
+                                        }
+                                        last_fs_push = Some(v);
+                                    }
+                                }
                                 if last_pipeline != Some(pass.pipeline) {
                                     self.binds_pipe += 1;
                                     device.cmd_bind_pipeline(
@@ -9659,7 +10091,7 @@ impl GpuBackend for VulkanGpu {
             s(self.prof_pipeline_ns)
         );
         format!(
-            "{base} prep[cpu={} cpuverts={} upload={} pipe={} vs={} rhw={} vschain={} cpudraws={}] staging_ring_allocs={} via_ring={} owned={} submits={} pools={} snapcalls={} snaphits={} snapmb={:.1} recdraws={} evictscan={} snapcache={} cmdsetup={} recloop={} qsubmit={} bindpipe={} bindset={} bindvb={} bindib={} drawcalls={} bindseg={} drawseg={} bindset0={} bindset1={}",
+            "{base} prep[cpu={} cpuverts={} upload={} pipe={} vs={} rhw={} vschain={} cpudraws={}] staging_ring_allocs={} via_ring={} owned={} submits={} pools={} snapcalls={} snaphits={} snapmb={:.1} recdraws={} evictscan={} snapcache={} cmdsetup={} recloop={} qsubmit={} bindpipe={} bindset={} bindvb={} bindib={} drawcalls={} bindseg={} drawseg={} bindset0={} bindset1={} cpureasons={:?} pipes={} pipefallbacks={} chainmods={} passmods={} combos={} pushfs={} pipefb={}",
             s(self.prof_prep_cpu_ns),
             self.prep_cpu_verts,
             s(self.prof_prep_upload_ns),
@@ -9691,6 +10123,14 @@ impl GpuBackend for VulkanGpu {
             s(self.prof_draws_ns),
             self.binds_set0,
             self.binds_set1,
+            self.prep_cpu_reasons,
+            self.pipelines.len(),
+            self.pipeline_fallbacks.len(),
+            self.fs_chain_modules.len(),
+            self.fs_pass_modules.len(),
+            self.combo_sets.len(),
+            self.binds_fspush,
+            self.pipe_fallbacks,
         )
     }
 }
@@ -9746,8 +10186,19 @@ impl Drop for VulkanGpu {
                 self.device.destroy_image(tex.image, None);
                 self.device.free_memory(tex.memory, None);
             }
-            for (_, p) in self.pipelines.drain() {
-                self.device.destroy_pipeline(p, None);
+            // `pipeline_fallbacks` guarda o MESMO handle da spec simples
+            // (criada via `pipeline_for`): deduplicar por handle antes de
+            // destruir — antes o alias no mapa principal causava
+            // double-destroy de VkPipeline no Drop.
+            let mut destroyed = HashSet::new();
+            for (_, p) in self
+                .pipelines
+                .drain()
+                .chain(self.pipeline_fallbacks.drain())
+            {
+                if destroyed.insert(p) {
+                    self.device.destroy_pipeline(p, None);
+                }
             }
             if let Some(cache) = self.pipeline_cache.take() {
                 self.device.destroy_pipeline_cache(cache, None);
@@ -9809,7 +10260,8 @@ impl Drop for VulkanGpu {
                     self.device.free_memory(a.memory, None);
                 }
             }
-            for (buf, mem) in self.retired_ubos.drain(..) {
+            for (buf, mem, _set, _pool) in self.retired_ubos.drain(..) {
+                // Sets morrem com os pools (destruídos logo abaixo).
                 self.device.destroy_buffer(buf, None);
                 self.device.free_memory(mem, None);
             }
@@ -15065,8 +15517,6 @@ mod tests {
                     },
                 ],
                 atest_func: 5,
-                atest_ref: 0,
-                tfactor: 0xffff_ffff,
                 point_sprite: false,
                 specular: true,
                 extra_uvs: 1,
@@ -15308,5 +15758,39 @@ mod tests {
         gpu.submit(GpuCommand::Present).unwrap();
         let c = fase3_px(&gpu.readback().unwrap(), 128, 128);
         assert!(c[2] > 200, "skinning WORLD!=ident centrado: {c:?}");
+    }
+
+    #[test]
+    fn fs_push_offset_e_limiares_puros() {
+        // M-F: lógica pura de alinhamento/limiares de push constants.
+        // (use_push_wv=true, use_vs_transform=true) → range VS 136,
+        // FS alinhado a 16 em 144; só cabe com max_push >= 164.
+        assert_eq!(vs_push_size_puro(true, true), 136);
+        assert_eq!(fs_push_offset_puro(true, true), 144);
+        assert_eq!(fs_push_offset_puro(true, true) % 16, 0);
+        assert!(fs_push_ok_puro(164, true, true));
+        assert!(!fs_push_ok_puro(163, true, true));
+        assert_eq!(PUSH_WV_MIN, 164);
+        // Stock Adreno 128 não pode usar world_view em push, mas o FS
+        // em offset 80 (VS transform 72 arredondado) cabe: 80+20=100.
+        assert!(!fs_push_ok_puro(128, true, true));
+        assert_eq!(fs_push_offset_puro(false, true), 80);
+        assert_eq!(vs_push_size_puro(false, true), 72);
+        assert!(fs_push_ok_puro(100, false, true));
+        assert!(!fs_push_ok_puro(99, false, true));
+        assert!(fs_push_ok_puro(128, false, true));
+        // Sem VS transform: range VS 64, FS 64 (já alinhado), ok >= 84.
+        assert_eq!(vs_push_size_puro(false, false), 64);
+        assert_eq!(fs_push_offset_puro(false, false), 64);
+        assert!(fs_push_ok_puro(84, false, false));
+        assert!(!fs_push_ok_puro(83, false, false));
+        // Offset do FS nunca coincide/sobrepõe o range do VS.
+        for (wv, vs) in [(true, true), (false, true), (false, false)] {
+            assert!(
+                fs_push_offset_puro(wv, vs) >= vs_push_size_puro(wv, vs),
+                "ranges devem ser disjuntos (wv={wv} vs={vs})"
+            );
+            assert_eq!(fs_push_offset_puro(wv, vs) % 16, 0);
+        }
     }
 }
