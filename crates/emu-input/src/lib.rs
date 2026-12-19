@@ -11,7 +11,7 @@
 pub use emu_api as api;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 /// Analógico esquerdo — espelha `EmuInput.STICK_LEFT`.
@@ -164,9 +164,26 @@ pub enum PadOutputMode {
 
 static PAD_OUTPUT_MODE: AtomicU8 = AtomicU8::new(PadOutputMode::Gamepad as u8);
 
+/// Geração do estado de entrada que afeta o teclado (teclas, gamepad no
+/// modo KeyboardMouse, eixos/botões usados na ponte, modo de saída).
+/// O loop principal do `Machine` compara esta geração por iteração em vez
+/// de chamar `keyboard_state_bytes()` (mutex + cópia/varredura de 256 B)
+/// em TODA iteração — custava ~4 s em 1B instruções (loop_pre).
+static INPUT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn bump_input_generation() {
+    INPUT_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Versão atual do estado de entrada (ver [`INPUT_GENERATION`]).
+pub fn keyboard_generation() -> u64 {
+    INPUT_GENERATION.load(Ordering::Relaxed)
+}
+
 /// Define o modo de saída do gamepad (valores fora do enum são ignorados).
 pub fn set_pad_output_mode(mode: PadOutputMode) {
     PAD_OUTPUT_MODE.store(mode as u8, Ordering::Relaxed);
+    bump_input_generation();
 }
 
 /// Estatística de latência A9 (µs): `(mediana, p99, amostras)` desde o
@@ -252,6 +269,7 @@ pub fn pad_present() -> bool {
 /// analógico→setas): usado no hot-plug off (A8) e no foco perdido (A10).
 /// Não toca no teclado/mouse (teclas reais continuam onde estão).
 pub fn reset_pad_state() {
+    bump_input_generation();
     LEFT_X.store(0, Ordering::Relaxed);
     LEFT_Y.store(0, Ordering::Relaxed);
     RIGHT_X.store(0, Ordering::Relaxed);
@@ -470,6 +488,7 @@ fn emu_mouse() -> MouseEnv {
 /// `dik` é o scan-code DirectInput (ex. `0x1C` = DIK_RETURN/Enter).
 pub fn set_key(dik: u8, pressed: bool) {
     KEYS.lock().unwrap_or_else(|e| e.into_inner())[dik as usize] = pressed;
+    bump_input_generation();
 }
 
 /// Lê o estado de uma tecla (`false` para `dik` fora de 0..256 — impossível
@@ -836,6 +855,7 @@ pub fn joy_state_bytes() -> [u8; JOY_STATE_SIZE] {
 /// absoluto e a fila de bordas também: um clique de uma sessão morta não
 /// pode "despertar" na próxima (o `nativePause`/`nativeStop` chamam isto).
 pub fn reset_all() {
+    bump_input_generation();
     *KEYS.lock().unwrap_or_else(|e| e.into_inner()) = [false; KEYBOARD_STATE_SIZE];
     *STICK_ARROWS.lock().unwrap_or_else(|e| e.into_inner()) = [false; 4];
     MOUSE_DX.store(0, Ordering::Relaxed);
@@ -868,6 +888,7 @@ pub fn set_axis(stick: u32, x: f32, y: f32) {
     };
     sx.store(sanitize(x).to_bits(), Ordering::Relaxed);
     sy.store(sanitize(y).to_bits(), Ordering::Relaxed);
+    bump_input_generation();
     pad_latency_mark_change(); // A9: injetação do toque/roteiro
 }
 
@@ -889,6 +910,7 @@ pub fn axis(stick: u32) -> Axis {
 pub fn set_button(control: u32, pressed: bool) {
     if (control as usize) < BUTTON_COUNT {
         BUTTONS.lock().unwrap_or_else(|e| e.into_inner())[control as usize] = pressed;
+        bump_input_generation();
         pad_latency_mark_change(); // A9: injetação do toque/roteiro
     }
 }
@@ -1463,6 +1485,7 @@ pub fn snapshot_load(r: &mut dyn emu_api::snapshot::SnapshotReader) -> emu_api::
     MOUSE_POS_SET.store(s.pos_set, Ordering::Relaxed);
     *BUTTONS.lock().unwrap_or_else(|e| e.into_inner()) = s.buttons;
     *KEYS.lock().unwrap_or_else(|e| e.into_inner()) = s.keys;
+    bump_input_generation();
     *STICK_ARROWS.lock().unwrap_or_else(|e| e.into_inner()) = s.arrows;
     *MOUSE_BUTTONS.lock().unwrap_or_else(|e| e.into_inner()) = s.mouse_buttons;
     *MOUSE_EDGES.lock().unwrap_or_else(|e| e.into_inner()) = s.edges;

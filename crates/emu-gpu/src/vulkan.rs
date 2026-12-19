@@ -691,6 +691,17 @@ pub struct VulkanGpu {
     evict_scanned: u64,
     prof_prepara_ns: u64,
     prof_record_ns: u64,
+    prof_prep_cpu_ns: u64,
+    prof_prep_upload_ns: u64,
+    prof_prep_pipe_ns: u64,
+    prep_vs_draws: u64,
+    prep_rhw_draws: u64,
+    prep_vs_chain_draws: u64,
+    /// Pool do Vec de vértices canônicos do caminho CPU (1 por draw
+    /// antes; reuso evita malloc/free de ~10 KB por draw).
+    canon_scratch: Vec<CanonVert>,
+    prep_cpu_draws: u64,
+    prep_cpu_verts: u64,
     prof_wait_ns: u64,
     prof_resolve_ns: u64,
     /// Paleta P8 corrente do device (ver `set_palette`).
@@ -1585,6 +1596,15 @@ impl VulkanGpu {
             evict_scanned: 0,
             prof_prepara_ns: 0,
             prof_record_ns: 0,
+            prof_prep_cpu_ns: 0,
+            prof_prep_upload_ns: 0,
+            prof_prep_pipe_ns: 0,
+            prep_vs_draws: 0,
+            prep_rhw_draws: 0,
+            prep_vs_chain_draws: 0,
+            canon_scratch: Vec::new(),
+            prep_cpu_draws: 0,
+            prep_cpu_verts: 0,
             prof_wait_ns: 0,
             prof_resolve_ns: 0,
             current_palette: [0; 256],
@@ -4587,11 +4607,12 @@ impl VulkanGpu {
         draw: &PendingDraw,
         target_extent: Extent2D,
         extra_uvs: u8,
-    ) -> Vec<CanonVert> {
+        out: &mut Vec<CanonVert>,
+    ) {
         let state = &draw.state;
         let layout = match parse_fvf(draw.fvf) {
             Some(l) => l,
-            None => return Vec::new(),
+            None => return,
         };
         let stride_in = (draw.stride as usize).max(4);
         let count = src_bytes.len() / stride_in;
@@ -4624,7 +4645,34 @@ impl VulkanGpu {
             .as_ref()
             .map(|l| l.local_viewer)
             .unwrap_or(draw.local_viewer);
-        let mut out = Vec::with_capacity(count);
+        // Prep por stage fora do loop de vértices (antes: lookup de
+        // texcoord/TCI por vértice por stage) + gates dos cálculos que
+        // só interessam p/ shade/clip/fog/point-scale.
+        let stage_count_p = (state.stage_count as usize).min(8);
+        let mut stage_uv = [(usize::MAX, 0usize); 8];
+        let mut stage_tci = [0u32; 8];
+        for stage in 0..stage_count_p.max(1) {
+            let raw_tci = if stage == 0 && state.stages[0].texcoord_index == 0 {
+                draw.texcoord_index
+            } else {
+                state.stages[stage].texcoord_index
+            };
+            let set = (raw_tci & 0xffff) as usize;
+            stage_uv[stage] = layout.tex.get(set).copied().unwrap_or((usize::MAX, 0));
+            stage_tci[stage] = raw_tci >> 16;
+        }
+        let has_lighting_p = state.lighting.is_some();
+        let clip_any_p = state.clip_planes.iter().any(|pp| pp.is_some());
+        // world_pos só é lido pelo shade (iluminação) e pelo clip de
+        // planos; cam_pos idem + fog/point-scale. Sem esses, pular os
+        // transforms por vértice (o valor zerado nunca é amostrado).
+        let need_world_p = has_lighting_p || clip_any_p;
+        let need_cam_p = has_lighting_p
+            || clip_any_p
+            || state.point_scale.is_some()
+            || (state.fog.effective_mode().is_some() && draw.world_view.is_some());
+        out.clear();
+        out.reserve(count);
         for i in 0..count {
             let raw_pos = [read_f(i, 0), read_f(i, 1), read_f(i, 2)];
             let rhw = if layout.rhw { read_f(i, 3) } else { 1.0 };
@@ -4682,28 +4730,34 @@ impl VulkanGpu {
                 raw_pos
             } else if skinned {
                 blended_pos
-            } else {
+            } else if need_world_p {
                 transform_point(&world, blended_pos)
+            } else {
+                [0.0, 0.0, 0.0]
             };
-            let normal_world = blended_normal.map(|n| {
-                if skinned {
-                    n
-                } else {
-                    let d = transform_dir(&world, n);
-                    if state
-                        .lighting
-                        .as_ref()
-                        .map(|l| l.normalize_normals)
-                        .unwrap_or(false)
-                    {
-                        normalize3(d)
+            let normal_world = if has_lighting_p {
+                blended_normal.map(|n| {
+                    if skinned {
+                        n
                     } else {
-                        d
+                        let d = transform_dir(&world, n);
+                        if state
+                            .lighting
+                            .as_ref()
+                            .map(|l| l.normalize_normals)
+                            .unwrap_or(false)
+                        {
+                            normalize3(d)
+                        } else {
+                            d
+                        }
                     }
-                }
-            });
+                })
+            } else {
+                None
+            };
             let cam_pos = match &draw.world_view {
-                Some(wv) if !layout.rhw => {
+                Some(wv) if !layout.rhw && need_cam_p => {
                     if skinned {
                         // blended_pos já está em mundo: câmera é só a
                         // view (state.view, ou lighting.view). Sem
@@ -4776,21 +4830,13 @@ impl VulkanGpu {
                 _ => (vertex_diffuse, vertex_specular),
             };
             // UVs por stage (TCI + matriz de textura).
-            let stage_count = (state.stage_count as usize).min(8);
+            let stage_count = stage_count_p;
             let mut uv0 = [0.0f32; 4];
             let mut extra = [[0.0f32; 3]; 7];
             for stage in 0..stage_count.max(1) {
                 let st = &state.stages[stage];
-                // Compat: draws construídos sem DrawState completo
-                // carregam o TCI do stage 0 no campo legado.
-                let texcoord_index = if stage == 0 && st.texcoord_index == 0 {
-                    draw.texcoord_index
-                } else {
-                    st.texcoord_index
-                };
-                let set = (texcoord_index & 0xffff) as usize;
-                let tci = texcoord_index >> 16;
-                let (uv_off, uv_n) = layout.tex.get(set).copied().unwrap_or((usize::MAX, 0));
+                let (uv_off, uv_n) = stage_uv[stage];
+                let tci = stage_tci[stage];
                 let mut comps = [0.0f32; 4];
                 if uv_off != usize::MAX {
                     for c in 0..uv_n.min(4) {
@@ -4906,7 +4952,6 @@ impl VulkanGpu {
                 fog_factor,
             });
         }
-        out
     }
 
     /// Sobe vértices canônicos p/ a arena de scratch.
@@ -5154,10 +5199,13 @@ impl VulkanGpu {
     }
 
     fn pipeline_for(&mut self, spec: &PipelineSpec) -> EmuResult<vk::Pipeline> {
-        let key = spec.clone();
-        if let Some(p) = self.pipelines.get(&key) {
+        // Lookup por referência: clonar PipelineSpec (FsKey::Chain carrega
+        // Vec<FsStage>) por draw alocava/copiava no caminho quente de todo
+        // draw; só clone no miss (criação do pipeline).
+        if let Some(p) = self.pipelines.get(spec) {
             return Ok(*p);
         }
+        let key = spec.clone();
         let fvf = spec.fvf;
         let topology = spec.topology;
         let stride = spec.stride;
@@ -5964,7 +6012,9 @@ impl VulkanGpu {
         slot: usize,
         drawlog: bool,
     ) -> EmuResult<Option<PreparedDraw>> {
-        let state = d.state.clone();
+        // Sem clone: `d` é local e `self` é outro objeto; ler `d.state`
+        // por referência evita copiar DrawState (~1 KB + Boxes) por draw.
+        let state = &d.state;
         if state.shader.is_some() {
             self.log_once(
                 "shader-ffp",
@@ -6105,9 +6155,46 @@ impl VulkanGpu {
                 | FVF_XYZRHW_TEX1
                 | FVF_XYZRHW_DIFFUSE_TEX1
         );
-        let force_cpu = chain_needed
-            || fog_on
-            || atest_on
+        // Draw simples (1 stage, sem iluminação/clip/fog/point/TEXTRANSFORM,
+        // TCI passthrough, sem specular) com cadeia não-default e/ou
+        // alpha-test pode ir p/ o VS de transform na GPU com o FS de
+        // cadeia (o mesmo FsSpec do caminho CPU): o xform VS emite
+        // col@0/uv@1 como o passthrough_ex que a chain_fs espera, e a
+        // UV do guest tem componentes bastantes p/ o atributo vec2/vec3.
+        // O resto que força CPU continua forçando (lighting sombreada na
+        // CPU, clip planes, fog em passe, point sprite...).
+        let tci_gen_any = (0..stage_count).any(|i| {
+            let raw = if i == 0 && state.stages[0].texcoord_index == 0 {
+                d.texcoord_index
+            } else {
+                state.stages[i].texcoord_index
+            };
+            (raw >> 16) != 0
+        });
+        let vs_chain_ok = self.use_vs_transform
+            && self.use_modulate_fs
+            && stage_count == 1
+            && !uses_specular
+            && !fog_on
+            && !clip_on
+            && !tex_transform_on
+            && !point_list
+            && !state.point_sprite
+            && state.lighting.is_none()
+            && state.vertex_blend == 0
+            && !generic_fvf
+            && !(target.is_some() && rhw)
+            && d.transform.is_some()
+            && matches!(
+                d.fvf & 0xFFFF,
+                FVF_XYZ_TEX1
+                    | FVF_XYZ_DIFFUSE_TEX1
+                    | FVF_XYZ_NORMAL_TEX1
+                    | FVF_XYZ_NORMAL_DIFFUSE_TEX1
+            )
+            && !tci_gen_any
+            && fvf_texcoord_layout(d.fvf).3 >= if kind == TextureKind::TwoD { 2 } else { 3 };
+        let force_cpu = fog_on
             || clip_on
             || tex_transform_on
             || point_list
@@ -6115,7 +6202,8 @@ impl VulkanGpu {
             || state.lighting.is_some()
             || state.vertex_blend != 0
             || generic_fvf
-            || target.is_some() && rhw;
+            || target.is_some() && rhw
+            || ((chain_needed || atest_on) && !vs_chain_ok);
         // Bytes de origem.
         let vb_bytes: Vec<u8>;
         let src_bytes: &[u8] = if let Some(snap) = &d.vb_snapshot {
@@ -6238,9 +6326,14 @@ impl VulkanGpu {
                          depth_write: bool|
          -> PipelineSpec {
             PipelineSpec {
-                fvf: if variant == 1 {
+                // Bits base da variante (0..2): os bits 16/32
+                // (modulate/push_wv) não podem mudar o FVF — com
+                // `variant == 1` seco, um draw VS com push_wv (33)
+                // caía no FVF 0x144 e lia o buffer guest com offsets
+                // RHW (geometria some no Turnip).
+                fvf: if variant & 15 == 1 {
                     d.fvf & 0xFFFF
-                } else if generic_fvf && variant == 0 {
+                } else if generic_fvf && variant & 15 == 0 {
                     d.fvf
                 } else {
                     FVF_XYZRHW_DIFFUSE_TEX1
@@ -6262,9 +6355,47 @@ impl VulkanGpu {
         };
         // Caminho VS/RHW (simples, histórico).
         if variant != 0 {
-            let descriptor_set = self.texture_descriptor_for(stage_texs[0], d.sampler_state);
-            let modulate_one_pass = modulate_eligible && self.use_modulate_fs;
-            let fs = if textured && modulate_one_pass {
+            if variant == 1 {
+                self.prep_vs_draws += 1;
+            } else {
+                self.prep_rhw_draws += 1;
+            }
+            let vs_chain = vs_chain_ok && variant == 1;
+            if vs_chain {
+                self.prep_vs_chain_draws += 1;
+            }
+            let descriptor_set = if vs_chain {
+                let mut key = [(None, SamplerState::DEFAULT); 8];
+                key[0] = (stage_texs[0], state.stages[0].sampler);
+                Some(self.combo_descriptor_set(key)?)
+            } else {
+                self.texture_descriptor_for(stage_texs[0], d.sampler_state)
+            };
+            let modulate_one_pass = modulate_eligible && self.use_modulate_fs && !vs_chain;
+            let fs = if vs_chain {
+                let (atest_func, atest_ref) = state.alpha_test_func_ref();
+                FsKey::Chain(spirv::FsSpec {
+                    stages: vec![spirv::FsStage {
+                        dim: stage_dims[0],
+                        color_op: s0.color_op,
+                        color_arg1: s0.color_arg1,
+                        color_arg2: s0.color_arg2,
+                        color_arg0: s0.color_arg0,
+                        alpha_op: s0.alpha_op,
+                        alpha_arg1: s0.alpha_arg1,
+                        alpha_arg2: s0.alpha_arg2,
+                        alpha_arg0: s0.alpha_arg0,
+                        result_arg: s0.result_arg,
+                    }],
+                    atest_func,
+                    atest_ref,
+                    tfactor: state.texture_factor,
+                    point_sprite: false,
+                    specular: false,
+                    extra_uvs: 0,
+                    uv0_dim: if stage_dims[0] >= 2 { 3 } else { 2 },
+                })
+            } else if textured && modulate_one_pass {
                 FsKey::Modulated(kind)
             } else if textured {
                 FsKey::Textured(kind)
@@ -6290,15 +6421,23 @@ impl VulkanGpu {
                 false,
                 depth_write,
             );
+            let prof_pipe_t0 = if self.prof { Some(std::time::Instant::now()) } else { None };
             let pipeline = self.pipeline_for(&spec)?;
+            if let Some(t) = prof_pipe_t0 {
+                self.prof_prep_pipe_ns += t.elapsed().as_nanos() as u64;
+            }
+            let prof_up_t0 = if self.prof { Some(std::time::Instant::now()) } else { None };
             let (buf, off) = self.upload_range_copy(src_bytes)?;
+            if let Some(t) = prof_up_t0 {
+                self.prof_prep_upload_ns += t.elapsed().as_nanos() as u64;
+            }
             let mut passes = vec![PreparedPass {
                 pipeline,
                 descriptor_set,
                 buffer: buf,
                 offset: off,
             }];
-            if modulate_eligible && !modulate_one_pass {
+            if modulate_eligible && !modulate_one_pass && !vs_chain {
                 let mspec = make_spec(
                     FsKey::Diffuse,
                     (true, Blend::DstColor, Blend::Zero),
@@ -6311,7 +6450,11 @@ impl VulkanGpu {
                     false,
                     false,
                 );
+                let prof_mp_t0 = if self.prof { Some(std::time::Instant::now()) } else { None };
                 if let Ok(mp) = self.pipeline_for(&mspec) {
+                    if let Some(t) = prof_mp_t0 {
+                        self.prof_prep_pipe_ns += t.elapsed().as_nanos() as u64;
+                    }
                     passes.push(PreparedPass {
                         pipeline: mp,
                         descriptor_set: None,
@@ -6361,7 +6504,18 @@ impl VulkanGpu {
         } else {
             2
         };
-        let mut verts = self.prepara_vertices_ex(src_bytes, &d, t_extent, extra_uvs);
+        let prof_cpu_t0 = if self.prof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
+        let mut verts = std::mem::take(&mut self.canon_scratch);
+        self.prepara_vertices_ex(src_bytes, &d, t_extent, extra_uvs, &mut verts);
+        if let Some(t) = prof_cpu_t0 {
+            self.prof_prep_cpu_ns += t.elapsed().as_nanos() as u64;
+        }
+        self.prep_cpu_draws += 1;
+        self.prep_cpu_verts += verts.len() as u64;
         if verts.is_empty() {
             return Ok(None);
         }
@@ -6408,9 +6562,17 @@ impl VulkanGpu {
                     point_size_attr,
                     $dw,
                 );
+                let prof_pipe_t0 = if self.prof { Some(std::time::Instant::now()) } else { None };
                 let pipeline = self.pipeline_for(&spec)?;
+                if let Some(t) = prof_pipe_t0 {
+                    self.prof_prep_pipe_ns += t.elapsed().as_nanos() as u64;
+                }
+                let prof_up_t0 = if self.prof { Some(std::time::Instant::now()) } else { None };
                 let (buf, off, _st, bytes) =
                     self.upload_canon($verts, uv_dim, extra_uvs, specular_attr, point_size_attr)?;
+                if let Some(t) = prof_up_t0 {
+                    self.prof_prep_upload_ns += t.elapsed().as_nanos() as u64;
+                }
                 if prep_bytes == 0 {
                     prep_bytes = bytes;
                 }
@@ -6470,7 +6632,7 @@ impl VulkanGpu {
             let plan = if d.blend.0 {
                 None
             } else {
-                multipass_plan(&state, stage_count, &|i| stage_dims[i])
+                multipass_plan(state, stage_count, &|i| stage_dims[i])
             };
             match plan {
                 Some(plan) => {
@@ -6481,7 +6643,7 @@ impl VulkanGpu {
                             }
                             None => None,
                         };
-                        let pverts = override_diffuse(&verts, pass.diffuse, &state);
+                        let pverts = override_diffuse(&verts, pass.diffuse, state);
                         // Passe 1: estado do jogo + alpha test (aprox.:
                         // testa o alfa do 1º passe, não o final da
                         // cadeia — testar nos passes seguintes mataria
@@ -6639,6 +6801,7 @@ impl VulkanGpu {
                 false
             );
         }
+        self.canon_scratch = verts;
         Ok(Some(PreparedDraw {
             prep_stride: stride,
             prep_bytes,
@@ -6777,12 +6940,25 @@ impl VulkanGpu {
                 self.pending_draws.len()
             ),
         );
+        let prof_waitframe_t0 = if self.prof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         self.wait_frame_slot(slot)?;
+        if let Some(t) = prof_waitframe_t0 {
+            self.prof_recordloop_ns += t.elapsed().as_nanos() as u64;
+        }
         self.scratch_offset[slot] = 0;
         self.ubo_offsets[slot] = 0;
         let ops = std::mem::take(&mut self.pending_draws);
         self.frame_seq += 1;
         let drawlog = std::env::var_os("EMU_DRAWLOG").is_some();
+        let prof_prep_t0 = if self.prof {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
         let mut prepared: Vec<PreparedOp> = Vec::with_capacity(ops.len());
         for op in ops {
             match op {
@@ -6841,6 +7017,9 @@ impl VulkanGpu {
                 }
             }
         }
+        if let Some(t) = prof_prep_t0 {
+            self.prof_prepara_ns += t.elapsed().as_nanos() as u64;
+        }
         diag_log_limited(
             "record_frame_prepared",
             24,
@@ -6871,7 +7050,14 @@ impl VulkanGpu {
         let extent = self.rt_extent;
         let old_layout = self.rt_layout;
         let prof_cmd_t0 = if self.prof {
-            Some(std::time::Instant::now())
+            let now = std::time::Instant::now();
+            if let Some(t) = prof_prep_t0 {
+                // prepara já contou o loop; cmdsetup = tempo entre fim do
+                // loop e início da gravação (alvos/framebuffers/overlay).
+                let prep_ns = self.prof_prepara_ns;
+                let _ = (t, prep_ns);
+            }
+            Some(now)
         } else {
             None
         };
@@ -9473,7 +9659,15 @@ impl GpuBackend for VulkanGpu {
             s(self.prof_pipeline_ns)
         );
         format!(
-            "{base} staging_ring_allocs={} via_ring={} owned={} submits={} pools={} snapcalls={} snaphits={} snapmb={:.1} recdraws={} evictscan={} snapcache={} cmdsetup={} recloop={} qsubmit={} bindpipe={} bindset={} bindvb={} bindib={} drawcalls={} bindseg={} drawseg={} bindset0={} bindset1={}",
+            "{base} prep[cpu={} cpuverts={} upload={} pipe={} vs={} rhw={} vschain={} cpudraws={}] staging_ring_allocs={} via_ring={} owned={} submits={} pools={} snapcalls={} snaphits={} snapmb={:.1} recdraws={} evictscan={} snapcache={} cmdsetup={} recloop={} qsubmit={} bindpipe={} bindset={} bindvb={} bindib={} drawcalls={} bindseg={} drawseg={} bindset0={} bindset1={}",
+            s(self.prof_prep_cpu_ns),
+            self.prep_cpu_verts,
+            s(self.prof_prep_upload_ns),
+            s(self.prof_prep_pipe_ns),
+            self.prep_vs_draws,
+            self.prep_rhw_draws,
+            self.prep_vs_chain_draws,
+            self.prep_cpu_draws,
             self.staging_ring_allocs,
             self.staging_uploads_via_ring,
             self.staging_uploads_owned,

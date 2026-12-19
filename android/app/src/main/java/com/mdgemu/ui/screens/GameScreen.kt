@@ -12,9 +12,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -632,14 +633,24 @@ fun GameScreen(
                 else -> Unit
             }
 
-            // Tela de pausa por cima do jogo (papel + jogo visível atrás),
-            // no estilo PPSSPP; o jogo só é retomado por Continuar/Voltar.
+            // Tela de pausa por cima do jogo: fundo escurecido (jogo
+            // visível atrás) + folha de papel flutuante sobre ele. A
+            // folha anima a própria entrada (slide/tilt/scale de 300 ms,
+            // alpha em 130 ms) dentro de PaperSheet; a saída espelha o
+            // gesto com slide para baixo + escala + fade do overlay
+            // inteiro, TODOS com a mesma duração (180 ms) para o fade
+            // terminar junto com o slide e nenhuma faixa sem dim ficar
+            // exposta. A folha não tem Animatable de saída próprio porque
+            // o AnimatedVisibility a mantém composta só até o exit acabar.
             AnimatedVisibility(
                 visible = menuOpen,
-                enter = fadeIn(animationSpec = tween(180)) +
-                    scaleIn(initialScale = 0.97f, animationSpec = tween(220)),
-                exit = fadeOut(animationSpec = tween(140)) +
-                    scaleOut(targetScale = 0.98f, animationSpec = tween(160)),
+                enter = fadeIn(animationSpec = tween(160)),
+                exit = fadeOut(animationSpec = tween(180)) +
+                    slideOutVertically(
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                        targetOffsetY = { it / 16 },
+                    ) +
+                    scaleOut(targetScale = 0.98f, animationSpec = tween(180)),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 GamePauseOverlay(

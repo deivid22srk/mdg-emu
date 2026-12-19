@@ -3538,6 +3538,9 @@ pub struct Machine {
     /// só transição posta, então a fila não inunda com o jogo
     /// bombeando mensagens por frame.
     real_keys_prev: [bool; 256],
+    /// Última geração de `emu_input` processada no loop principal: evita
+    /// chamar `keyboard_state_bytes()` (mutex + 256 B) em toda iteração.
+    last_keyboard_gen: u64,
     /// Último `ButtonDown(0)` do poll (tick, x, y), para a detecção de
     /// duplo clique (janela de `GetDoubleClickTime` e retângulo de
     /// `SM_CXDOUBLECLK` — o segundo down vira `WM_LBUTTONDBLCLK`).
@@ -4539,6 +4542,7 @@ impl Machine {
             fake_keys: Self::parse_fake_keys(),
             mouse_prev_pos: None,
             real_keys_prev: [false; 256],
+            last_keyboard_gen: u64::MAX,
             mouse_last_down: None,
             frames: 0,
             jit: None,
@@ -6290,7 +6294,9 @@ impl Machine {
             // input virtual NUNCA. O diff é contra o último estado
             // postado: só transição posta, então a fila não inunda
             // com o jogo lendo o estado por frame.
-            {
+            let key_gen = emu_input::keyboard_generation();
+            if key_gen != self.last_keyboard_gen {
+                self.last_keyboard_gen = key_gen;
                 let bytes = emu_input::keyboard_state_bytes();
                 let changed: Vec<usize> = (0..256)
                     .filter(|&i| (bytes[i] & 0x80 != 0) != self.real_keys_prev[i])

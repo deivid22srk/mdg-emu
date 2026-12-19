@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,7 +105,15 @@ internal fun GameSettingsContent(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState()),
+            // Chave explícita e ÚNICA: a pausa monta este conteúdo nos
+            // ramos largo (duas colunas) e estreito (pílulas) — ao cruzar
+            // o limiar, o ramo troca e um remember comum perderia a
+            // rolagem no meio do gesto. O saveable restaura pela chave.
+            .verticalScroll(
+                rememberSaveable(key = "pauseSettingsContent", saver = ScrollState.Saver) {
+                    ScrollState(0)
+                },
+            ),
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.xl),
     ) {
         when (page) {

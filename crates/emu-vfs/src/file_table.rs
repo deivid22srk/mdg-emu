@@ -121,6 +121,12 @@ pub struct FileTable {
     /// Para raiz ISO, o índice cobre o ISO INTEIRO (não só o exe dir):
     /// é um superconjunto do comportamento extraído e só ajuda.
     basename_index: Option<HashMap<String, Vec<Resolved>>>,
+    /// Cache `caminho (minúsculo) -> resolução final` (direta ou via
+    /// fallback) p/ aberturas repetidas: resolve = stat/read_dir por
+    /// componente + varredura do fallback, e o jogo reabre os mesmos
+    /// arquivos (sons/texturas) por frame. Invalidado junto com o
+    /// índice por basename (raiz muda, arquivo criado/removido).
+    resolve_cache: std::cell::RefCell<HashMap<String, Option<Resolved>>>,
     /// Overrides de atributos (`SetFileAttributesA`): caminho do host
     /// resolvido -> atributos. Lido de volta por `attributes` e
     /// `metadata_of`. A chave é o caminho do host (a resolução é
@@ -151,6 +157,7 @@ impl FileTable {
             finds: Vec::new(),
             next_handle: 0x2000,
             basename_index: None,
+            resolve_cache: std::cell::RefCell::new(HashMap::new()),
             attr_overrides: HashMap::new(),
             iso_attr_overrides: HashMap::new(),
         }
@@ -170,6 +177,7 @@ impl FileTable {
             finds: Vec::new(),
             next_handle: self.next_handle,
             basename_index: None,
+            resolve_cache: std::cell::RefCell::new(HashMap::new()),
             attr_overrides: self.attr_overrides.clone(),
             iso_attr_overrides: self.iso_attr_overrides.clone(),
         }
@@ -183,6 +191,7 @@ impl FileTable {
         self.iso_exe_dir = String::new();
         self.write_root = None;
         self.basename_index = None;
+        self.resolve_cache.borrow_mut().clear();
         self.iso_attr_overrides.clear();
     }
 
@@ -200,6 +209,7 @@ impl FileTable {
         self.iso_exe_dir = exe_dir.replace('\\', "/").trim_matches('/').to_string();
         self.write_root = Some(write_root);
         self.basename_index = None;
+        self.resolve_cache.borrow_mut().clear();
         self.attr_overrides.clear();
         self.iso_attr_overrides.clear();
     }
@@ -245,6 +255,24 @@ impl FileTable {
             cur = resolve_case_insensitive(&cur, comp)?;
         }
         Some(cur)
+    }
+
+    /// Resolução final cacheada (direta `resolve_any` ou fallback por
+    /// nome simples/sufixo), como a abertura de leitura histórica.
+    /// `None` também é cacheado (arquivo ausente sondado toda hora não
+    /// repete a varredura do fallback); quem cria/remove arquivo limpa
+    /// o cache junto com o índice por basename.
+    fn resolve_final(&mut self, win_path: &str) -> Option<Resolved> {
+        let key = win_path.to_ascii_lowercase();
+        if let Some(v) = self.resolve_cache.borrow().get(&key) {
+            return v.clone();
+        }
+        let r = self
+            .resolve_any(win_path)
+            .or_else(|| self.fallback_bare_name(win_path))
+            .or_else(|| self.fallback_suffix(win_path));
+        self.resolve_cache.borrow_mut().insert(key, r.clone());
+        r
     }
 
     fn resolve_any(&self, win_path: &str) -> Option<Resolved> {
@@ -328,18 +356,9 @@ impl FileTable {
     /// Funciona para raiz de diretório e para ISO (com fallback por nome
     /// simples/sufixo). Usado pelo carregador de DLLs do guest.
     pub fn read_file_bytes(&mut self, win_path: &str) -> Option<Vec<u8>> {
-        match self.resolve_any(win_path) {
-            Some(Resolved::Host(p)) => std::fs::read(p).ok(),
-            Some(Resolved::Iso(p)) => self.iso.as_ref()?.read_file(&p),
-            None => {
-                let r = self
-                    .fallback_bare_name(win_path)
-                    .or_else(|| self.fallback_suffix(win_path))?;
-                match r {
-                    Resolved::Host(p) => std::fs::read(p).ok(),
-                    Resolved::Iso(p) => self.iso.as_ref()?.read_file(&p),
-                }
-            }
+        match self.resolve_final(win_path)? {
+            Resolved::Host(p) => std::fs::read(p).ok(),
+            Resolved::Iso(p) => self.iso.as_ref()?.read_file(&p),
         }
     }
 
@@ -384,7 +403,15 @@ impl FileTable {
             }
             // (host: cai no fluxo abaixo, que já trata write/create)
         }
-        let resolved = match self.resolve_any(win_path) {
+        // Leitura: resolução final cacheada (direta ou fallback).
+        // Escrita mantém a resolução direta histórica (sem fallback,
+        // senão escreveria no arquivo achado pelo fallback).
+        let resolved = if write {
+            self.resolve_any(win_path)
+        } else {
+            self.resolve_final(win_path)
+        };
+        let resolved = match resolved {
             Some(r) => r,
             None => {
                 if trace {
@@ -394,33 +421,7 @@ impl FileTable {
                     // Caminho relativo sem resolução: usa a raiz + caminho limpo.
                     return self.create_new(win_path);
                 }
-                // Fallback por nome simples (só leitura): o jogo pede o
-                // arquivo pelo nome puro (ex.: "/effectstextures.txd",
-                // porque a base `-T` do lançador está vazia) e ele existe
-                // num subdiretório da raiz. Só usa quando há EXATAMENTE UM
-                // arquivo com esse nome na árvore (ausente ou ambíguo
-                // mantém o comportamento antigo: falha). O mesmo vale para
-                // o fallback por sufixo: o jogo pede um caminho com
-                // diretórios cuja base falta (ex.:
-                // "/antz_art/tracks/skatebrd/skatebd0.trk", que existe
-                // como "Graphics/antz_art/tracks/skatebrd/skatebd0.trk")
-                // e ele casa como sufixo de EXATAMENTE UM caminho
-                // relativo sob a raiz.
-                if !write {
-                    if let Some(r) = self
-                        .fallback_bare_name(win_path)
-                        .or_else(|| self.fallback_suffix(win_path))
-                    {
-                        if trace {
-                            eprintln!("[file] open fallback {win_path:?} -> {r:?}");
-                        }
-                        return self.open_resolved(r, write, create, truncate, trace);
-                    } else {
-                        return 0;
-                    }
-                } else {
-                    return 0;
-                }
+                return 0;
             }
         };
         self.open_resolved(resolved, write, create, truncate, trace)
@@ -532,6 +533,7 @@ impl FileTable {
         }
         // O workdir mudou: o índice por basename pode estar velho.
         self.basename_index = None;
+        self.resolve_cache.borrow_mut().clear();
         let mut opts = std::fs::OpenOptions::new();
         opts.read(true).write(true).create(create);
         if truncate {
@@ -564,6 +566,7 @@ impl FileTable {
     /// Num ISO, cria sob o `write_root`.
     pub fn create_new(&mut self, win_path: &str) -> u32 {
         self.basename_index = None;
+        self.resolve_cache.borrow_mut().clear();
         let path = match self.resolve_for_write(win_path) {
             Some(p) => p,
             None => return 0,
@@ -987,9 +990,7 @@ impl FileTable {
         // fallback por nome simples/sufixo (ex.: "/effectstextures.txd"
         // do Antz vive num subdiretório). Sem isto, OPEN_EXISTING
         // recusava arquivo que o open antigo achava pelo fallback.
-        self.resolve_any(win_path).is_some()
-            || self.fallback_bare_name(win_path).is_some()
-            || self.fallback_suffix(win_path).is_some()
+        self.resolve_final(win_path).is_some()
     }
 
     /// Trunca o arquivo no tamanho dado (`SetEndOfFile`). Arquivos do ISO
@@ -1128,6 +1129,7 @@ impl FileTable {
 
     /// Cria um diretório. Num ISO, cria sob o `write_root`.
     pub fn create_dir(&self, win_path: &str) -> bool {
+        self.resolve_cache.borrow_mut().clear();
         match self.resolve_for_write(win_path) {
             Some(p) => std::fs::create_dir_all(p).is_ok(),
             None => false,
@@ -1137,6 +1139,7 @@ impl FileTable {
     /// Remove um arquivo. Num ISO, só remove arquivos criados no
     /// `write_root` (o ISO é somente leitura).
     pub fn remove(&self, win_path: &str) -> bool {
+        self.resolve_cache.borrow_mut().clear();
         if self.iso.is_some() {
             let comps = normalize_comps(win_path);
             let root = match self.write_root.as_ref() {
@@ -1163,6 +1166,7 @@ impl FileTable {
     /// diretório resolvido (falha se não estiver vazio, como no
     /// Windows, via `remove_dir` do `std`).
     pub fn remove_dir(&self, win_path: &str) -> bool {
+        self.resolve_cache.borrow_mut().clear();
         if self.iso.is_some() {
             let comps = normalize_comps(win_path);
             let Some(root) = self.write_root.as_ref() else {
@@ -2390,6 +2394,7 @@ impl FileTable {
         self.attr_overrides = attr_overrides;
         self.iso_attr_overrides = iso_attr_overrides;
         self.basename_index = None;
+        self.resolve_cache.borrow_mut().clear();
         Ok(())
     }
 }

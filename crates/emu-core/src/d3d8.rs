@@ -75,6 +75,12 @@ struct DevState {
     render_states: HashMap<u32, u32>,
     /// Texture stage states (stage, tipo) -> valor.
     tss: HashMap<(u32, u32), u32>,
+    /// Máscara de stages com algum TSS explícito (bit i = stage i
+    /// tocado), cacheada: `build_draw_state` a recomputava varrendo
+    /// `st.tss` a cada draw. Toda escrita em `tss` invalida
+    /// (`tss_mask_valid = false`) e a próxima leitura recalcula.
+    tss_mask: u8,
+    tss_mask_valid: bool,
     /// `D3DMATERIAL8` (17 dwords) + se já foi setado.
     material: [u32; 17],
     material_set: bool,
@@ -133,6 +139,8 @@ impl Default for DevState {
         DevState {
             render_states: HashMap::new(),
             tss: HashMap::new(),
+            tss_mask: 0,
+            tss_mask_valid: false,
             material: [0; 17],
             material_set: false,
             lights: HashMap::new(),
@@ -998,12 +1006,19 @@ fn build_draw_state_inner(m: &mut Machine, device: Address, fvf: u32) -> DrawSta
         let mut count = 0u8;
         // Stages com algum TSS explícito, numa passada só (antes:
         // 28 lookups de HashMap por stage por draw).
-        let mut explicit_stages = 0u8;
-        for (stage, _ty) in st.tss.keys() {
-            if *stage < 8 {
-                explicit_stages |= 1 << stage;
+        let explicit_stages = if st.tss_mask_valid {
+            st.tss_mask
+        } else {
+            let mut mask = 0u8;
+            for (stage, _ty) in st.tss.keys() {
+                if *stage < 8 {
+                    mask |= 1 << stage;
+                }
             }
-        }
+            st.tss_mask = mask;
+            st.tss_mask_valid = true;
+            mask
+        };
         for stage in 0..8u32 {
             let tss = |ty: u32| {
                 st.tss
@@ -1518,6 +1533,7 @@ fn apply_state_block(m: &mut Machine, device: Address, block: &StateBlock) {
     for (&(stage, ty), &value) in &block.tss {
         with_dev_state(m, device, |st| {
             st.tss.insert((stage, ty), value);
+            st.tss_mask_valid = false;
         });
     }
     for (&stage, &tex) in &block.textures {
@@ -9546,6 +9562,7 @@ fn device8(m: &mut Machine, index: usize, this: Address, args: &[u32; 8]) -> Emu
             // Guarda o estado para `GetTextureStageState` (e state blocks).
             with_dev_state(m, this, |st| {
                 st.tss.insert((args[0], args[1]), args[2]);
+                st.tss_mask_valid = false;
                 if let Some(rec) = st.recording.as_mut() {
                     rec.tss.insert((args[0], args[1]), args[2]);
                 }
@@ -13835,6 +13852,8 @@ fn read_dev_state(r: &mut dyn SnapshotReader, version: u32) -> EmuResult<DevStat
     Ok(DevState {
         render_states: current.render_states,
         tss: current.tss,
+        tss_mask: 0,
+        tss_mask_valid: false,
         material: current.material.unwrap_or([0; 17]),
         material_set: current.material.is_some(),
         lights: current.lights,
