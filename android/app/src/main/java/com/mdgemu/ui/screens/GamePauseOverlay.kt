@@ -108,6 +108,7 @@ import com.mdgemu.SAVE_SLOT_COUNT
 import com.mdgemu.SaveSlotInfo
 import com.mdgemu.ui.components.SavePreviewImage
 import com.mdgemu.ui.theme.PaperDark
+import com.mdgemu.ui.theme.PauseSheetDimens
 import com.mdgemu.ui.theme.PaperLight
 import com.mdgemu.ui.theme.spacing
 import java.text.SimpleDateFormat
@@ -196,15 +197,15 @@ fun GamePauseOverlay(
             // (pílulas gastam ~110dp verticais): duas colunas só com
             // altura de sobra. 920dp/960dp: dimensões de componente
             // (tetos máx. da folha; a altura quase não é capada).
-            val wide = maxWidth >= 720.dp && maxWidth > maxHeight
-            val settingsWide = wide && maxHeight >= 360.dp
-            val compactHeight = maxHeight < 420.dp
+            val wide = maxWidth >= PauseSheetDimens.wideBreakpoint && maxWidth > maxHeight
+            val settingsWide = wide && maxHeight >= PauseSheetDimens.settingsWideMinHeight
+            val compactHeight = maxHeight < PauseSheetDimens.compactHeightMax
             val marginH = if (wide) MaterialTheme.spacing.xl else MaterialTheme.spacing.lg
             // Respiro vertical maior: as pontas superiores da fita vazam
             // ~20dp acima da folha e não podem encostar na borda física.
             val marginV = MaterialTheme.spacing.xxl
-            val sheetWidth = minOf(maxWidth - marginH * 2, 920.dp)
-            val sheetHeight = minOf(maxHeight - marginV * 2, 960.dp)
+            val sheetWidth = minOf(maxWidth - marginH * 2, PauseSheetDimens.sheetMaxWidth)
+            val sheetHeight = minOf(maxHeight - marginV * 2, PauseSheetDimens.sheetMaxHeight)
             PaperSheet(
                 dark = dark,
                 contentPadding = PaddingValues(
@@ -331,8 +332,8 @@ private fun PaperSheet(
     content: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
-    val shadowEndDp = 16.dp // dimensão de componente (reserva p/ a sombra)
-    val shadowBottomDp = 28.dp // dimensão de componente (reserva p/ a sombra)
+    val shadowEndDp = PauseSheetDimens.shadowEnd // dimensão de componente (reserva p/ a sombra)
+    val shadowBottomDp = PauseSheetDimens.shadowBottom // dimensão de componente (reserva p/ a sombra)
     // Progresso da entrada. Lidos só na fase de desenho (graphicsLayer):
     // animar não recompõe o conteúdo da folha.
     val entrance = remember { Animatable(0f) }
@@ -416,7 +417,7 @@ private fun PaperSheet(
         // BlurMaskFilter funciona): bitmap cacheado por tamanho/tema/régua,
         // reciclado ao trocar/sair. Ao desenhar, o bitmap é deslocado de
         // −26dp para compensar o respiro interno em volta da silhueta.
-        val shadowPadPx = with(density) { 26.dp.roundToPx() } // dimensão de componente
+        val shadowPadPx = with(density) { PauseSheetDimens.shadowPad.roundToPx() } // dimensão de componente
         val shadowScale = min(
             1f,
             1024f / max(fullWidthPx + 2f * shadowPadPx, fullHeightPx + 2f * shadowPadPx),
@@ -486,8 +487,8 @@ private fun PaperSheet(
         // REAL do canto do papel (raio 32dp, mesmo centro) — a corda da
         // hipotenusa encontra o arco em dois pontos calculados, sem clip
         // truncando vértice nenhum.
-        val foldSizePx = with(density) { 28.dp.toPx() }
-        val foldCornerRadiusPx = with(density) { 32.dp.toPx() }
+        val foldSizePx = with(density) { PauseSheetDimens.foldSize.toPx() }
+        val foldCornerRadiusPx = with(density) { PauseSheetDimens.cornerRadius.toPx() }
         val fold = remember(foldSizePx, foldCornerRadiusPx) {
             buildFoldGeometry(foldSizePx, foldCornerRadiusPx)
         }
@@ -525,12 +526,12 @@ private fun PaperSheet(
                             ),
                         )
                     } else {
-                        withTransform({ translate(3.dp.toPx(), 10.dp.toPx()) }) {
+                        withTransform({ translate(PauseSheetDimens.farShadowShiftX.toPx(), PauseSheetDimens.farShadowShiftY.toPx()) }) {
                             drawPath(deckle, Color.Black.copy(alpha = shadowFarFallback))
                         }
                     }
                     // Camada próxima: contato sólido, levemente deslocada.
-                    withTransform({ translate(2.dp.toPx(), 6.dp.toPx()) }) {
+                    withTransform({ translate(PauseSheetDimens.nearShadowShiftX.toPx(), PauseSheetDimens.nearShadowShiftY.toPx()) }) {
                         drawPath(deckle, Color.Black.copy(alpha = shadowNear))
                     }
                 },
@@ -567,17 +568,17 @@ private fun PaperSheet(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .offset(x = (-4).dp, y = (-16).dp)
-                    .width(44.dp)
-                    .height(24.dp) // dimensão de componente (altura da tira)
+                    .width(PauseSheetDimens.tapeWidth)
+                    .height(PauseSheetDimens.tapeHeight) // dimensão de componente (altura da tira)
                     .graphicsLayer { rotationZ = -12f },
                 dark = dark,
             )
             PaperTape(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = 4.dp, y = (-16).dp)
-                    .width(44.dp)
-                    .height(24.dp) // dimensão de componente (altura da tira)
+                    .offset(x = PauseSheetDimens.tapeInsetX, y = PauseSheetDimens.tapeLiftY)
+                    .width(PauseSheetDimens.tapeWidth)
+                    .height(PauseSheetDimens.tapeHeight) // dimensão de componente (altura da tira)
                     .graphicsLayer { rotationZ = 10f },
                 dark = dark,
             )
@@ -587,10 +588,10 @@ private fun PaperSheet(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = shadowEndDp, bottom = shadowBottomDp)
-                    .size(28.dp) // dimensão de componente (tamanho da dobra)
+                    .size(PauseSheetDimens.foldSize) // dimensão de componente (tamanho da dobra)
                     .drawBehind {
                         // Sombra suave da aba sobre o papel, deslocada.
-                        withTransform({ translate(-2.dp.toPx(), -2.dp.toPx()) }) {
+                        withTransform({ translate(PauseSheetDimens.foldShadowOffset.toPx(), PauseSheetDimens.foldShadowOffset.toPx()) }) {
                             drawPath(fold.path, Color.Black.copy(alpha = 0.10f))
                         }
                         drawPath(
@@ -603,7 +604,7 @@ private fun PaperSheet(
                             color = if (dark) Color.Black.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.55f),
                             start = fold.chordStart,
                             end = fold.chordEnd,
-                            strokeWidth = 1.2.dp.toPx(),
+                            strokeWidth = PauseSheetDimens.foldEdgeWidth.toPx(),
                         )
                     },
             )
@@ -743,13 +744,13 @@ private fun PaperTape(modifier: Modifier = Modifier, dark: Boolean) {
                     brush = fade,
                     start = Offset(0f, size.height * 0.35f),
                     end = Offset(size.width, size.height * 0.35f),
-                    strokeWidth = 1.dp.toPx(),
+                    strokeWidth = PauseSheetDimens.tapeStripeWidth.toPx(),
                 )
                 drawLine(
                     brush = fade,
                     start = Offset(0f, size.height * 0.68f),
                     end = Offset(size.width, size.height * 0.68f),
-                    strokeWidth = 1.dp.toPx(),
+                    strokeWidth = PauseSheetDimens.tapeStripeWidth.toPx(),
                 )
             },
     )
